@@ -1,0 +1,429 @@
+import { readFileSync } from 'node:fs';
+import { runApply } from './commands/apply.mjs';
+import { formatConfigHelp, runConfig } from './commands/config.mjs';
+import { runEnv } from './commands/env.mjs';
+import { runImport } from './commands/import.mjs';
+import { runInit } from './commands/init.mjs';
+import { runList } from './commands/list.mjs';
+import { runProject } from './commands/project.mjs';
+import { runStatus } from './commands/status.mjs';
+import { runSync } from './commands/sync.mjs';
+import { runAddSkill, runUpdateSkills, runUpstream } from './commands/update.mjs';
+import { checkGitInstalled } from './core/git.mjs';
+
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+
+export const VERSION = pkg.version;
+
+export const MAIN_HELP = `agent-sync ${VERSION} — Git-backed multi-machine sync for Agent Skills & Extensions
+
+Usage:
+  agent-sync <command> [options]
+
+Commands:
+  init [remote-url]         Initialize or clone the local sync Git workspace
+  import skills [dir]       Copy existing local skills (default ~/.agents/skills) into the repo
+  import extension <h> <d>  Copy a local host extension (omp|pi|dsh-tui|codex) into the repo
+  add <owner/repo|url>      Install skill(s) from a GitHub repo and record upstream tracking
+  update [skill-id...]      Check or pull latest upstream GitHub updates for tracked skills
+  upstream [list|import-lock|remove]  Manage tracked GitHub skill upstreams (upstreams.json)
+  list [skills|extensions]  List managed skills and extensions with projection & upstream status
+  project [list|bind|unbind]  Bind and project per-project skills, extensions, and files
+  env [list|check|setup|set]  Check and interactively set local-only skill credentials/env vars
+  status                    Show local vs remote sync status and local host projection state
+  sync                      Scan secrets, commit local edits, pull/merge (AI conflicts), push & apply
+  apply                     Project repo skills & extensions onto this machine's installed hosts
+  config [list|get|set]     View or change workspace, host, and AI conflict-resolver settings
+
+Common options:
+  --version, -v             Show CLI version
+  --help, -h                Show help (also works per subcommand)
+
+Quick start:
+  1. First machine:   agent-sync init <your-git-repo-url>
+                      agent-sync import skills --link
+                      agent-sync sync
+  2. Other machines:  agent-sync init <your-git-repo-url>
+                      agent-sync apply --adopt --migrate-legacy
+  3. Daily workflow:  Edit skills/extensions directly, then run \`agent-sync sync\`.`;
+
+const SUBCOMMAND_HELP = {
+  init: `Usage: agent-sync init [remote-url] [options]
+
+Initialize a new sync workspace or clone an existing one from a Git remote.
+
+Options:
+  --path <dir>              Custom local Git workspace directory
+  --branch <name>           Branch name (default: main)
+  -h, --help                Show this help`,
+
+  import: `Usage: agent-sync import <skills|extension> [args] [options]
+
+Subcommands:
+  skills [source-dir]       Copy local skills (default ~/.agents/skills) into the repo
+  extension <host> <dir>    Copy a local host extension (omp|pi|dsh-tui|codex|opencode) into the repo
+
+Run \`agent-sync import <subcommand> -h\` for subcommand details.`,
+
+  'import skills': `Usage: agent-sync import skills [source-dir] [options]
+
+Copy existing local skills into <repo>/skills/ (dereferencing symlinks and skipping node_modules/.git).
+
+Options:
+  --overwrite               Replace existing skills of the same name in the repo
+  --link                    Immediately link/adopt imported skills back to configured skillTargets
+  -h, --help                Show this help`,
+
+  'import extension': `Usage: agent-sync import extension <omp|pi|dsh-tui|codex|opencode> <source-dir> [options]
+
+Copy a local extension directory into <repo>/extensions/<host>/<id>.
+
+Options:
+  --overwrite               Replace existing extension of the same ID in the repo
+  -h, --help                Show this help`,
+
+  add: `Usage: agent-sync add <owner/repo | git-url> [options]
+
+Install skill(s) from a GitHub/Git repo and record upstream tracking in upstreams.json.
+
+Options:
+  --subpath <dir>           Subdirectory inside the upstream repo containing SKILL.md
+  --name <skill-id>         Override local skill ID (or select one skill from a multi-skill repo)
+  --ref <branch|tag>        Pin to a specific upstream branch or tag
+  --exclude <a,b>           Top-level directories/files to skip when copying (e.g. assets,_archive)
+  --no-apply                Do not immediately project links after adding
+  -h, --help                Show this help`,
+
+  update: `Usage: agent-sync update [skill-id...] [options]
+
+Check or pull latest upstream GitHub updates for tracked skills in upstreams.json.
+
+Options:
+  --check                   Check GitHub for newer upstream commits without modifying files
+  --sync                    Automatically commit, push, and apply after updating skills
+  --host <host>             Limit apply step to a single host (with --sync)
+  -h, --help                Show this help`,
+
+  upstream: `Usage: agent-sync upstream <list|import-lock|remove> [args]
+
+Manage tracked upstream GitHub skill sources in <repo>/upstreams.json.
+
+Subcommands:
+  list                      List all tracked upstream skills and pinned commits
+  import-lock [path]        Import GitHub sources from ~/.agents/.skill-lock.json
+  remove <skill-id>         Stop tracking upstream updates for a skill (keeps local files)
+
+Run \`agent-sync upstream <subcommand> -h\` for subcommand details.`,
+
+  'upstream list': `Usage: agent-sync upstream list
+List all tracked GitHub skill sources recorded in <repo>/upstreams.json.`,
+
+  'upstream import-lock': `Usage: agent-sync upstream import-lock [lockfile-path]
+Import GitHub skill sources from a standard .skill-lock.json (default: ~/.agents/.skill-lock.json).`,
+
+  'upstream remove': `Usage: agent-sync upstream remove <skill-id>
+Remove upstream tracking for <skill-id> from upstreams.json without deleting the skill files.`,
+
+  list: `Usage: agent-sync list [skills | extensions] [options]
+
+List managed Skills and/or Extensions in the sync workspace along with their local projection and upstream status.
+
+Subcommands:
+  skills                    List only Skills (with target projection state and upstream source)
+  extensions                List only host Extensions (omp, pi, dsh-tui, codex, opencode)
+
+Options:
+  --host <host>             Filter extensions to one host (omp|pi|dsh-tui|codex|opencode)
+  --json                    Output structured JSON
+  -h, --help                Show this help`,
+
+  'list skills': `Usage: agent-sync list skills [--json]
+List all Skills in <repo>/skills/ with projection status across skillTargets and upstream GitHub source.`,
+
+  'list extensions': `Usage: agent-sync list extensions [--host <omp|pi|dsh-tui|codex|opencode>] [--json]
+List all Extensions in <repo>/extensions/<host>/ with version and local registration status.`,
+
+  project: `Usage: agent-sync project <list | bind | unbind> [args]
+
+Manage project-scoped skills, OMP extensions, and root files stored under <repo>/projects/<name>/.
+
+Subcommands:
+  list                      List projects in the repo and their local bindings
+  bind <name> <local-dir>   Bind <repo>/projects/<name> to a local project directory on this machine
+  unbind <name>             Remove the local binding for <name> (leaves files untouched)
+
+Run \`agent-sync project <subcommand> -h\` for details.`,
+
+  'project list': `Usage: agent-sync project list
+List all projects under <repo>/projects/ and show where each is bound on this machine.`,
+
+  'project bind': `Usage: agent-sync project bind <name> <local-dir>
+Bind <repo>/projects/<name> to <local-dir>. Then run \`agent-sync apply --adopt\` to project in-workspace managed copies:
+  - projects/<name>/skills/*          -> <local-dir>/.agents/skills/* (in-workspace copies so agy/OMP/Pi/DSH/Codex all see them)
+  - projects/<name>/extensions/omp/*  -> <local-dir>/.omp/extensions/*
+  - projects/<name>/files/**          -> <local-dir>/**`,
+
+  'project unbind': `Usage: agent-sync project unbind <name>
+Remove the local binding for <name> from v2-config.json (does not delete local files).`,
+
+  status: `Usage: agent-sync status [options]
+
+Show local vs remote Git sync state and local host projection state.
+
+Options:
+  --no-fetch                Skip \`git fetch\` (offline check)
+  --host <host>             Inspect only one host (omp|pi|dsh-tui|codex|opencode)
+  -h, --help                Show this help`,
+
+  sync: `Usage: agent-sync sync [options]
+
+Scan secrets, commit local edits, pull/merge remote changes (AI-assisted on conflicts), push, and apply.
+
+Options:
+  -m, --message <msg>       Custom commit message
+  --no-push                 Commit and merge locally without pushing
+  --no-apply                Skip local host projection after syncing
+  --adopt                   Replace identical local skill directories with repo symlinks
+  --migrate-legacy          Replace v1 cloud skill symlinks with repo symlinks
+  --no-prune                Keep removed skills/extensions on this machine
+  --host <host>             Limit apply step to a single host
+  --ai <omp|pi|codex>       Override AI CLI used for merge conflicts
+  --model <name>            Override model passed to AI CLI
+  --continue                Continue after resolving conflicts
+  --abort                   Abort an in-progress merge
+  -h, --help                Show this help`,
+
+  apply: `Usage: agent-sync apply [options]
+
+Project repo skills & extensions onto this machine's configured targets and installed hosts.
+
+Options:
+  --dry-run                 Preview actions without modifying local files or host registrations
+  --host <host>             Limit extension projection to one host (omp|pi|dsh-tui|codex|opencode)
+  --adopt                   Replace identical local skill directories with repo symlinks
+  --migrate-legacy          Replace v1 cloud skill symlinks with repo symlinks
+  --no-prune                Keep previously projected skills/extensions even if removed from repo
+  -h, --help                Show this help`,
+
+  env: `Usage: agent-sync env <list|check|setup|set|unset> [args] [options]
+
+Manage local-only credentials and environment variables declared by global or project env-profiles.json.
+Values are stored in ~/.config/agent-sync/secrets.env (mode 0600) and are NEVER committed to Git.
+
+Subcommands:
+  list [--json]             List all declared env profiles and readiness counts
+  check [profile] [--json]  Check which required variables are present or missing (never prints values)
+  setup <profile> [--all]   Interactive terminal wizard (masked input for secrets, visible for config)
+  set <KEY> [VAL] [--stdin] Save one variable locally (secrets require --stdin; argv rejected)
+  unset <KEY>               Remove one variable from local secrets.env
+
+Run \`agent-sync env <subcommand> -h\` for subcommand details.`,
+
+  'env list': `Usage: agent-sync env list [--json]
+List all global and project env profiles with configured/missing variable counts.`,
+
+  'env check': `Usage: agent-sync env check [profile] [--json]
+Check whether required variables exist in process.env or ~/.config/agent-sync/secrets.env.
+Exits 0 when ready, 1 when required variables are missing. Never prints secret values.`,
+
+  'env setup': `Usage: agent-sync env setup <profile> [--all]
+Interactive terminal prompt for missing variables in <profile> (pass --all to re-enter existing ones).
+Secret variables use masked TTY input and never appear in terminal scrollback or LLM context.`,
+
+  'env set': `Usage: agent-sync env set <KEY> <VALUE>        # non-secret config only
+       printf '%s' ... | agent-sync env set <KEY> --stdin   # required for secrets
+Save one variable to ~/.config/agent-sync/secrets.env (mode 0600).`,
+
+  'env unset': `Usage: agent-sync env unset <KEY>
+Remove <KEY> from ~/.config/agent-sync/secrets.env.`,
+};
+
+const HELP_ALIASES = {
+  'import skill': 'import skills',
+  'import extensions': 'import extension',
+  'upstream untrack': 'upstream remove',
+  ls: 'list',
+  'ls skills': 'list skills',
+  'ls skill': 'list skills',
+  'ls extensions': 'list extensions',
+  'ls extension': 'list extensions',
+  'list skill': 'list skills',
+  'list extension': 'list extensions',
+  'project ls': 'project list',
+  'env ls': 'env list',
+  'env rm': 'env unset',
+};
+
+function resolveHelp(parts) {
+  if (!parts.length) return MAIN_HELP;
+  if (parts[0] === 'config') {
+    return formatConfigHelp(parts[1] ?? null, parts[2] ?? null);
+  }
+  for (let len = Math.min(parts.length, 2); len >= 1; len--) {
+    const rawKey = parts.slice(0, len).join(' ');
+    const key = HELP_ALIASES[rawKey] ?? rawKey;
+    if (Object.hasOwn(SUBCOMMAND_HELP, key)) {
+      return SUBCOMMAND_HELP[key];
+    }
+  }
+  return MAIN_HELP;
+}
+
+function parseFlags(argv) {
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--') {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg === '-h' || arg === '--help') {
+      flags.help = true;
+    } else if (arg === '-v' || arg === '--version') {
+      flags.version = true;
+    } else if (arg === '-m' || arg === '--message') {
+      flags.message = argv[++i];
+    } else if (arg === '--path') {
+      flags.path = argv[++i];
+    } else if (arg === '--branch') {
+      flags.branch = argv[++i];
+    } else if (arg === '--host') {
+      flags.host = argv[++i];
+    } else if (arg === '--ai') {
+      flags.aiProvider = argv[++i];
+    } else if (arg === '--model') {
+      flags.aiModel = argv[++i];
+    } else if (arg === '--subpath') {
+      flags.subpath = argv[++i];
+    } else if (arg === '--name') {
+      flags.name = argv[++i];
+    } else if (arg === '--ref') {
+      flags.ref = argv[++i];
+    } else if (arg === '--exclude') {
+      const next = argv[++i] ?? '';
+      flags.exclude = [...(flags.exclude ?? []), ...next.split(',').map(s => s.trim()).filter(Boolean)];
+    } else if (arg === '--check') {
+      flags.check = true;
+    } else if (arg === '--sync') {
+      flags.sync = true;
+    } else if (arg === '--json') {
+      flags.json = true;
+    } else if (arg === '--all') {
+      flags.all = true;
+    } else if (arg === '--stdin') {
+      flags.stdin = true;
+    } else if (arg === '--dry-run') {
+      flags.dryRun = true;
+    } else if (arg === '--overwrite') {
+      flags.overwrite = true;
+    } else if (arg === '--link') {
+      flags.link = true;
+    } else if (arg === '--adopt') {
+      flags.adopt = true;
+    } else if (arg === '--no-fetch') {
+      flags.noFetch = true;
+    } else if (arg === '--no-push') {
+      flags.noPush = true;
+    } else if (arg === '--no-apply') {
+      flags.noApply = true;
+    } else if (arg === '--no-prune') {
+      flags.noPrune = true;
+    } else if (arg === '--migrate-legacy') {
+      flags.migrateLegacy = true;
+    } else if (arg === '--continue') {
+      flags.continueMerge = true;
+    } else if (arg === '--abort') {
+      flags.abort = true;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option: ${arg}`);
+    } else {
+      positionals.push(arg);
+    }
+  }
+  return { positionals, flags };
+}
+
+export async function runCli(argv, deps = {}) {
+  const { positionals, flags } = parseFlags(argv);
+  const [command, ...rest] = positionals;
+
+  if (flags.version && !command) {
+    return `agent-sync ${VERSION}`;
+  }
+  if (!command || command === 'help') {
+    return resolveHelp(command === 'help' ? rest : []);
+  }
+  if (flags.help) {
+    return resolveHelp(positionals);
+  }
+
+  if (!checkGitInstalled()) {
+    throw new Error('git is required on PATH.');
+  }
+
+  switch (command) {
+    case 'init':
+      return runInit({ remoteUrl: rest[0], path: flags.path, branch: flags.branch }).text;
+    case 'import':
+      return runImport(rest, { overwrite: flags.overwrite, link: flags.link }).text;
+    case 'add':
+      return runAddSkill(rest, {
+        subpath: flags.subpath,
+        name: flags.name,
+        ref: flags.ref,
+        exclude: flags.exclude,
+        noApply: flags.noApply,
+        host: flags.host,
+      }).text;
+    case 'update':
+      return (await runUpdateSkills(rest, {
+        check: flags.check,
+        sync: flags.sync,
+        host: flags.host,
+      })).text;
+    case 'upstream':
+      return runUpstream(rest).text;
+    case 'list':
+    case 'ls':
+      return runList(rest, { host: flags.host, json: flags.json }).text;
+    case 'project':
+      return runProject(rest).text;
+    case 'env':
+      return (await runEnv(rest, {
+        json: flags.json,
+        all: flags.all,
+        stdin: flags.stdin,
+        ...deps,
+      })).text;
+    case 'status':
+      return runStatus({ noFetch: flags.noFetch, host: flags.host }).text;
+    case 'apply':
+      return runApply({
+        dryRun: flags.dryRun,
+        host: flags.host,
+        adopt: flags.adopt,
+        migrateLegacy: flags.migrateLegacy,
+        noPrune: flags.noPrune,
+      }).text;
+    case 'sync':
+      return (await runSync({
+        message: flags.message,
+        noPush: flags.noPush,
+        noApply: flags.noApply,
+        noPrune: flags.noPrune,
+        adopt: flags.adopt,
+        migrateLegacy: flags.migrateLegacy,
+        continueMerge: flags.continueMerge,
+        abort: flags.abort,
+        host: flags.host,
+        aiProvider: flags.aiProvider,
+        aiModel: flags.aiModel,
+        ...deps,
+      })).text;
+    case 'config':
+      return (await runConfig(rest, deps)).text;
+    default:
+      throw new Error(`Unknown command "${command}". Run \`agent-sync --help\` for usage.`);
+  }
+}

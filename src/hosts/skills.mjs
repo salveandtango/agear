@@ -1,0 +1,299 @@
+import { randomBytes } from 'node:crypto';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { skillsTargetDir, stateDir } from '../core/config.mjs';
+import { formatDirectoryDiff } from '../core/diff.mjs';
+import { directoryHash, IGNORED_DIR_NAMES, isValidId } from '../core/safety.mjs';
+import { safeLstat, safeRealpath } from './common.mjs';
+
+export function discoverRepoSkills(repoDir) {
+  const base = join(repoDir, 'skills');
+  if (!existsSync(base)) return [];
+  const items = [];
+  for (const name of readdirSync(base).sort()) {
+    if (name.startsWith('.') || !isValidId(name)) continue;
+    const dir = join(base, name);
+    const info = safeLstat(dir);
+    if (!info || !info.isDirectory()) continue;
+    if (!existsSync(join(dir, 'SKILL.md'))) continue;
+    items.push({
+      id: name,
+      path: realpathSync(dir),
+      treeHash: directoryHash(dir),
+    });
+  }
+  return items;
+}
+
+function isLegacyCloudTarget(target) {
+  const legacyPrefix = join(stateDir(), 'cloud', 'versions', 'skill') + '/';
+  return typeof target === 'string' && target.startsWith(legacyPrefix);
+}
+
+function normalizeSkillLedger(rawSkills, defaultTarget) {
+  if (!rawSkills || typeof rawSkills !== 'object') return {};
+  // Detect legacy flat ledger shape: { [id]: { target, treeHash } }
+  const firstVal = Object.values(rawSkills)[0];
+  if (firstVal && typeof firstVal === 'object' && typeof firstVal.target === 'string') {
+    return { [defaultTarget]: rawSkills };
+  }
+  return rawSkills;
+}
+
+export function inspectSkillsForTarget(repoDir, targetBase, recordedForTarget = {}) {
+  const repoSkills = discoverRepoSkills(repoDir);
+  const byId = new Map(repoSkills.map(s => [s.id, s]));
+  const items = [];
+
+  for (const skill of repoSkills) {
+    const linkPath = join(targetBase, skill.id);
+    const stat = safeLstat(linkPath);
+    const recorded = recordedForTarget?.[skill.id];
+
+    if (!stat) {
+      items.push({ ...skill, targetDir: targetBase, linkPath, status: 'needs-link' });
+      continue;
+    }
+
+    if (stat.isSymbolicLink()) {
+      const rawTarget = readlinkSync(linkPath);
+      const resolvedTarget = safeRealpath(linkPath) ?? resolve(dirname(linkPath), rawTarget);
+      if (resolvedTarget === skill.path) {
+        const status = recorded?.treeHash && recorded.treeHash !== skill.treeHash ? 'updated' : 'synced';
+        items.push({ ...skill, targetDir: targetBase, linkPath, status });
+      } else if (isLegacyCloudTarget(rawTarget) || isLegacyCloudTarget(resolvedTarget)) {
+        items.push({ ...skill, targetDir: targetBase, linkPath, currentTarget: rawTarget, status: 'legacy-managed' });
+      } else {
+        items.push({ ...skill, targetDir: targetBase, linkPath, currentTarget: rawTarget, status: 'unmanaged-conflict' });
+      }
+      continue;
+    }
+
+    if (stat.isDirectory()) {
+      const localHash = directoryHash(linkPath);
+      if (localHash === skill.treeHash) {
+        items.push({ ...skill, targetDir: targetBase, linkPath, status: 'adoptable' });
+      } else {
+        items.push({ ...skill, targetDir: targetBase, linkPath, status: 'unmanaged-conflict' });
+      }
+      continue;
+    }
+
+    items.push({ ...skill, targetDir: targetBase, linkPath, status: 'unmanaged-conflict' });
+  }
+
+  // Detect skills removed from repo that we previously projected.
+  for (const [id, recorded] of Object.entries(recordedForTarget ?? {})) {
+    if (byId.has(id)) continue;
+    const linkPath = join(targetBase, id);
+    const stat = safeLstat(linkPath);
+    if (!stat) {
+      items.push({ id, targetDir: targetBase, linkPath, recordedTarget: recorded.target, status: 'ledger-orphan' });
+      continue;
+    }
+    if (stat.isSymbolicLink()) {
+      const rawTarget = readlinkSync(linkPath);
+      if (rawTarget === recorded.target || safeRealpath(linkPath) === recorded.target) {
+        items.push({ id, targetDir: targetBase, linkPath, recordedTarget: recorded.target, status: 'stale-removed' });
+        continue;
+      }
+    }
+    items.push({ id, targetDir: targetBase, linkPath, recordedTarget: recorded.target, status: 'ledger-orphan' });
+  }
+
+  return items;
+}
+
+export function inspectSkills(repoDir, ledger, targets = [skillsTargetDir()]) {
+  const normalized = normalizeSkillLedger(ledger.skills, targets[0]);
+  const all = [];
+  for (const targetBase of targets) {
+    all.push(...inspectSkillsForTarget(repoDir, targetBase, normalized[targetBase] ?? {}));
+  }
+  return all;
+}
+
+function replaceSymlinkAtomic(target, linkPath) {
+  const dir = dirname(linkPath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const existing = safeLstat(linkPath);
+  if (!existing) {
+    symlinkSync(target, linkPath);
+    return;
+  }
+  const tmp = join(dir, `.agent-sync-${randomBytes(8).toString('hex')}`);
+  try {
+    symlinkSync(target, tmp);
+    renameSync(tmp, linkPath);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+function adoptDirectoryAsSymlink(target, dirPath, expectedHash) {
+  // Re-verify exact content match right before replacing the real directory.
+  const stat = safeLstat(dirPath);
+  if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Cannot adopt non-directory: ${dirPath}`);
+  }
+  if (directoryHash(dirPath) !== expectedHash) {
+    throw new Error(`Directory changed before adoption; refusing to overwrite: ${dirPath}`);
+  }
+  const parent = dirname(dirPath);
+  const backup = join(parent, `.agent-sync-adopt-${randomBytes(8).toString('hex')}`);
+  renameSync(dirPath, backup);
+  try {
+    symlinkSync(target, dirPath);
+  } catch (error) {
+    // Restore original directory if creating symlink fails.
+    renameSync(backup, dirPath);
+    throw error;
+  }
+  rmSync(backup, { recursive: true, force: true });
+}
+
+export function applySkills(repoDir, ledger, { dryRun = false, migrateLegacy = false, adopt = false, prune = true, targets = [skillsTargetDir()] } = {}) {
+  const normalized = normalizeSkillLedger(ledger.skills, targets[0]);
+  const actions = [];
+  const inspected = [];
+  const nextSkills = { ...normalized };
+  const multi = targets.length > 1;
+
+  for (const targetBase of targets) {
+    const items = inspectSkillsForTarget(repoDir, targetBase, normalized[targetBase] ?? {});
+    inspected.push(...items);
+    const nextForTarget = { ...(normalized[targetBase] ?? {}) };
+
+    for (const item of items) {
+      const labelTarget = multi ? targetBase : undefined;
+      if (item.status === 'needs-link' || (item.status === 'legacy-managed' && migrateLegacy)) {
+        actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: item.status === 'legacy-managed' ? 'migrate-link' : 'link', path: item.linkPath, hint: labelTarget });
+        if (!dryRun) {
+          replaceSymlinkAtomic(item.path, item.linkPath);
+          nextForTarget[item.id] = { target: item.path, treeHash: item.treeHash };
+        }
+      } else if (item.status === 'adoptable') {
+        if (adopt) {
+          actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'adopt-link', path: item.linkPath, hint: labelTarget });
+          if (!dryRun) {
+            adoptDirectoryAsSymlink(item.path, item.linkPath, item.treeHash);
+            nextForTarget[item.id] = { target: item.path, treeHash: item.treeHash };
+          }
+        } else {
+          actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'skipped-adoptable', path: item.linkPath, hint: 'Identical local directory; run apply --adopt to link to repo' });
+        }
+      } else if (item.status === 'synced' || item.status === 'updated') {
+        if (item.status === 'updated') {
+          actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'updated', path: item.linkPath, hint: labelTarget });
+        }
+        if (!dryRun) {
+          nextForTarget[item.id] = { target: item.path, treeHash: item.treeHash };
+        }
+      } else if (item.status === 'legacy-managed') {
+        actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'skipped-legacy', path: item.linkPath, hint: 'Run apply --migrate-legacy to switch from v1 cloud symlink' });
+      } else if (item.status === 'unmanaged-conflict') {
+        let diff = '';
+        const localStat = safeLstat(item.linkPath);
+        const resolvedLocal = localStat?.isSymbolicLink() ? safeRealpath(item.linkPath) : item.linkPath;
+        if (resolvedLocal && safeLstat(resolvedLocal)?.isDirectory()) {
+          diff = formatDirectoryDiff(resolvedLocal, item.path, {
+            localLabel: `local/${item.id}`,
+            repoLabel: `repo/${item.id}`,
+          });
+        } else if (item.currentTarget) {
+          diff = `    symlink points to ${item.currentTarget} (repo path: ${item.path})`;
+        }
+        actions.push({
+          kind: 'skill',
+          id: item.id,
+          targetDir: targetBase,
+          action: 'conflict',
+          path: item.linkPath,
+          hint: 'Existing unmanaged skill differs from repo; not overwritten',
+          diff,
+        });
+      } else if (item.status === 'stale-removed') {
+        if (prune) {
+          actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'unlink', path: item.linkPath, hint: labelTarget });
+          if (!dryRun) {
+            rmSync(item.linkPath, { force: true });
+            delete nextForTarget[item.id];
+          }
+        } else {
+          actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'stale-kept', path: item.linkPath });
+        }
+      } else if (item.status === 'ledger-orphan') {
+        if (!dryRun) delete nextForTarget[item.id];
+      }
+    }
+
+    nextSkills[targetBase] = nextForTarget;
+  }
+
+  return { actions, nextSkills, inspected };
+}
+
+function copyTreeDereference(srcDir, dstDir) {
+  mkdirSync(dstDir, { recursive: true, mode: 0o755 });
+  for (const name of readdirSync(srcDir).sort()) {
+    if (IGNORED_DIR_NAMES.has(name)) continue;
+    const src = join(srcDir, name);
+    const dst = join(dstDir, name);
+    const info = lstatSync(src);
+    let realInfo = info;
+    let realSrc = src;
+    if (info.isSymbolicLink()) {
+      const resolved = safeRealpath(src);
+      if (!resolved) continue; // skip broken symlinks
+      realSrc = resolved;
+      realInfo = lstatSync(resolved);
+    }
+    if (realInfo.isDirectory()) {
+      copyTreeDereference(realSrc, dst);
+    } else if (realInfo.isFile()) {
+      copyFileSync(realSrc, dst);
+      if (realInfo.mode & 0o100) {
+        chmodSync(dst, 0o755);
+      }
+    }
+  }
+}
+
+export function importSkills(repoDir, sourceDir = skillsTargetDir(), { overwrite = false } = {}) {
+  if (!existsSync(sourceDir)) {
+    return { imported: [], skipped: [] };
+  }
+  const repoSkillsDir = join(repoDir, 'skills');
+  mkdirSync(repoSkillsDir, { recursive: true });
+
+  const imported = [];
+  const skipped = [];
+  const repoSkillsReal = safeRealpath(repoSkillsDir);
+
+  for (const name of readdirSync(sourceDir).sort()) {
+    if (name.startsWith('.') || !isValidId(name)) continue;
+    const candidate = join(sourceDir, name);
+    const resolved = safeRealpath(candidate);
+    if (!resolved) continue;
+    const stat = safeLstat(resolved);
+    if (!stat || !stat.isDirectory()) continue;
+    if (!existsSync(join(resolved, 'SKILL.md'))) continue;
+
+    const dest = join(repoSkillsDir, name);
+    if (repoSkillsReal && resolved === join(repoSkillsReal, name)) {
+      skipped.push({ id: name, reason: 'already-linked-to-repo' });
+      continue;
+    }
+    if (existsSync(dest)) {
+      if (!overwrite) {
+        skipped.push({ id: name, reason: 'already-in-repo' });
+        continue;
+      }
+      rmSync(dest, { recursive: true, force: true });
+    }
+    copyTreeDereference(resolved, dest);
+    imported.push({ id: name, from: resolved, to: dest });
+  }
+
+  return { imported, skipped };
+}

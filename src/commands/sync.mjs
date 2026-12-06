@@ -1,0 +1,187 @@
+import { hostname } from 'node:os';
+import { createTerminalPromptIO, resolveConflictFile } from '../ai/resolver.mjs';
+import { loadConfig } from '../core/config.mjs';
+import {
+  aheadBehind,
+  commit,
+  conflictFiles,
+  currentBranch,
+  dirtyPaths,
+  fetchRemote,
+  getRemoteUrl,
+  hasHead,
+  isGitRepo,
+  mergeAbort,
+  mergeCommit,
+  mergeInProgress,
+  mergeRef,
+  pushBranch,
+  readConflictStages,
+  remoteRefExists,
+  runGit,
+  stageAll,
+  stageFiles,
+} from '../core/git.mjs';
+import { formatSecretFindings, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
+import { runApply } from './apply.mjs';
+import { groupPathsByUnit } from './status.mjs';
+
+function assertNoSecrets(repoDir, paths) {
+  const findings = scanFilesForSecrets(repoDir, paths, loadAllowSecretRules(repoDir));
+  if (findings.length > 0) {
+    throw new Error(
+      `Sync blocked: found ${findings.length} potential secret(s):\n${formatSecretFindings(findings)}\nRemove secrets or mark intentional examples before syncing.`
+    );
+  }
+}
+
+async function resolveAllConflicts(repoDir, cfg, opts) {
+  const aiConfig = {
+    ...cfg.ai,
+    ...(opts.aiProvider ? { provider: opts.aiProvider } : {}),
+    ...(opts.aiModel ? { model: opts.aiModel } : {}),
+  };
+  const io = opts.io ?? createTerminalPromptIO();
+  const files = conflictFiles(repoDir);
+  const resolved = [];
+  const skipped = [];
+
+  for (const file of files) {
+    const stages = readConflictStages(repoDir, file);
+    const outcome = await resolveConflictFile(repoDir, stages, {
+      aiConfig,
+      io,
+      invoke: opts.invokeAi,
+      detect: opts.detectAi,
+    });
+    if (outcome.status === 'resolved') {
+      assertNoSecrets(repoDir, [file]);
+      stageFiles(repoDir, [file]);
+      resolved.push({ file, strategy: outcome.strategy });
+    } else if (outcome.status === 'deleted') {
+      runGit(['rm', '-f', '--', file], { cwd: repoDir });
+      resolved.push({ file, strategy: outcome.strategy });
+    } else {
+      skipped.push({ file, strategy: outcome.strategy });
+    }
+  }
+
+  return { resolved, skipped };
+}
+
+export async function runSync(opts = {}) {
+  const cfg = loadConfig();
+  if (!isGitRepo(cfg.repoPath)) {
+    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agent-sync init\` first.`);
+  }
+
+  const repoDir = cfg.repoPath;
+  const branch = currentBranch(repoDir);
+  const remoteName = cfg.remote || 'origin';
+  const remoteUrl = getRemoteUrl(repoDir, remoteName);
+  const logLines = [];
+
+  if (opts.abort) {
+    if (!mergeInProgress(repoDir)) {
+      return { text: 'No merge is currently in progress.', status: 'noop' };
+    }
+    mergeAbort(repoDir);
+    return { text: 'Aborted in-progress merge. Local working tree restored.', status: 'aborted' };
+  }
+
+  if (opts.continueMerge) {
+    if (!mergeInProgress(repoDir)) {
+      return { text: 'No merge is currently in progress. Run `agent-sync sync` normally.', status: 'noop' };
+    }
+    const remainingBefore = conflictFiles(repoDir);
+    if (remainingBefore.length > 0) {
+      const { resolved, skipped } = await resolveAllConflicts(repoDir, cfg, opts);
+      if (resolved.length) {
+        logLines.push(`Resolved ${resolved.length} file(s): ${resolved.map(r => `${r.file} (${r.strategy})`).join(', ')}`);
+      }
+      if (skipped.length) {
+        logLines.push(`Still unresolved (${skipped.length}): ${skipped.map(s => s.file).join(', ')}`);
+        logLines.push('Next: edit the remaining file(s) or re-run `agent-sync sync --continue`, or `agent-sync sync --abort`.');
+        return { text: logLines.join('\n'), status: 'conflicts', skipped };
+      }
+    }
+    assertNoSecrets(repoDir, dirtyPaths(repoDir));
+    mergeCommit(repoDir, opts.message || `sync(${hostname()}): merge ${remoteName}/${branch}`);
+    logLines.push('Completed merge commit.');
+  } else {
+    if (mergeInProgress(repoDir)) {
+      throw new Error('A merge is already in progress. Run `agent-sync sync --continue` or `agent-sync sync --abort`.');
+    }
+
+    // 1. Scan & commit local edits
+    const localDirty = dirtyPaths(repoDir);
+    if (localDirty.length > 0) {
+      assertNoSecrets(repoDir, localDirty);
+      stageAll(repoDir);
+      const units = groupPathsByUnit(localDirty);
+      const summary = units.slice(0, 4).join(', ') + (units.length > 4 ? ` (+${units.length - 4} more)` : '');
+      const message = opts.message || `sync(${hostname()}): update ${summary}`;
+      commit(repoDir, message);
+      logLines.push(`Committed local changes: ${summary}`);
+    }
+
+    // 2. Fetch & merge remote
+    if (remoteUrl) {
+      fetchRemote(repoDir, remoteName);
+      if (remoteRefExists(repoDir, remoteName, branch)) {
+        const counts = aheadBehind(repoDir, remoteName, branch);
+        if (!hasHead(repoDir) || counts.behind > 0) {
+          const merged = mergeRef(repoDir, `${remoteName}/${branch}`);
+          if (merged.ok) {
+            if (!merged.upToDate) {
+              logLines.push(merged.fastForward ? `Fast-forwarded from ${remoteName}/${branch}.` : `Auto-merged ${remoteName}/${branch} without conflicts.`);
+            }
+          } else {
+            logLines.push(`Merge conflicts detected in ${merged.conflicts.length} file(s): ${merged.conflicts.join(', ')}`);
+            const { resolved, skipped } = await resolveAllConflicts(repoDir, cfg, opts);
+            if (resolved.length) {
+              logLines.push(`Resolved ${resolved.length} file(s): ${resolved.map(r => `${r.file} (${r.strategy})`).join(', ')}`);
+            }
+            if (skipped.length) {
+              logLines.push(`Unresolved conflicts remain (${skipped.length}): ${skipped.map(s => s.file).join(', ')}`);
+              logLines.push('Next: edit remaining file(s) and run `agent-sync sync --continue`, or cancel with `agent-sync sync --abort`.');
+              return { text: logLines.join('\n'), status: 'conflicts', skipped };
+            }
+            mergeCommit(repoDir, opts.message || `sync(${hostname()}): merge ${remoteName}/${branch}`);
+            logLines.push('Committed resolved merge.');
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Push if remote configured and ahead (or brand new remote branch)
+  if (remoteUrl && !opts.noPush && hasHead(repoDir)) {
+    const hasRemote = remoteRefExists(repoDir, remoteName, branch);
+    const counts = hasRemote ? aheadBehind(repoDir, remoteName, branch) : { ahead: 1, behind: 0 };
+    if (!hasRemote || counts.ahead > 0) {
+      pushBranch(repoDir, remoteName, branch);
+      logLines.push(`Pushed ${branch} to ${remoteName}.`);
+    }
+  } else if (!remoteUrl) {
+    logLines.push('No Git remote configured (local commit only). Set one with `agent-sync config set remote <git-url>`.');
+  }
+
+  if (!logLines.length) {
+    logLines.push('Git workspace is already up to date.');
+  }
+
+  // 4. Declarative apply
+  let applyResult = null;
+  if (!opts.noApply) {
+    applyResult = runApply({
+      migrateLegacy: Boolean(opts.migrateLegacy),
+      adopt: Boolean(opts.adopt),
+      host: opts.host,
+      noPrune: Boolean(opts.noPrune),
+    });
+    logLines.push('', applyResult.text);
+  }
+
+  return { text: logLines.join('\n'), status: 'synced', applyResult };
+}

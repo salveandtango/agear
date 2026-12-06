@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { extractMergedContent } from '../src/ai/resolver.mjs';
+import { runCli } from '../src/cli.mjs';
+import { formatUnifiedDiff } from '../src/core/diff.mjs';
+import { validateGitRemoteUrl } from '../src/core/git.mjs';
+import { ALLOW_MARKER, isBinaryBuffer, scanBufferForSecrets } from '../src/core/safety.mjs';
+
+test('secret scanner detects real secrets with rule name and line number, skips CSS tokens and binary files', () => {
+  const sample = [
+    '# Sample file',
+    'const theme = { token: "color-surface-primary-500" };',
+    `const key = "AKIA1234567890ABCDEF";`,
+    `const okExample = "AKIA1234567890ABCDEF"; // ${ALLOW_MARKER}`,
+    'api_key = "super_secret_value_1234567890"',
+    '-----BEGIN RSA PRIVATE KEY-----',
+  ].join('\n');
+
+  const findings = scanBufferForSecrets('skills/demo/script.js', Buffer.from(sample, 'utf8'));
+  assert.deepEqual(findings, [
+    { file: 'skills/demo/script.js', line: 3, rule: 'aws-access-key' },
+    { file: 'skills/demo/script.js', line: 5, rule: 'generic-secret' },
+    { file: 'skills/demo/script.js', line: 6, rule: 'private-key' },
+  ]);
+
+  // Sensitive filename check even for binary/empty files
+  const envFindings = scanBufferForSecrets('skills/demo/.env.local', Buffer.from('FOO=bar'));
+  assert.equal(envFindings.length, 1);
+  assert.equal(envFindings[0].rule, 'sensitive-filename');
+
+  // Binary files (containing NUL) are skipped for regex scanning
+  const binary = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, ...Buffer.from('AKIA1234567890ABCDEF')]);
+  assert.equal(isBinaryBuffer(binary), true);
+  assert.deepEqual(scanBufferForSecrets('skills/demo/icon.png', binary), []);
+});
+
+test('unified diff formats hunks clearly', () => {
+  const diff = formatUnifiedDiff('line1\nline2\nline3\n', 'line1\nline2-changed\nline3\n', {
+    oldLabel: 'local/a.md',
+    newLabel: 'merged/a.md',
+  });
+  assert.match(diff, /--- local\/a\.md/);
+  assert.match(diff, /\+\+\+ merged\/a\.md/);
+  assert.match(diff, /-line2/);
+  assert.match(diff, /\+line2-changed/);
+});
+
+test('AI output extractor parses sentinels and rejects unresolved conflict markers', () => {
+  const raw = [
+    'Kept both bullet points from local and remote.',
+    '<<<AGENT_SYNC_MERGED_START>>>',
+    '# Skill',
+    '- local item',
+    '- remote item',
+    '<<<AGENT_SYNC_MERGED_END>>>',
+  ].join('\n');
+
+  const parsed = extractMergedContent(raw);
+  assert.equal(parsed.rationale, 'Kept both bullet points from local and remote.');
+  assert.equal(parsed.merged, '# Skill\n- local item\n- remote item\n');
+
+  const broken = [
+    '<<<AGENT_SYNC_MERGED_START>>>',
+    '<<<<<<< HEAD',
+    'foo',
+    '=======',
+    'bar',
+    '>>>>>>> origin/main',
+    '<<<AGENT_SYNC_MERGED_END>>>',
+  ].join('\n');
+  assert.throws(() => extractMergedContent(broken), /unresolved Git conflict markers/i);
+});
+
+test('validateGitRemoteUrl accepts valid HTTPS/SSH URLs and rejects typos like "t"', () => {
+  assert.equal(validateGitRemoteUrl('https://github.com/user/repo.git'), 'https://github.com/user/repo.git');
+  assert.equal(validateGitRemoteUrl('git@github.com:user/repo.git'), 'git@github.com:user/repo.git');
+  assert.equal(validateGitRemoteUrl('ssh://git@example.com/team/repo.git'), 'ssh://git@example.com/team/repo.git');
+  assert.throws(() => validateGitRemoteUrl('t'), /Invalid Git remote URL/);
+  assert.throws(() => validateGitRemoteUrl('not-a-url'), /Invalid Git remote URL/);
+  assert.throws(() => validateGitRemoteUrl('https://github.com/has space/repo.git'), /Invalid Git remote URL/);
+  assert.throws(() => validateGitRemoteUrl('/nonexistent/path/to/repo.git'), /Invalid Git remote URL/);
+});
+
+test('-h and help work at every command hierarchy level (L0, L1, L2, L3)', async () => {
+  assert.match(await runCli(['-h']), /Usage:\s+agent-sync <command>/);
+  assert.match(await runCli(['import', '-h']), /Subcommands:/);
+  assert.match(await runCli(['import', 'skills', '-h']), /--link/);
+  assert.match(await runCli(['import', 'extension', '-h']), /omp\|pi\|dsh-tui\|codex\|opencode/);
+  assert.match(await runCli(['upstream', '-h']), /import-lock/);
+  assert.match(await runCli(['upstream', 'import-lock', '-h']), /\.skill-lock\.json/);
+  assert.match(await runCli(['config', '-h']), /agent-sync config <subcommand>/);
+  assert.match(await runCli(['config', 'set', '-h']), /Pass `-h` after a key/);
+  assert.match(await runCli(['config', 'set', 'skillTargets', '-h']), /Well-known & detected Agent Skill directories/);
+  assert.match(await runCli(['help', 'config', 'set', 'remote']), /Supported Git remote formats/);
+  assert.match(await runCli(['list', '-h']), /List managed Skills and\/or Extensions/);
+  assert.match(await runCli(['list', 'skills', '-h']), /List all Skills/);
+  assert.match(await runCli(['list', 'extensions', '-h']), /List all Extensions/);
+});

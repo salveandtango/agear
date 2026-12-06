@@ -1,0 +1,106 @@
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { loadApplied, loadConfig, resolvePathArg, saveApplied, skillsTargetDir, SUPPORTED_HOSTS } from '../core/config.mjs';
+import { dirtyPaths, isGitRepo } from '../core/git.mjs';
+import { formatSecretFindings, IGNORED_DIR_NAMES, isValidId, scanFilesForSecrets } from '../core/safety.mjs';
+import { applySkills, importSkills } from '../hosts/skills.mjs';
+
+function copyExtensionDir(srcDir, dstDir) {
+  mkdirSync(dstDir, { recursive: true, mode: 0o755 });
+  for (const name of readdirSync(srcDir).sort()) {
+    if (IGNORED_DIR_NAMES.has(name)) continue;
+    const src = join(srcDir, name);
+    const dst = join(dstDir, name);
+    const info = lstatSync(src);
+    if (info.isSymbolicLink()) continue;
+    if (info.isDirectory()) {
+      copyExtensionDir(src, dst);
+    } else if (info.isFile()) {
+      copyFileSync(src, dst);
+      if (info.mode & 0o100) chmodSync(dst, 0o755);
+    }
+  }
+}
+
+export function runImport(args, opts = {}) {
+  const cfg = loadConfig();
+  if (!isGitRepo(cfg.repoPath)) {
+    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agent-sync init\` first.`);
+  }
+  const [kind, ...rest] = args;
+
+  if (kind === 'skills' || kind === 'skill') {
+    const sourceDir = rest[0] ? resolvePathArg(rest[0]) : skillsTargetDir();
+    const { imported, skipped } = importSkills(cfg.repoPath, sourceDir, { overwrite: Boolean(opts.overwrite) });
+    const lines = [
+      `Imported ${imported.length} skill(s) from ${sourceDir} into ${join(cfg.repoPath, 'skills')}.`,
+    ];
+    if (skipped.length) {
+      lines.push(`Skipped ${skipped.length} skill(s) (${skipped.slice(0, 5).map(s => `${s.id}: ${s.reason}`).join(', ')}${skipped.length > 5 ? ', ...' : ''}).`);
+    }
+    // Warn early if any imported file triggers secret scanning.
+    const dirty = dirtyPaths(cfg.repoPath).filter(p => p.startsWith('skills/'));
+    const findings = scanFilesForSecrets(cfg.repoPath, dirty);
+    if (findings.length) {
+      lines.push('', `Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`);
+      lines.push(formatSecretFindings(findings));
+    }
+    if (opts.link) {
+      const ledger = loadApplied();
+      const applied = applySkills(cfg.repoPath, ledger, { adopt: true, migrateLegacy: true, prune: false, targets: cfg.skillTargets });
+      saveApplied({ ...ledger, skills: applied.nextSkills });
+      const linkedCount = applied.actions.filter(a => ['link', 'adopt-link', 'migrate-link'].includes(a.action)).length;
+      lines.push(`Linked ${linkedCount} skill link(s) across ${cfg.skillTargets.join(', ')} to the Git workspace.`);
+    }
+    lines.push('', opts.link
+      ? 'Next: run `agent-sync status` to review, then `agent-sync sync` to commit and push.'
+      : 'Next: run `agent-sync status` to review, then `agent-sync sync --adopt` (or `agent-sync apply --adopt`) to switch ~/.agents/skills to this Git repo.');
+    return { text: lines.join('\n'), imported, skipped, findings };
+  }
+
+  if (kind === 'extension' || kind === 'extensions') {
+    const [host, sourceArg] = rest;
+    if (!host || !SUPPORTED_HOSTS.includes(host) || !sourceArg) {
+      throw new Error(`Usage: agent-sync import extension <${SUPPORTED_HOSTS.join('|')}> <directory> [--overwrite]`);
+    }
+    const sourceDir = realpathSync(resolvePathArg(sourceArg));
+    if (!lstatSync(sourceDir).isDirectory()) {
+      throw new Error(`Not a directory: ${sourceDir}`);
+    }
+    let id = basename(sourceDir);
+    if (host === 'codex') {
+      const manifest = join(sourceDir, '.codex-plugin', 'plugin.json');
+      if (!existsSync(manifest)) throw new Error(`Missing .codex-plugin/plugin.json in ${sourceDir}`);
+      id = JSON.parse(readFileSync(manifest, 'utf8')).name || id;
+    } else {
+      const pkg = join(sourceDir, 'package.json');
+      if (!existsSync(pkg)) throw new Error(`Missing package.json in ${sourceDir}`);
+      id = JSON.parse(readFileSync(pkg, 'utf8')).name || id;
+    }
+    if (!isValidId(id)) {
+      throw new Error(`Invalid extension id "${id}". Use lower-case letters, digits, hyphens, or underscores.`);
+    }
+    const dest = join(cfg.repoPath, 'extensions', host, id);
+    if (existsSync(dest)) {
+      if (!opts.overwrite) {
+        throw new Error(`Extension already exists in workspace: ${dest} (pass --overwrite to replace)`);
+      }
+      rmSync(dest, { recursive: true, force: true });
+    }
+    copyExtensionDir(sourceDir, dest);
+
+    const dirty = dirtyPaths(cfg.repoPath).filter(p => p.startsWith(`extensions/${host}/${id}/`));
+    const findings = scanFilesForSecrets(cfg.repoPath, dirty);
+    const lines = [
+      `Imported ${host} extension "${id}" into ${dest}.`,
+    ];
+    if (findings.length) {
+      lines.push('', `Warning: ${findings.length} potential secret match(es) detected:`);
+      lines.push(formatSecretFindings(findings));
+    }
+    lines.push('', 'Next: run `agent-sync sync` to commit, push, and register this extension.');
+    return { text: lines.join('\n'), id, host, dest, findings };
+  }
+
+  throw new Error('Usage: agent-sync import skills [directory] [--overwrite] | agent-sync import extension <omp|pi|dsh-tui|codex> <directory> [--overwrite]');
+}
