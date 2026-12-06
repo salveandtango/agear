@@ -7,14 +7,15 @@
 Requires **Node.js >= 24** and **git** (zero external npm dependencies).
 
 ```sh
-# Via SSH (recommended for private repo)
+# Option A: Via SSH (if your machine has a GitHub SSH key)
 npm install -g git+ssh://git@github.com/progressive-2026/agent-sync.git
 
-# Or via HTTPS (requires git credential / gh auth)
-npm install -g git+https://github.com/progressive-2026/agent-sync.git
+# Option B: Via GitHub CLI (`gh auth login`, no SSH key required)
+gh repo clone progressive-2026/agent-sync ~/.local/share/agent-sync-cli -- --depth 1
+npm install -g ~/.local/share/agent-sync-cli
 ```
 
-To upgrade later, re-run the same `npm install -g` command.
+To upgrade later, re-run the SSH install command, or `git -C ~/.local/share/agent-sync-cli pull --ff-only && npm install -g ~/.local/share/agent-sync-cli`.
 
 ## Core Model
 
