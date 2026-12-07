@@ -77,22 +77,31 @@ export function runApply(opts = {}) {
   }
 
   const tips = [];
-  const hasSkippedAdoptable = skillResult.actions.some(a => a.action === 'skipped-adoptable');
-  const hasSkippedLegacy = skillResult.actions.some(a => a.action === 'skipped-legacy');
-  const conflicts = skillResult.actions.filter(a => a.action === 'conflict');
+  const hasSkippedAdoptable = skillResult.actions.some(a => a.action === 'skipped-adoptable')
+    || projectResult.actions.some(a => a.action === 'skipped-adoptable');
+  const hasSkippedLegacy = skillResult.actions.some(a => a.action === 'skipped-legacy')
+    || projectResult.actions.some(a => a.action === 'skipped-legacy');
+  const skillConflicts = skillResult.actions.filter(a => a.action === 'conflict');
+  const projectConflicts = projectResult.actions.filter(a => a.action === 'conflict');
+  const totalConflicts = skillConflicts.length + projectConflicts.length;
 
   if (hasSkippedAdoptable) {
-    tips.push(`${style.yellow('Identical local skill dirs were skipped:')} run ${style.cmd('agent-sync apply --adopt')} to link them to the repo.`);
+    tips.push(`${style.yellow('Identical local skill/project entries were skipped:')} run ${style.cmd('agent-sync apply --adopt')} to adopt them.`);
   }
   if (hasSkippedLegacy) {
     tips.push(`${style.yellow('Legacy v1 symlinks were skipped:')} run ${style.cmd('agent-sync apply --migrate-legacy')} to switch them to this Git repo.`);
   }
-  if (conflicts.length) {
+  if (totalConflicts > 0) {
+    const conflictNames = [
+      ...skillConflicts.map(c => `skill/${c.id}`),
+      ...projectConflicts.map(c => `project/${c.project}/${c.id}`),
+    ].map(n => style.bold(n)).join(', ');
     tips.push(
-      `${style.boldRed(`${conflicts.length} skill conflict(s) protected (not overwritten):`)} ${conflicts.map(c => style.bold(c.id)).join(', ')}`,
-      `  ${style.dim('• Keep local version:')} ${style.cmd('agent-sync import skills --overwrite --link')}`,
-      `  ${style.dim('• Keep repo version:')} remove the local folder and re-run ${style.cmd('agent-sync apply')}`,
-      `  ${style.dim('• Merge manually:')} edit ${style.path(join(cfg.repoPath, 'skills'))} directly, then run ${style.cmd('agent-sync sync')}`
+      `${style.boldRed(`${totalConflicts} conflict(s) protected (not overwritten):`)} ${conflictNames}`,
+      `  ${style.dim('• Keep local version:')} copy changes back into ${style.path(cfg.repoPath)} (or ${style.cmd('agent-sync import skills --overwrite --link')} for global skills)`,
+      `  ${style.dim('• Keep repo version:')} remove the conflicting local file/folder and re-run ${style.cmd('agent-sync apply')}`,
+      `  ${style.dim('• Ask an AI assistant (copy & paste):')}`,
+      `    ${style.cyan('请帮我排查并解决 agent-sync 冲突：先运行 `agent-sync apply --dry-run` 查看差异，分析原因后给出处理建议（保留本地 / 保留 repo / 合并），等我确认后再操作。')}`
     );
   }
 
@@ -115,7 +124,7 @@ export function runApply(opts = {}) {
   }
 
   if (tips.length) {
-    lines.push('', callout('Tips & Next steps', tips, conflicts.length ? 'warn' : 'info'));
+    lines.push('', callout('Tips & Next steps', tips, totalConflicts ? 'warn' : 'info'));
   }
 
   return {

@@ -15,7 +15,7 @@ export const SECRET_RULES = [
 
 export const ALLOW_MARKER = 'agent-sync:allow-secret';
 
-export const IGNORED_DIR_NAMES = new Set(['.git', 'node_modules', '.DS_Store']);
+export const IGNORED_DIR_NAMES = new Set(['.git', 'node_modules', '.DS_Store', '__pycache__', '.pytest_cache', '.mypy_cache']);
 
 export const SENSITIVE_FILENAMES = /^(?:\.env(?:\..+)?|id_rsa|id_ed25519|credentials\.json|device\.json)$/iu;
 export const SENSITIVE_EXTENSIONS = /\.(?:pem|key|p12|pfx)$/iu;

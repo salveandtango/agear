@@ -155,6 +155,11 @@ export function runStatus(opts = {}) {
         ? `${style.ok(`${synced} synced`)}, ${style.yellow(`${pending.length} pending (${[...new Set(pending.map(i => i.status))].join(', ')})`)}`
         : style.ok(`${synced} synced`);
       lines.push(`  ${style.bold(`project/${pr.name}`)} ${style.dim(`(${pr.localDir})`)}: ${summary}`);
+      if (pending.length) {
+        const sample = pending.slice(0, 5).map(i => `${style.bold(`${i.kind}/${i.id}`)} ${style.dim(`(${i.status})`)}`).join(', ');
+        const more = pending.length > 5 ? style.dim(` (+${pending.length - 5} more)`) : '';
+        lines.push(`    ${icon.arrow()} ${sample}${more}`);
+      }
     }
   }
 
@@ -176,6 +181,8 @@ export function runStatus(opts = {}) {
 
   const projectNeedsApply = projectReports.some(pr => pr.items.some(i => ['needs-copy', 'needs-update', 'stale-removed'].includes(i.status)));
   const projectNeedsAdopt = projectReports.some(pr => pr.items.some(i => ['adoptable', 'adoptable-symlink', 'legacy-dir-symlink'].includes(i.status)));
+  const projectHasConflict = projectReports.some(pr => pr.items.some(i => i.status === 'unmanaged-conflict'));
+  const skillHasConflict = skills.some(s => s.status === 'unmanaged-conflict');
 
   lines.push('');
   if (merging) {
@@ -190,9 +197,11 @@ export function runStatus(opts = {}) {
     lines.push(callout('Next', [`Run ${style.cmd('agent-sync apply --adopt')} to link identical local files/directories to the repo.`], 'info'));
   } else if (skills.some(s => s.status === 'legacy-managed')) {
     lines.push(callout('Next', [`Run ${style.cmd('agent-sync apply --migrate-legacy')} to switch v1 skill symlinks to this Git workspace.`], 'info'));
-  } else if (skills.some(s => s.status === 'unmanaged-conflict')) {
-    lines.push(callout('Next', [
-      `Run ${style.cmd('agent-sync apply --dry-run')} to inspect local vs repo skill diffs, then overwrite or merge manually.`,
+  } else if (skillHasConflict || projectHasConflict) {
+    lines.push(callout('Next — resolve unmanaged conflict(s)', [
+      `${style.bold('1. Inspect the exact diff:')} ${style.cmd('agent-sync apply --dry-run')}`,
+      `${style.bold('2. Or copy this prompt to an AI assistant:')}`,
+      `   ${style.cyan('请帮我排查并解决 agent-sync 冲突：先运行 `agent-sync apply --dry-run` 查看差异，分析原因后给出处理建议（保留本地 / 保留 repo / 合并），等我确认后再操作。')}`,
     ], 'warn'));
   } else if (audit.untrackedSkills.length) {
     lines.push(callout('Next', [

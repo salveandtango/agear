@@ -100,3 +100,67 @@ test('init, status, import, and apply guide users clearly when local skills dir 
   assert.match(applyOut, /Tips & Next steps/);
   assert.match(applyOut, /3 non-skill \/ messy local entry/);
 });
+
+test('status and apply surface project unmanaged-conflict with dry-run & AI prompt and ignore __pycache__', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-sync-proj-conflict-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const projectDir = join(root, 'my-proj');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(projectDir, { recursive: true });
+
+  const keys = [
+    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR',
+    'OMP_BIN', 'PI_BIN', 'DSH_BIN', 'CODEX_BIN', 'OPENCODE_BIN',
+  ];
+  const prev = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+  Object.assign(process.env, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+  delete process.env.AGENT_SYNC_REPO;
+  delete process.env.AGENT_SYNC_SKILLS_DIR;
+  t.after(() => {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  await runCli(['init']);
+  const repo = join(home, '.local', 'state', 'agent-sync', 'repo');
+  const repoSkill = join(repo, 'projects', 'demo', 'skills', 'demo-skill');
+  mkdirSync(repoSkill, { recursive: true });
+  writeFileSync(join(repoSkill, 'SKILL.md'), '---\nname: demo-skill\n---\n# Repo version\n');
+
+  await runCli(['project', 'bind', 'demo', projectDir]);
+  await runCli(['sync']);
+
+  // Creating __pycache__ inside local skill copy must NOT trigger unmanaged-conflict
+  const pycacheDir = join(projectDir, '.agents', 'skills', 'demo-skill', 'scripts', '__pycache__');
+  mkdirSync(pycacheDir, { recursive: true });
+  writeFileSync(join(pycacheDir, 'mod.cpython-314.pyc'), 'fake-pyc');
+  const cleanStatus = await runCli(['status', '--no-fetch']);
+  assert.match(cleanStatus, /1 synced/);
+  assert.doesNotMatch(cleanStatus, /unmanaged-conflict/);
+
+  // Real local edit triggers unmanaged-conflict in both status and apply with copyable AI prompt
+  writeFileSync(join(projectDir, '.agents', 'skills', 'demo-skill', 'SKILL.md'), '---\nname: demo-skill\n---\n# Local edit\n');
+  const conflictStatus = await runCli(['status', '--no-fetch']);
+  assert.match(conflictStatus, /unmanaged-conflict/);
+  assert.match(conflictStatus, /skill\/demo-skill/);
+  assert.doesNotMatch(conflictStatus, /Everything is synced and projected/);
+  assert.match(conflictStatus, /agent-sync apply --dry-run/);
+  assert.match(conflictStatus, /请帮我排查并解决 agent-sync 冲突/);
+
+  const conflictApply = await runCli(['apply', '--dry-run']);
+  assert.match(conflictApply, /1 conflict\(s\) protected/);
+  assert.match(conflictApply, /请帮我排查并解决 agent-sync 冲突/);
+});
