@@ -201,7 +201,7 @@ export function runStatus(opts = {}) {
     lines.push(callout('Next — resolve unmanaged conflict(s)', [
       `${style.bold('1. Inspect the exact diff:')} ${style.cmd('agent-sync apply --dry-run')}`,
       `${style.bold('2. Or copy this prompt to an AI assistant:')}`,
-      `   ${style.cyan('请帮我排查并解决 agent-sync 冲突：先运行 `agent-sync apply --dry-run` 查看差异，分析原因后给出处理建议（保留本地 / 保留 repo / 合并），等我确认后再操作。')}`,
+      `   ${style.cyan('Help me inspect and resolve these agent-sync conflicts: run `agent-sync apply --dry-run`, explain the diffs, and suggest whether to keep local, keep repo, or merge before making any changes.')}`,
     ], 'warn'));
   } else if (audit.untrackedSkills.length) {
     lines.push(callout('Next', [

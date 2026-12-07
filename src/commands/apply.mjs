@@ -101,7 +101,7 @@ export function runApply(opts = {}) {
       `  ${style.dim('• Keep local version:')} copy changes back into ${style.path(cfg.repoPath)} (or ${style.cmd('agent-sync import skills --overwrite --link')} for global skills)`,
       `  ${style.dim('• Keep repo version:')} remove the conflicting local file/folder and re-run ${style.cmd('agent-sync apply')}`,
       `  ${style.dim('• Ask an AI assistant (copy & paste):')}`,
-      `    ${style.cyan('请帮我排查并解决 agent-sync 冲突：先运行 `agent-sync apply --dry-run` 查看差异，分析原因后给出处理建议（保留本地 / 保留 repo / 合并），等我确认后再操作。')}`
+      `    ${style.cyan('Help me inspect and resolve these agent-sync conflicts: run `agent-sync apply --dry-run`, explain the diffs, and suggest whether to keep local, keep repo, or merge before making any changes.')}`
     );
   }
 

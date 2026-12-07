@@ -158,9 +158,9 @@ test('status and apply surface project unmanaged-conflict with dry-run & AI prom
   assert.match(conflictStatus, /skill\/demo-skill/);
   assert.doesNotMatch(conflictStatus, /Everything is synced and projected/);
   assert.match(conflictStatus, /agent-sync apply --dry-run/);
-  assert.match(conflictStatus, /请帮我排查并解决 agent-sync 冲突/);
+  assert.match(conflictStatus, /Help me inspect and resolve these agent-sync conflicts/);
 
   const conflictApply = await runCli(['apply', '--dry-run']);
   assert.match(conflictApply, /1 conflict\(s\) protected/);
-  assert.match(conflictApply, /请帮我排查并解决 agent-sync 冲突/);
+  assert.match(conflictApply, /Help me inspect and resolve these agent-sync conflicts/);
 });
