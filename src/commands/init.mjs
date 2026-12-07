@@ -11,6 +11,8 @@ import {
   isGitRepo,
   setRemoteUrl,
 } from '../core/git.mjs';
+import { callout, icon, kv, style } from '../core/ui.mjs';
+import { auditLocalSkills } from '../hosts/skills.mjs';
 
 const DEFAULT_GITIGNORE = `# OS & editor noise
 .DS_Store
@@ -95,25 +97,53 @@ export function runInit(opts = {}) {
     branch: detectedBranch,
   });
   const effectiveRemote = getRemoteUrl(repoPath, saved.remote);
+  const audit = auditLocalSkills(repoPath, saved.skillTargets);
+  const repoSkillsDir = join(saved.repoPath, 'skills');
 
   const lines = [
-    `Workspace ${action}: ${saved.repoPath}`,
-    `Branch: ${saved.branch}`,
-    `Remote (${saved.remote}): ${effectiveRemote ?? '(not set)'}`,
-    '',
-    'Next steps:',
+    `${icon.ok()} ${style.bold(`Workspace ${action}:`)} ${style.path(saved.repoPath)}`,
+    `  ${kv('Branch:', style.bold(saved.branch))}  ${style.dim('·')}  ${kv(`Remote (${saved.remote}):`, effectiveRemote ? style.cyan(effectiveRemote) : style.yellow('(not set)'))}`,
   ];
+
+  if (audit.untrackedSkills.length || audit.invalidEntries.length) {
+    const auditLines = [];
+    if (audit.untrackedSkills.length) {
+      const sample = audit.untrackedSkills.slice(0, 5).map(s => style.bold(s.id)).join(style.dim(', '));
+      const more = audit.untrackedSkills.length > 5 ? style.dim(` (+${audit.untrackedSkills.length - 5} more)`) : '';
+      auditLines.push(
+        `${style.yellow(`Found ${audit.untrackedSkills.length} local skill(s) not yet in the sync repo:`)} ${sample}${more}`,
+        `${style.dim('You have two ways to organize them:')}`,
+        `  ${style.bold('A) Bulk import all valid skills:')} ${style.cmd('agent-sync import skills --link')}`,
+        `  ${style.bold('B) Cherry-pick manually:')} copy only the skill folders you want into ${style.path(repoSkillsDir)}`,
+        `     ${style.dim('(each skill folder must contain a SKILL.md file), then run')} ${style.cmd('agent-sync sync')}`
+      );
+    }
+    if (audit.invalidEntries.length) {
+      if (auditLines.length) auditLines.push('');
+      const sample = audit.invalidEntries.slice(0, 5).map(e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`).join(', ');
+      const more = audit.invalidEntries.length > 5 ? style.dim(` (+${audit.invalidEntries.length - 5} more)`) : '';
+      auditLines.push(
+        `${style.yellow(`Found ${audit.invalidEntries.length} non-skill / messy entry(s) in local skills dir:`)} ${sample}${more}`,
+        `${style.dim('agent-sync skips entries without SKILL.md, broken symlinks, or invalid folder names.')}`,
+        `${style.dim('Clean them up or move valid skills into')} ${style.path(repoSkillsDir)} ${style.dim('so they stay organized.')}`
+      );
+    }
+    lines.push('', callout('Local skills directory notice', auditLines, 'warn'));
+  }
+
+  const nextLines = [];
   if (action === 'cloned') {
-    lines.push('  1. Run `agent-sync apply` to link skills and register extensions on this machine.');
-    lines.push('  2. Run `agent-sync status` anytime to check local and remote changes.');
+    nextLines.push(`${style.bold('1.')} Link skills & register host extensions: ${style.cmd('agent-sync apply --adopt --migrate-legacy')}`);
+    nextLines.push(`${style.bold('2.')} Check sync & local directory health:   ${style.cmd('agent-sync status')}`);
   } else {
-    lines.push('  1. Import existing skills: `agent-sync import skills`');
+    nextLines.push(`${style.bold('1.')} Bring in your skills: ${style.cmd('agent-sync import skills --link')} ${style.dim(`(or place folders in ${repoSkillsDir})`)}`);
     if (!effectiveRemote) {
-      lines.push('  2. Connect a Git remote: `agent-sync config set remote <git-url>`');
-      lines.push('  3. Sync & project locally: `agent-sync sync`');
+      nextLines.push(`${style.bold('2.')} Connect a Git remote: ${style.cmd('agent-sync config set remote <git-url>')}`);
+      nextLines.push(`${style.bold('3.')} Sync & project locally: ${style.cmd('agent-sync sync')}`);
     } else {
-      lines.push('  2. Sync & project locally: `agent-sync sync`');
+      nextLines.push(`${style.bold('2.')} Sync & project locally: ${style.cmd('agent-sync sync')}`);
     }
   }
-  return { text: lines.join('\n'), config: saved, action };
+  lines.push('', callout('Next steps', nextLines, 'info'));
+  return { text: lines.join('\n'), config: saved, action, audit };
 }

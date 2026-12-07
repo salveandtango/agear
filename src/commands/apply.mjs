@@ -1,8 +1,10 @@
+import { join } from 'node:path';
 import { loadApplied, loadConfig, saveApplied } from '../core/config.mjs';
 import { isGitRepo } from '../core/git.mjs';
+import { callout, formatActionTag, icon, style } from '../core/ui.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { applyProjects } from '../hosts/projects.mjs';
-import { applySkills } from '../hosts/skills.mjs';
+import { applySkills, auditLocalSkills } from '../hosts/skills.mjs';
 
 export function runApply(opts = {}) {
   const cfg = loadConfig();
@@ -47,9 +49,15 @@ export function runApply(opts = {}) {
     });
   }
 
-  const lines = [dryRun ? 'Dry run — no local host changes applied:' : 'Applied workspace projection:'];
+  const lines = [
+    dryRun
+      ? `${icon.info()} ${style.boldYellow('Dry run — no local host changes applied:')}`
+      : `${icon.ok()} ${style.bold('Applied workspace projection:')}`,
+  ];
   const formatAction = (prefix, a) => {
-    const head = `  ${prefix}: ${a.action}${a.hint ? ` (${a.hint})` : ''}`;
+    const tag = formatActionTag(a.action);
+    const hint = a.hint ? ` ${style.dim(`(${a.hint})`)}` : '';
+    const head = `  ${style.bold(prefix)}: ${tag}${hint}`;
     return a.diff ? `${head}\n${a.diff}` : head;
   };
   const allActions = [
@@ -59,14 +67,55 @@ export function runApply(opts = {}) {
   ];
 
   if (!allActions.length) {
-    lines.push('  All skills, host extensions, and bound projects are already up to date.');
+    lines.push(`  ${style.dim('All skills, host extensions, and bound projects are already up to date.')}`);
   } else {
     lines.push(...allActions);
   }
 
   if (reloadHints.length && !dryRun) {
-    lines.push('', 'Reload required:');
-    for (const hint of reloadHints) lines.push(`  - ${hint}`);
+    lines.push('', callout('Reload required', reloadHints.map(h => `${icon.bullet()} ${h}`), 'warn'));
+  }
+
+  const tips = [];
+  const hasSkippedAdoptable = skillResult.actions.some(a => a.action === 'skipped-adoptable');
+  const hasSkippedLegacy = skillResult.actions.some(a => a.action === 'skipped-legacy');
+  const conflicts = skillResult.actions.filter(a => a.action === 'conflict');
+
+  if (hasSkippedAdoptable) {
+    tips.push(`${style.yellow('Identical local skill dirs were skipped:')} run ${style.cmd('agent-sync apply --adopt')} to link them to the repo.`);
+  }
+  if (hasSkippedLegacy) {
+    tips.push(`${style.yellow('Legacy v1 symlinks were skipped:')} run ${style.cmd('agent-sync apply --migrate-legacy')} to switch them to this Git repo.`);
+  }
+  if (conflicts.length) {
+    tips.push(
+      `${style.boldRed(`${conflicts.length} skill conflict(s) protected (not overwritten):`)} ${conflicts.map(c => style.bold(c.id)).join(', ')}`,
+      `  ${style.dim('• Keep local version:')} ${style.cmd('agent-sync import skills --overwrite --link')}`,
+      `  ${style.dim('• Keep repo version:')} remove the local folder and re-run ${style.cmd('agent-sync apply')}`,
+      `  ${style.dim('• Merge manually:')} edit ${style.path(join(cfg.repoPath, 'skills'))} directly, then run ${style.cmd('agent-sync sync')}`
+    );
+  }
+
+  const audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets);
+  if (audit.untrackedSkills.length) {
+    const sample = audit.untrackedSkills.slice(0, 4).map(s => style.bold(s.id)).join(style.dim(', '));
+    const more = audit.untrackedSkills.length > 4 ? style.dim(` (+${audit.untrackedSkills.length - 4} more)`) : '';
+    tips.push(
+      `${style.yellow(`${audit.untrackedSkills.length} untracked local skill(s) found:`)} ${sample}${more}`,
+      `  ${style.dim('Import all:')} ${style.cmd('agent-sync import skills --link')}  ${style.dim('|  Or copy selected ones into')} ${style.path(join(cfg.repoPath, 'skills'))}`
+    );
+  }
+  if (audit.invalidEntries.length) {
+    const sample = audit.invalidEntries.slice(0, 4).map(e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`).join(', ');
+    const more = audit.invalidEntries.length > 4 ? style.dim(` (+${audit.invalidEntries.length - 4} more)`) : '';
+    tips.push(
+      `${style.yellow(`${audit.invalidEntries.length} non-skill / messy local entry(s) ignored:`)} ${sample}${more}`,
+      `  ${style.dim('Valid skills must be directories containing SKILL.md inside')} ${style.path(join(cfg.repoPath, 'skills'))}`
+    );
+  }
+
+  if (tips.length) {
+    lines.push('', callout('Tips & Next steps', tips, conflicts.length ? 'warn' : 'info'));
   }
 
   return {
@@ -75,5 +124,6 @@ export function runApply(opts = {}) {
     hostActions,
     projectActions: projectResult.actions,
     reloadHints,
+    audit,
   };
 }

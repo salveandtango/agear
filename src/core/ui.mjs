@@ -1,0 +1,128 @@
+// Lightweight zero-dependency terminal styling helper.
+// Automatically disables ANSI codes in non-TTY / test / NO_COLOR environments
+// unless FORCE_COLOR is explicitly enabled.
+
+const ANSI = {
+  reset: '\x1b[0m',
+  bold: '\x1b[1m',
+  dim: '\x1b[2m',
+  underline: '\x1b[4m',
+  red: '\x1b[31m',
+  green: '\x1b[32m',
+  yellow: '\x1b[33m',
+  blue: '\x1b[34m',
+  magenta: '\x1b[35m',
+  cyan: '\x1b[36m',
+  white: '\x1b[37m',
+  gray: '\x1b[90m',
+};
+
+export function isColorEnabled(stream = process.stdout) {
+  const force = process.env.FORCE_COLOR;
+  if (force !== undefined && force !== '') {
+    return force !== '0' && force.toLowerCase() !== 'false';
+  }
+  if (process.env.NO_COLOR !== undefined) return false;
+  if (process.env.TERM === 'dumb') return false;
+  return Boolean(stream?.isTTY);
+}
+
+function wrap(codes, text) {
+  if (!text) return '';
+  if (!isColorEnabled()) return String(text);
+  return `${codes}${text}${ANSI.reset}`;
+}
+
+export function stripAnsi(text) {
+  return String(text).replace(/\x1b\[[0-9;]*m/g, '');
+}
+
+export const style = {
+  bold: text => wrap(ANSI.bold, text),
+  dim: text => wrap(ANSI.dim, text),
+  gray: text => wrap(ANSI.gray, text),
+  cyan: text => wrap(ANSI.cyan, text),
+  green: text => wrap(ANSI.green, text),
+  yellow: text => wrap(ANSI.yellow, text),
+  red: text => wrap(ANSI.red, text),
+  magenta: text => wrap(ANSI.magenta, text),
+  title: text => wrap(ANSI.bold + ANSI.cyan, text),
+  heading: text => wrap(ANSI.bold + ANSI.white, text),
+  cmd: text => wrap(ANSI.bold + ANSI.cyan, text),
+  path: text => wrap(ANSI.dim + ANSI.cyan, text),
+  ok: text => wrap(ANSI.green, text),
+  warn: text => wrap(ANSI.yellow, text),
+  err: text => wrap(ANSI.red, text),
+  boldGreen: text => wrap(ANSI.bold + ANSI.green, text),
+  boldYellow: text => wrap(ANSI.bold + ANSI.yellow, text),
+  boldRed: text => wrap(ANSI.bold + ANSI.red, text),
+};
+
+export const icon = {
+  ok: () => style.ok('✓'),
+  warn: () => style.warn('!'),
+  err: () => style.err('✗'),
+  info: () => style.cyan('›'),
+  bullet: () => style.dim('•'),
+  arrow: () => style.dim('→'),
+};
+
+export function section(title) {
+  return style.heading(title);
+}
+
+export function callout(title, bodyLines, tone = 'info') {
+  const colorBar = tone === 'warn'
+    ? style.yellow('│')
+    : tone === 'err'
+      ? style.red('│')
+      : tone === 'ok'
+        ? style.green('│')
+        : style.cyan('│');
+  const titleStyled = tone === 'warn'
+    ? style.boldYellow(title)
+    : tone === 'err'
+      ? style.boldRed(title)
+      : tone === 'ok'
+        ? style.boldGreen(title)
+        : style.title(title);
+
+  const out = [`${colorBar} ${titleStyled}`];
+  for (const line of bodyLines) {
+    out.push(line ? `${colorBar} ${line}` : colorBar);
+  }
+  return out.join('\n');
+}
+
+export function kv(label, value) {
+  return `${style.dim(label)} ${value}`;
+}
+
+export function formatActionTag(action) {
+  switch (action) {
+    case 'link':
+    case 'adopt-link':
+    case 'migrate-link':
+    case 'install':
+    case 'copy':
+    case 'adopt-copy':
+      return style.green(action);
+    case 'updated':
+    case 'refresh':
+    case 'relink':
+    case 'update':
+      return style.cyan(action);
+    case 'unlink':
+    case 'uninstall':
+    case 'remove':
+      return style.magenta(action);
+    case 'skipped-adoptable':
+    case 'skipped-legacy':
+    case 'stale-kept':
+      return style.yellow(action);
+    case 'conflict':
+      return style.boldRed(action);
+    default:
+      return style.dim(action);
+  }
+}

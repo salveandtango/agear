@@ -259,25 +259,100 @@ function copyTreeDereference(srcDir, dstDir) {
   }
 }
 
+export function auditLocalSkills(repoDir, targets = [skillsTargetDir()]) {
+  const repoIds = new Set(discoverRepoSkills(repoDir).map(s => s.id));
+  const untrackedSkills = [];
+  const invalidEntries = [];
+
+  for (const targetBase of targets) {
+    if (!existsSync(targetBase)) continue;
+    for (const name of readdirSync(targetBase).sort()) {
+      if (name.startsWith('.')) continue;
+      if (repoIds.has(name)) continue;
+
+      const entryPath = join(targetBase, name);
+      const stat = safeLstat(entryPath);
+      if (!stat) continue;
+
+      if (stat.isSymbolicLink()) {
+        const resolved = safeRealpath(entryPath);
+        if (!resolved) {
+          invalidEntries.push({ name, targetDir: targetBase, path: entryPath, reason: 'broken-symlink' });
+          continue;
+        }
+        const realStat = safeLstat(resolved);
+        if (!realStat || !realStat.isDirectory()) {
+          invalidEntries.push({ name, targetDir: targetBase, path: entryPath, reason: 'not-a-directory' });
+          continue;
+        }
+        if (!isValidId(name)) {
+          invalidEntries.push({ name, targetDir: targetBase, path: entryPath, reason: 'invalid-name' });
+          continue;
+        }
+        if (!existsSync(join(resolved, 'SKILL.md'))) {
+          invalidEntries.push({ name, targetDir: targetBase, path: entryPath, reason: 'missing-SKILL.md' });
+          continue;
+        }
+        untrackedSkills.push({ id: name, targetDir: targetBase, path: entryPath, isSymlink: true });
+        continue;
+      }
+
+      if (!stat.isDirectory()) {
+        invalidEntries.push({ name, targetDir: targetBase, path: entryPath, reason: 'not-a-directory' });
+        continue;
+      }
+      if (!isValidId(name)) {
+        invalidEntries.push({ name, targetDir: targetBase, path: entryPath, reason: 'invalid-name' });
+        continue;
+      }
+      if (!existsSync(join(entryPath, 'SKILL.md'))) {
+        invalidEntries.push({ name, targetDir: targetBase, path: entryPath, reason: 'missing-SKILL.md' });
+        continue;
+      }
+      untrackedSkills.push({ id: name, targetDir: targetBase, path: entryPath, isSymlink: false });
+    }
+  }
+
+  return { untrackedSkills, invalidEntries };
+}
+
 export function importSkills(repoDir, sourceDir = skillsTargetDir(), { overwrite = false } = {}) {
   if (!existsSync(sourceDir)) {
-    return { imported: [], skipped: [] };
+    return { imported: [], skipped: [], ignored: [] };
   }
   const repoSkillsDir = join(repoDir, 'skills');
   mkdirSync(repoSkillsDir, { recursive: true });
 
   const imported = [];
   const skipped = [];
+  const ignored = [];
   const repoSkillsReal = safeRealpath(repoSkillsDir);
 
   for (const name of readdirSync(sourceDir).sort()) {
-    if (name.startsWith('.') || !isValidId(name)) continue;
+    if (name.startsWith('.')) continue;
     const candidate = join(sourceDir, name);
+    const lstat = safeLstat(candidate);
+    if (!lstat) continue;
+
+    if (lstat.isSymbolicLink() && !safeRealpath(candidate)) {
+      ignored.push({ name, reason: 'broken-symlink' });
+      continue;
+    }
     const resolved = safeRealpath(candidate);
     if (!resolved) continue;
     const stat = safeLstat(resolved);
-    if (!stat || !stat.isDirectory()) continue;
-    if (!existsSync(join(resolved, 'SKILL.md'))) continue;
+    if (!stat || !stat.isDirectory()) {
+      ignored.push({ name, reason: 'not-a-directory' });
+      continue;
+    }
+    if (!isValidId(name)) {
+      ignored.push({ name, reason: 'invalid-name' });
+      continue;
+    }
+    if (!existsSync(join(resolved, 'SKILL.md'))) {
+      ignored.push({ name, reason: 'missing-SKILL.md' });
+      continue;
+    }
 
     const dest = join(repoSkillsDir, name);
     if (repoSkillsReal && resolved === join(repoSkillsReal, name)) {
@@ -295,5 +370,5 @@ export function importSkills(repoDir, sourceDir = skillsTargetDir(), { overwrite
     imported.push({ id: name, from: resolved, to: dest });
   }
 
-  return { imported, skipped };
+  return { imported, skipped, ignored };
 }

@@ -3,6 +3,7 @@ import { basename, join } from 'node:path';
 import { loadApplied, loadConfig, resolvePathArg, saveApplied, skillsTargetDir, SUPPORTED_HOSTS } from '../core/config.mjs';
 import { dirtyPaths, isGitRepo } from '../core/git.mjs';
 import { formatSecretFindings, IGNORED_DIR_NAMES, isValidId, scanFilesForSecrets } from '../core/safety.mjs';
+import { callout, icon, style } from '../core/ui.mjs';
 import { applySkills, importSkills } from '../hosts/skills.mjs';
 
 function copyExtensionDir(srcDir, dstDir) {
@@ -31,18 +32,30 @@ export function runImport(args, opts = {}) {
 
   if (kind === 'skills' || kind === 'skill') {
     const sourceDir = rest[0] ? resolvePathArg(rest[0]) : skillsTargetDir();
-    const { imported, skipped } = importSkills(cfg.repoPath, sourceDir, { overwrite: Boolean(opts.overwrite) });
+    const { imported, skipped, ignored } = importSkills(cfg.repoPath, sourceDir, { overwrite: Boolean(opts.overwrite) });
+    const repoSkillsDir = join(cfg.repoPath, 'skills');
     const lines = [
-      `Imported ${imported.length} skill(s) from ${sourceDir} into ${join(cfg.repoPath, 'skills')}.`,
+      `${icon.ok()} ${style.bold(`Imported ${imported.length} skill(s)`)} ${style.dim('from')} ${style.path(sourceDir)} ${style.dim('into')} ${style.path(repoSkillsDir)}.`,
     ];
     if (skipped.length) {
-      lines.push(`Skipped ${skipped.length} skill(s) (${skipped.slice(0, 5).map(s => `${s.id}: ${s.reason}`).join(', ')}${skipped.length > 5 ? ', ...' : ''}).`);
+      lines.push(`  ${style.dim(`Skipped ${skipped.length} skill(s):`)} ${skipped.slice(0, 5).map(s => `${s.id} (${s.reason})`).join(', ')}${skipped.length > 5 ? ', ...' : ''}`);
+    }
+    if (ignored.length) {
+      const sample = ignored.slice(0, 5).map(i => `${style.bold(i.name)} ${style.dim(`(${i.reason})`)}`).join(', ');
+      const more = ignored.length > 5 ? style.dim(` (+${ignored.length - 5} more)`) : '';
+      lines.push(
+        '',
+        callout(`Ignored ${ignored.length} non-skill / messy entry(s)`, [
+          sample + more,
+          style.dim(`Only valid skill directories containing SKILL.md are imported. To include any of these, organize them into ${repoSkillsDir}/<skill-name>/SKILL.md.`),
+        ], 'warn')
+      );
     }
     // Warn early if any imported file triggers secret scanning.
     const dirty = dirtyPaths(cfg.repoPath).filter(p => p.startsWith('skills/'));
     const findings = scanFilesForSecrets(cfg.repoPath, dirty);
     if (findings.length) {
-      lines.push('', `Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`);
+      lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`)}`);
       lines.push(formatSecretFindings(findings));
     }
     if (opts.link) {
@@ -50,12 +63,14 @@ export function runImport(args, opts = {}) {
       const applied = applySkills(cfg.repoPath, ledger, { adopt: true, migrateLegacy: true, prune: false, targets: cfg.skillTargets });
       saveApplied({ ...ledger, skills: applied.nextSkills });
       const linkedCount = applied.actions.filter(a => ['link', 'adopt-link', 'migrate-link'].includes(a.action)).length;
-      lines.push(`Linked ${linkedCount} skill link(s) across ${cfg.skillTargets.join(', ')} to the Git workspace.`);
+      lines.push(`${icon.ok()} ${style.green(`Linked ${linkedCount} skill link(s)`)} ${style.dim(`across ${cfg.skillTargets.join(', ')} to the Git workspace.`)}`);
     }
-    lines.push('', opts.link
-      ? 'Next: run `agent-sync status` to review, then `agent-sync sync` to commit and push.'
-      : 'Next: run `agent-sync status` to review, then `agent-sync sync --adopt` (or `agent-sync apply --adopt`) to switch ~/.agents/skills to this Git repo.');
-    return { text: lines.join('\n'), imported, skipped, findings };
+    lines.push('', callout('Next steps', [
+      opts.link
+        ? `Run ${style.cmd('agent-sync status')} to review, then ${style.cmd('agent-sync sync')} to commit and push.`
+        : `Run ${style.cmd('agent-sync status')} to review, then ${style.cmd('agent-sync sync --adopt')} ${style.dim('(or')} ${style.cmd('agent-sync apply --adopt')}${style.dim(')')} to switch ~/.agents/skills to this Git repo.`,
+    ], 'info'));
+    return { text: lines.join('\n'), imported, skipped, ignored, findings };
   }
 
   if (kind === 'extension' || kind === 'extensions') {

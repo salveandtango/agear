@@ -23,6 +23,7 @@ import {
   stageFiles,
 } from '../core/git.mjs';
 import { formatSecretFindings, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
+import { callout, icon, style } from '../core/ui.mjs';
 import { runApply } from './apply.mjs';
 import { groupPathsByUnit } from './status.mjs';
 
@@ -122,7 +123,7 @@ export async function runSync(opts = {}) {
       const summary = units.slice(0, 4).join(', ') + (units.length > 4 ? ` (+${units.length - 4} more)` : '');
       const message = opts.message || `sync(${hostname()}): update ${summary}`;
       commit(repoDir, message);
-      logLines.push(`Committed local changes: ${summary}`);
+      logLines.push(`${icon.ok()} ${style.green('Committed local changes:')} ${style.bold(summary)}`);
     }
 
     // 2. Fetch & merge remote
@@ -134,21 +135,25 @@ export async function runSync(opts = {}) {
           const merged = mergeRef(repoDir, `${remoteName}/${branch}`);
           if (merged.ok) {
             if (!merged.upToDate) {
-              logLines.push(merged.fastForward ? `Fast-forwarded from ${remoteName}/${branch}.` : `Auto-merged ${remoteName}/${branch} without conflicts.`);
+              logLines.push(merged.fastForward
+                ? `${icon.ok()} ${style.green(`Fast-forwarded from ${remoteName}/${branch}.`)}`
+                : `${icon.ok()} ${style.green(`Auto-merged ${remoteName}/${branch} without conflicts.`)}`);
             }
           } else {
-            logLines.push(`Merge conflicts detected in ${merged.conflicts.length} file(s): ${merged.conflicts.join(', ')}`);
+            logLines.push(`${icon.warn()} ${style.boldYellow(`Merge conflicts detected in ${merged.conflicts.length} file(s):`)} ${merged.conflicts.join(', ')}`);
             const { resolved, skipped } = await resolveAllConflicts(repoDir, cfg, opts);
             if (resolved.length) {
-              logLines.push(`Resolved ${resolved.length} file(s): ${resolved.map(r => `${r.file} (${r.strategy})`).join(', ')}`);
+              logLines.push(`${icon.ok()} ${style.green(`Resolved ${resolved.length} file(s):`)} ${resolved.map(r => `${r.file} (${r.strategy})`).join(', ')}`);
             }
             if (skipped.length) {
-              logLines.push(`Unresolved conflicts remain (${skipped.length}): ${skipped.map(s => s.file).join(', ')}`);
-              logLines.push('Next: edit remaining file(s) and run `agent-sync sync --continue`, or cancel with `agent-sync sync --abort`.');
+              logLines.push(`${icon.err()} ${style.boldRed(`Unresolved conflicts remain (${skipped.length}):`)} ${skipped.map(s => s.file).join(', ')}`);
+              logLines.push('', callout('Next steps', [
+                `Edit remaining file(s) and run ${style.cmd('agent-sync sync --continue')}, or cancel with ${style.cmd('agent-sync sync --abort')}.`,
+              ], 'warn'));
               return { text: logLines.join('\n'), status: 'conflicts', skipped };
             }
             mergeCommit(repoDir, opts.message || `sync(${hostname()}): merge ${remoteName}/${branch}`);
-            logLines.push('Committed resolved merge.');
+            logLines.push(`${icon.ok()} ${style.green('Committed resolved merge.')}`);
           }
         }
       }
@@ -161,14 +166,14 @@ export async function runSync(opts = {}) {
     const counts = hasRemote ? aheadBehind(repoDir, remoteName, branch) : { ahead: 1, behind: 0 };
     if (!hasRemote || counts.ahead > 0) {
       pushBranch(repoDir, remoteName, branch);
-      logLines.push(`Pushed ${branch} to ${remoteName}.`);
+      logLines.push(`${icon.ok()} ${style.green(`Pushed ${branch} to ${remoteName}.`)}`);
     }
   } else if (!remoteUrl) {
-    logLines.push('No Git remote configured (local commit only). Set one with `agent-sync config set remote <git-url>`.');
+    logLines.push(`${icon.warn()} ${style.yellow('No Git remote configured (local commit only).')} Set one with ${style.cmd('agent-sync config set remote <git-url>')}`);
   }
 
   if (!logLines.length) {
-    logLines.push('Git workspace is already up to date.');
+    logLines.push(`${icon.ok()} ${style.dim('Git workspace is already up to date.')}`);
   }
 
   // 4. Declarative apply

@@ -10,42 +10,59 @@ import { runStatus } from './commands/status.mjs';
 import { runSync } from './commands/sync.mjs';
 import { runAddSkill, runUpdateSkills, runUpstream } from './commands/update.mjs';
 import { checkGitInstalled } from './core/git.mjs';
+import { callout, section, style } from './core/ui.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 export const VERSION = pkg.version;
 
-export const MAIN_HELP = `agent-sync ${VERSION} — Git-backed multi-machine sync for Agent Skills & Extensions
+export function renderMainHelp() {
+  const row = (cmd, desc) => `  ${style.cmd(cmd.padEnd(28))} ${style.dim(desc)}`;
+  return [
+    `${style.title(`agent-sync ${VERSION}`)} ${style.dim('— Git-backed multi-machine sync for Agent Skills & Extensions')}`,
+    '',
+    `${section('Usage:')}`,
+    `  ${style.cmd('agent-sync')} ${style.cyan('<command>')} ${style.dim('[options]')}`,
+    '',
+    section('Setup & Sync:'),
+    row('init [remote-url]', 'Initialize or clone the local sync Git workspace'),
+    row('status', 'Show Git sync state, host projections & local skills audit'),
+    row('sync', 'Scan secrets, commit, pull/merge (AI conflicts), push & apply'),
+    row('apply', 'Project repo skills & extensions onto this machine'),
+    '',
+    section('Skills, Extensions & Projects:'),
+    row('import skills [dir]', 'Copy valid local skills (default ~/.agents/skills) into repo'),
+    row('import extension <h> <d>', 'Copy a local host extension (omp|pi|dsh-tui|codex) into repo'),
+    row('add <owner/repo|url>', 'Install skill(s) from GitHub and track upstream updates'),
+    row('update [skill-id...]', 'Check or pull latest upstream GitHub updates for skills'),
+    row('upstream [list|import-lock]', 'Manage tracked GitHub skill upstreams (upstreams.json)'),
+    row('list [skills|extensions]', 'List managed skills & extensions with projection status'),
+    row('project [list|bind|unbind]', 'Bind and project per-project skills, extensions, and files'),
+    '',
+    section('Credentials & Configuration:'),
+    row('env [list|check|setup|set]', 'Manage local-only skill credentials (never committed to Git)'),
+    row('config [list|get|set]', 'View or change workspace, host, and AI resolver settings'),
+    '',
+    section('Common options:'),
+    row('--version, -v', 'Show CLI version'),
+    row('--help, -h', 'Show help (works on any subcommand, e.g. `agent-sync apply -h`)'),
+    '',
+    callout('Quick start', [
+      `${style.bold('1. First machine')}  ${style.dim('(organize or import existing skills)')}`,
+      `   ${style.cmd('agent-sync init <your-git-repo-url>')}`,
+      `   ${style.cmd('agent-sync import skills --link')}  ${style.dim('# or manually copy useful skills into <repo>/skills/')}`,
+      `   ${style.cmd('agent-sync sync')}`,
+      '',
+      `${style.bold('2. Other machines')} ${style.dim('(clone & project onto local hosts)')}`,
+      `   ${style.cmd('agent-sync init <your-git-repo-url>')}`,
+      `   ${style.cmd('agent-sync apply --adopt --migrate-legacy')}`,
+      '',
+      `${style.bold('3. Daily workflow')} ${style.dim('— edit skills/extensions directly, then run')} ${style.cmd('agent-sync sync')}`,
+    ], 'info'),
+  ].join('\n');
+}
 
-Usage:
-  agent-sync <command> [options]
-
-Commands:
-  init [remote-url]         Initialize or clone the local sync Git workspace
-  import skills [dir]       Copy existing local skills (default ~/.agents/skills) into the repo
-  import extension <h> <d>  Copy a local host extension (omp|pi|dsh-tui|codex) into the repo
-  add <owner/repo|url>      Install skill(s) from a GitHub repo and record upstream tracking
-  update [skill-id...]      Check or pull latest upstream GitHub updates for tracked skills
-  upstream [list|import-lock|remove]  Manage tracked GitHub skill upstreams (upstreams.json)
-  list [skills|extensions]  List managed skills and extensions with projection & upstream status
-  project [list|bind|unbind]  Bind and project per-project skills, extensions, and files
-  env [list|check|setup|set]  Check and interactively set local-only skill credentials/env vars
-  status                    Show local vs remote sync status and local host projection state
-  sync                      Scan secrets, commit local edits, pull/merge (AI conflicts), push & apply
-  apply                     Project repo skills & extensions onto this machine's installed hosts
-  config [list|get|set]     View or change workspace, host, and AI conflict-resolver settings
-
-Common options:
-  --version, -v             Show CLI version
-  --help, -h                Show help (also works per subcommand)
-
-Quick start:
-  1. First machine:   agent-sync init <your-git-repo-url>
-                      agent-sync import skills --link
-                      agent-sync sync
-  2. Other machines:  agent-sync init <your-git-repo-url>
-                      agent-sync apply --adopt --migrate-legacy
-  3. Daily workflow:  Edit skills/extensions directly, then run \`agent-sync sync\`.`;
+export const MAIN_HELP = renderMainHelp();
 
 const SUBCOMMAND_HELP = {
   init: `Usage: agent-sync init [remote-url] [options]
@@ -255,7 +272,7 @@ const HELP_ALIASES = {
 };
 
 function resolveHelp(parts) {
-  if (!parts.length) return MAIN_HELP;
+  if (!parts.length) return renderMainHelp();
   if (parts[0] === 'config') {
     return formatConfigHelp(parts[1] ?? null, parts[2] ?? null);
   }
@@ -266,7 +283,7 @@ function resolveHelp(parts) {
       return SUBCOMMAND_HELP[key];
     }
   }
-  return MAIN_HELP;
+  return renderMainHelp();
 }
 
 function parseFlags(argv) {

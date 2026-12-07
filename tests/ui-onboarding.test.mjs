@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { runCli } from '../src/cli.mjs';
+import { stripAnsi, style } from '../src/core/ui.mjs';
+
+test('ui module emits ANSI styles when FORCE_COLOR=1 and stays plain when disabled', t => {
+  const prevForce = process.env.FORCE_COLOR;
+  const prevNoColor = process.env.NO_COLOR;
+  t.after(() => {
+    if (prevForce === undefined) delete process.env.FORCE_COLOR;
+    else process.env.FORCE_COLOR = prevForce;
+    if (prevNoColor === undefined) delete process.env.NO_COLOR;
+    else process.env.NO_COLOR = prevNoColor;
+  });
+
+  process.env.FORCE_COLOR = '1';
+  delete process.env.NO_COLOR;
+  const colored = style.title('agent-sync');
+  assert.match(colored, /\x1b\[/);
+  assert.equal(stripAnsi(colored), 'agent-sync');
+
+  process.env.FORCE_COLOR = '0';
+  const plain = style.title('agent-sync');
+  assert.equal(plain, 'agent-sync');
+});
+
+test('init, status, import, and apply guide users clearly when local skills dir is messy', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-sync-onboard-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const skillsDir = join(home, '.agents', 'skills');
+  mkdirSync(skillsDir, { recursive: true });
+
+  // 1. A valid untracked local skill
+  mkdirSync(join(skillsDir, 'useful-skill'), { recursive: true });
+  writeFileSync(join(skillsDir, 'useful-skill', 'SKILL.md'), '---\nname: useful-skill\n---\n# Useful\n');
+
+  // 2. A messy folder missing SKILL.md
+  mkdirSync(join(skillsDir, 'random-folder'), { recursive: true });
+  writeFileSync(join(skillsDir, 'random-folder', 'notes.txt'), 'not a skill\n');
+
+  // 3. A broken symlink
+  symlinkSync('/nonexistent/target/dir', join(skillsDir, 'dead-link'));
+
+  // 4. A stray file
+  writeFileSync(join(skillsDir, 'README.txt'), 'stray file\n');
+
+  const keys = [
+    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR',
+    'OMP_BIN', 'PI_BIN', 'DSH_BIN', 'CODEX_BIN', 'OPENCODE_BIN',
+  ];
+  const prev = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+  Object.assign(process.env, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+  delete process.env.AGENT_SYNC_REPO;
+  delete process.env.AGENT_SYNC_SKILLS_DIR;
+  t.after(() => {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  // `init` surfaces untracked skills, messy entries, and exact repo/skills path guidance
+  const initOut = await runCli(['init']);
+  assert.match(initOut, /Local skills directory notice/);
+  assert.match(initOut, /useful-skill/);
+  assert.match(initOut, /random-folder \(missing-SKILL\.md\)/);
+  assert.match(initOut, /dead-link \(broken-symlink\)/);
+  assert.match(initOut, /README\.txt \(not-a-directory\)/);
+  assert.match(initOut, /agent-sync import skills --link/);
+  assert.match(initOut, /repo\/skills/);
+
+  // `status` also audits messy & untracked local skills
+  const statusOut = await runCli(['status']);
+  assert.match(statusOut, /Local skills audit/);
+  assert.match(statusOut, /Untracked local skills \(1\): useful-skill/);
+  assert.match(statusOut, /Non-skill \/ messy entries \(3\)/);
+
+  // `import skills --link` imports the valid skill and explicitly reports ignored messy entries
+  const importOut = await runCli(['import', 'skills', '--link']);
+  assert.match(importOut, /Imported 1 skill/);
+  assert.match(importOut, /Ignored 3 non-skill \/ messy entry/);
+  assert.match(importOut, /random-folder \(missing-SKILL\.md\)/);
+
+  // `apply` still reminds about remaining messy entries cleanly
+  const applyOut = await runCli(['apply']);
+  assert.match(applyOut, /Tips & Next steps/);
+  assert.match(applyOut, /3 non-skill \/ messy local entry/);
+});
