@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { loadConfig, resolvePathArg, userHome } from '../core/config.mjs';
 import { dirtyPaths, isGitRepo } from '../core/git.mjs';
 import { directoryHash, formatSecretFindings, isValidId, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
+import { callout, createProgress, icon, style } from '../core/ui.mjs';
 import {
   copyUpstreamTree,
   discoverSkillsInClone,
@@ -27,8 +28,13 @@ export function runAddSkill(args, opts = {}) {
   }
 
   const { source, url } = normalizeRepoSpec(repoSpec);
-  const cloned = shallowClone(url, opts.ref || null);
+  const progress = opts.progress ?? createProgress({ onUpdate: opts.onProgress });
+  const ownsProgress = !opts.progress;
+  let cloned;
   try {
+    progress.update(`Cloning ${source}...`);
+    cloned = shallowClone(url, opts.ref || null);
+    progress.update(`Discovering skills in ${source}...`);
     const discovered = discoverSkillsInClone(cloned.dir, opts.subpath || null);
     if (!discovered.length) {
       throw new Error(`No SKILL.md found in ${source}. Specify --subpath <dir> if it lives deeper.`);
@@ -45,11 +51,13 @@ export function runAddSkill(args, opts = {}) {
 
     const upstreams = loadUpstreams(cfg.repoPath);
     const added = [];
-    for (const item of targets) {
+    for (let i = 0; i < targets.length; i++) {
+      const item = targets[i];
       const id = (targets.length === 1 && opts.name) ? opts.name : (item.id || source.split('/').at(-1).replace(/\.git$/u, ''));
       if (!isValidId(id)) {
         throw new Error(`Invalid skill id "${id}". Pass --name <valid-id>.`);
       }
+      progress.update(`Copying skill/${id} (${i + 1}/${targets.length})...`);
       const dest = join(cfg.repoPath, 'skills', id);
       const treeHash = copyUpstreamTree(item.dir, dest, opts.exclude ?? []);
       upstreams.skills[id] = {
@@ -67,26 +75,30 @@ export function runAddSkill(args, opts = {}) {
 
     saveUpstreams(cfg.repoPath, upstreams);
 
+    progress.update('Scanning added skill(s) for secrets...');
     const dirty = dirtyPaths(cfg.repoPath).filter(p => added.some(a => p.startsWith(`skills/${a.id}/`)));
     const findings = scanFilesForSecrets(cfg.repoPath, dirty, loadAllowSecretRules(cfg.repoPath));
 
     const lines = [
-      `Added ${added.length} skill(s) from ${source} (${cloned.commit.slice(0, 8)}):`,
-      ...added.map(a => `  - skill/${a.id} (subpath: ${a.subpath})`),
+      `${icon.ok()} ${style.bold(`Added ${added.length} skill(s)`)} ${style.dim('from')} ${style.cyan(source)} ${style.dim(`(${cloned.commit.slice(0, 8)})`)}:`,
+      ...added.map(a => `  ${icon.bullet()} ${style.bold(`skill/${a.id}`)} ${style.dim(`(subpath: ${a.subpath})`)}`),
     ];
     if (findings.length) {
-      lines.push('', `Warning: ${findings.length} potential secret match(es) detected:`);
+      lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) detected:`)}`);
       lines.push(formatSecretFindings(findings));
     }
 
     if (!opts.noApply) {
-      const applied = runApply({ host: opts.host });
+      const applied = runApply({ host: opts.host, progress });
       lines.push('', applied.text);
     }
-    lines.push('', 'Next: run `agent-sync sync` to push to your personal repo and share with other machines.');
+    lines.push('', callout('Next steps', [
+      `Run ${style.cmd('agent-sync sync')} to push to your personal repo and share with other machines.`,
+    ], 'info'));
     return { text: lines.join('\n'), added, findings };
   } finally {
-    cloned.cleanup();
+    if (cloned) cloned.cleanup();
+    if (ownsProgress) progress.stop();
   }
 }
 
@@ -144,119 +156,141 @@ export async function runUpdateSkills(args, opts = {}) {
   const upToDate = [];
   const available = [];
   const errors = [];
+  const ownsProgress = !opts.progress;
+  const progress = opts.progress ?? createProgress({ onUpdate: opts.onProgress });
 
-  for (const group of groups.values()) {
-    let remoteCommit;
-    try {
-      remoteCommit = resolveRemoteHead(group.url, group.ref);
-    } catch (error) {
-      errors.push(`${group.source}: ${error.message}`);
-      continue;
+  const totalRepos = groups.size;
+  let repoIdx = 0;
+
+  try {
+    for (const group of groups.values()) {
+      repoIdx += 1;
+      const skillCountLabel = group.items.length > 1 ? ` (${group.items.length} skills)` : ` (${group.items[0][0]})`;
+      progress.update(`[${repoIdx}/${totalRepos}] Checking upstream: ${group.source}${skillCountLabel}...`);
+
+      let remoteCommit;
+      try {
+        remoteCommit = resolveRemoteHead(group.url, group.ref);
+      } catch (error) {
+        errors.push(`${group.source}: ${error.message}`);
+        continue;
+      }
+
+      const needsFetch = group.items.some(([, meta]) => meta.commit !== remoteCommit);
+      if (!needsFetch) {
+        for (const [id] of group.items) upToDate.push(id);
+        continue;
+      }
+
+      if (opts.check) {
+        for (const [id, meta] of group.items) {
+          if (meta.commit === remoteCommit) upToDate.push(id);
+          else available.push({ id, source: group.source, from: meta.commit?.slice(0, 8) ?? 'unpinned', to: remoteCommit.slice(0, 8) });
+        }
+        continue;
+      }
+
+      progress.update(`[${repoIdx}/${totalRepos}] Cloning ${group.source}${skillCountLabel}...`);
+      let cloned;
+      try {
+        cloned = shallowClone(group.url, group.ref);
+      } catch (error) {
+        errors.push(`${group.source}: ${error.message}`);
+        continue;
+      }
+
+      try {
+        for (const [id, meta] of group.items) {
+          progress.update(`[${repoIdx}/${totalRepos}] Updating skill/${id} from ${group.source}...`);
+          const sub = meta.subpath || '.';
+          const srcDir = sub === '.' ? cloned.dir : join(cloned.dir, sub);
+          const destDir = join(cfg.repoPath, 'skills', id);
+          if (!existsSync(join(srcDir, 'SKILL.md'))) {
+            errors.push(`skill/${id}: upstream subpath "${sub}" no longer contains SKILL.md in ${group.source}`);
+            continue;
+          }
+          const beforeHash = existsSync(destDir) ? directoryHash(destDir) : null;
+          const afterHash = copyUpstreamTree(srcDir, destDir, meta.exclude ?? []);
+          upstreams.skills[id] = {
+            ...meta,
+            commit: cloned.commit,
+            treeHash: afterHash,
+            updatedAt: new Date().toISOString(),
+          };
+          if (beforeHash === afterHash) {
+            upToDate.push(id);
+          } else {
+            updated.push({ id, source: group.source, commit: cloned.commit.slice(0, 8) });
+          }
+        }
+      } finally {
+        cloned.cleanup();
+      }
     }
 
-    const needsFetch = group.items.some(([, meta]) => meta.commit !== remoteCommit);
-    if (!needsFetch) {
-      for (const [id] of group.items) upToDate.push(id);
-      continue;
+    if (!opts.check) {
+      progress.update('Saving upstreams.json...');
+      saveUpstreams(cfg.repoPath, upstreams);
     }
 
+    const lines = [];
     if (opts.check) {
-      for (const [id, meta] of group.items) {
-        if (meta.commit === remoteCommit) upToDate.push(id);
-        else available.push({ id, source: group.source, from: meta.commit?.slice(0, 8) ?? 'unpinned', to: remoteCommit.slice(0, 8) });
-      }
-      continue;
-    }
-
-    let cloned;
-    try {
-      cloned = shallowClone(group.url, group.ref);
-    } catch (error) {
-      errors.push(`${group.source}: ${error.message}`);
-      continue;
-    }
-
-    try {
-      for (const [id, meta] of group.items) {
-        const sub = meta.subpath || '.';
-        const srcDir = sub === '.' ? cloned.dir : join(cloned.dir, sub);
-        const destDir = join(cfg.repoPath, 'skills', id);
-        if (!existsSync(join(srcDir, 'SKILL.md'))) {
-          errors.push(`skill/${id}: upstream subpath "${sub}" no longer contains SKILL.md in ${group.source}`);
-          continue;
+      lines.push(`${icon.ok()} ${style.bold(`Checked ${activeSelected.length} active upstream skill(s) across ${groups.size} repo(s)`)}${archived.length ? style.dim(` (${archived.length} archived snapshot(s) skipped)`) : ''}:`);
+      if (available.length) {
+        lines.push(`  ${style.boldYellow(`Updates available (${available.length}):`)}`);
+        for (const item of available) {
+          lines.push(`    ${icon.bullet()} ${style.bold(`skill/${item.id}`)} ${style.dim(`(${item.source}: ${item.from} -> ${item.to})`)}`);
         }
-        const beforeHash = existsSync(destDir) ? directoryHash(destDir) : null;
-        const afterHash = copyUpstreamTree(srcDir, destDir, meta.exclude ?? []);
-        upstreams.skills[id] = {
-          ...meta,
-          commit: cloned.commit,
-          treeHash: afterHash,
-          updatedAt: new Date().toISOString(),
-        };
-        if (beforeHash === afterHash) {
-          upToDate.push(id);
-        } else {
-          updated.push({ id, source: group.source, commit: cloned.commit.slice(0, 8) });
+        lines.push('', callout('Next steps', [
+          `Run ${style.cmd('agent-sync update')} ${style.dim('(or')} ${style.cmd('agent-sync update <skill-id>')}${style.dim(')')} to pull upstream updates.`,
+        ], 'info'));
+      } else {
+        lines.push(`  ${style.ok('All tracked upstream skills are up to date.')}`);
+      }
+    } else {
+      lines.push(`${icon.ok()} ${style.bold('Upstream check complete')} ${style.dim(`(${groups.size} repo(s)${archived.length ? `, ${archived.length} archived skipped` : ''})`)}:`);
+      if (updated.length) {
+        lines.push(`  ${style.boldGreen(`Updated (${updated.length}):`)}`);
+        for (const item of updated) {
+          lines.push(`    ${icon.bullet()} ${style.bold(`skill/${item.id}`)} ${style.dim(`(${item.source} @ ${item.commit})`)}`);
         }
       }
-    } finally {
-      cloned.cleanup();
-    }
-  }
-
-  if (!opts.check) {
-    saveUpstreams(cfg.repoPath, upstreams);
-  }
-
-  const lines = [];
-  if (opts.check) {
-    lines.push(`Checked ${activeSelected.length} active upstream skill(s) across ${groups.size} repo(s)${archived.length ? ` (${archived.length} archived snapshot(s) skipped)` : ''}:`);
-    if (available.length) {
-      lines.push(`  Updates available (${available.length}):`);
-      for (const item of available) {
-        lines.push(`    - skill/${item.id} (${item.source}: ${item.from} -> ${item.to})`);
-      }
-      lines.push('', 'Next: run `agent-sync update` (or `agent-sync update <skill-id>`) to pull upstream updates.');
-    } else {
-      lines.push('  All tracked upstream skills are up to date.');
-    }
-  } else {
-    lines.push(`Upstream check complete (${groups.size} repo(s)${archived.length ? `, ${archived.length} archived skipped` : ''}):`);
-    if (updated.length) {
-      lines.push(`  Updated (${updated.length}):`);
-      for (const item of updated) {
-        lines.push(`    - skill/${item.id} (${item.source} @ ${item.commit})`);
+      if (upToDate.length) {
+        lines.push(`  ${style.dim(`Unchanged / up to date (${upToDate.length}):`)} ${upToDate.slice(0, 8).join(', ')}${upToDate.length > 8 ? style.dim(` (+${upToDate.length - 8} more)`) : ''}`);
       }
     }
-    if (upToDate.length) {
-      lines.push(`  Unchanged / up to date (${upToDate.length}): ${upToDate.slice(0, 8).join(', ')}${upToDate.length > 8 ? ` (+${upToDate.length - 8} more)` : ''}`);
-    }
-  }
 
-  if (errors.length) {
-    lines.push('', 'Errors:');
-    for (const err of errors) lines.push(`  - ${err}`);
-  }
-
-  if (!opts.check && updated.length > 0) {
-    const dirty = dirtyPaths(cfg.repoPath).filter(p => updated.some(u => p.startsWith(`skills/${u.id}/`)));
-    const findings = scanFilesForSecrets(cfg.repoPath, dirty, loadAllowSecretRules(cfg.repoPath));
-    if (findings.length) {
-      lines.push('', `Warning: ${findings.length} potential secret match(es) in updated skill(s):`);
-      lines.push(formatSecretFindings(findings));
+    if (errors.length) {
+      lines.push('', `${icon.err()} ${style.boldRed('Errors:')}`);
+      for (const err of errors) lines.push(`  ${icon.bullet()} ${style.red(err)}`);
     }
-    if (opts.sync) {
-      const synced = await runSync({
-        message: `update: upstream skills (${updated.map(u => u.id).slice(0, 4).join(', ')})`,
-        host: opts.host,
-      });
-      lines.push('', synced.text);
-    } else {
-      lines.push('', 'Next: review changes with `git -C ' + cfg.repoPath + ' diff`, then run `agent-sync sync` to push to all your machines.');
-    }
-  }
 
-  return { text: lines.join('\n'), updated, upToDate, available, errors };
+    if (!opts.check && updated.length > 0) {
+      progress.update('Scanning updated skill(s) for secrets...');
+      const dirty = dirtyPaths(cfg.repoPath).filter(p => updated.some(u => p.startsWith(`skills/${u.id}/`)));
+      const findings = scanFilesForSecrets(cfg.repoPath, dirty, loadAllowSecretRules(cfg.repoPath));
+      if (findings.length) {
+        lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) in updated skill(s):`)}`);
+        lines.push(formatSecretFindings(findings));
+      }
+      if (opts.sync) {
+        const synced = await runSync({
+          message: `update: upstream skills (${updated.map(u => u.id).slice(0, 4).join(', ')})`,
+          host: opts.host,
+          progress,
+        });
+        lines.push('', synced.text);
+      } else {
+        lines.push('', callout('Next steps', [
+          `Review changes with ${style.cmd(`git -C ${cfg.repoPath} diff`)}, then run ${style.cmd('agent-sync sync')} to push to all your machines.`,
+        ], 'info'));
+      }
+    }
+
+    return { text: lines.join('\n'), updated, upToDate, available, errors };
+  } finally {
+    if (ownsProgress) progress.stop();
+  }
 }
 
 export function runUpstream(args) {

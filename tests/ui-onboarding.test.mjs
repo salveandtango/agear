@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runCli } from '../src/cli.mjs';
-import { stripAnsi, style } from '../src/core/ui.mjs';
+import { createProgress, stripAnsi, style } from '../src/core/ui.mjs';
 
 test('ui module emits ANSI styles when FORCE_COLOR=1 and stays plain when disabled', t => {
   const prevForce = process.env.FORCE_COLOR;
@@ -163,4 +163,57 @@ test('status and apply surface project unmanaged-conflict with dry-run & AI prom
   const conflictApply = await runCli(['apply', '--dry-run']);
   assert.match(conflictApply, /1 conflict\(s\) protected/);
   assert.match(conflictApply, /Help me inspect and resolve these agent-sync conflicts/);
+});
+
+test('createProgress renders spinner frames and clears cleanly, and sync/apply emit progress steps', async t => {
+  const chunks = [];
+  const fakeStream = {
+    isTTY: true,
+    columns: 80,
+    write(chunk) { chunks.push(chunk); },
+  };
+  const prog = createProgress({ stream: fakeStream, enabled: true });
+  prog.update('Step 1...');
+  prog.update('Step 2...');
+  prog.stop();
+  const joined = chunks.join('');
+  assert.match(joined, /⠋.*Step 1/);
+  assert.match(joined, /⠙.*Step 2/);
+  assert.ok(joined.endsWith('\r\x1b[2K'));
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-sync-prog-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+
+  const keys = [
+    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR',
+    'OMP_BIN', 'PI_BIN', 'DSH_BIN', 'CODEX_BIN', 'OPENCODE_BIN',
+  ];
+  const prev = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+  Object.assign(process.env, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+  delete process.env.AGENT_SYNC_REPO;
+  delete process.env.AGENT_SYNC_SKILLS_DIR;
+  t.after(() => {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  await runCli(['init']);
+  const events = [];
+  await runCli(['sync'], { onProgress: msg => events.push(msg) });
+  assert.ok(events.some(m => /Checking local workspace changes/.test(m)), `expected sync check event, got: ${events.join(' | ')}`);
+  assert.ok(events.some(m => /Projecting skills/.test(m)), `expected apply skills event, got: ${events.join(' | ')}`);
+  assert.ok(events.some(m => /Auditing local skills/.test(m)), `expected audit event, got: ${events.join(' | ')}`);
 });

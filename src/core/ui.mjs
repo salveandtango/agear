@@ -126,3 +126,76 @@ export function formatActionTag(action) {
       return style.dim(action);
   }
 }
+
+const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+/**
+ * Lightweight live progress indicator written to stderr (only when TTY or explicit
+ * custom writer is provided). Advances frames on every `update()` call (so even
+ * synchronous subprocess loops show visible motion) and also ticks on a timer
+ * during async operations. Always clears its transient line on `stop()`.
+ */
+export function createProgress({ stream = process.stderr, enabled, onUpdate } = {}) {
+  const active = enabled !== undefined
+    ? Boolean(enabled)
+    : Boolean(stream?.isTTY) && process.env.TERM !== 'dumb';
+
+  let frameIdx = 0;
+  let currentText = '';
+  let timer = null;
+  let rendered = false;
+  let paused = false;
+
+  const render = () => {
+    if (!active || paused || !currentText) return;
+    const frame = SPINNER_FRAMES[frameIdx % SPINNER_FRAMES.length];
+    frameIdx += 1;
+    const useColor = isColorEnabled(stream);
+    const prefix = useColor ? `${ANSI.cyan}${frame}${ANSI.reset}` : frame;
+    const body = useColor ? `${ANSI.dim}${currentText}${ANSI.reset}` : currentText;
+    const maxCols = Math.max(40, (stream?.columns || 100) - 4);
+    const clipped = currentText.length > maxCols
+      ? `${currentText.slice(0, maxCols - 1)}…`
+      : currentText;
+    const line = useColor ? `${prefix} ${ANSI.dim}${clipped}${ANSI.reset}` : `${prefix} ${clipped}`;
+    stream.write(`\r\x1b[2K${line}`);
+    rendered = true;
+  };
+
+  const clearLine = () => {
+    if (active && rendered) {
+      stream.write('\r\x1b[2K');
+      rendered = false;
+    }
+  };
+
+  return {
+    update(message) {
+      currentText = String(message ?? '');
+      if (onUpdate) onUpdate(currentText);
+      if (!active) return;
+      paused = false;
+      render();
+      if (!timer) {
+        timer = setInterval(render, 80);
+        if (typeof timer.unref === 'function') timer.unref();
+      }
+    },
+    pause() {
+      paused = true;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      clearLine();
+    },
+    stop() {
+      currentText = '';
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      clearLine();
+    },
+  };
+}

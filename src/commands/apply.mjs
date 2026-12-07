@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { loadApplied, loadConfig, saveApplied } from '../core/config.mjs';
 import { isGitRepo } from '../core/git.mjs';
-import { callout, formatActionTag, icon, style } from '../core/ui.mjs';
+import { callout, createProgress, formatActionTag, icon, style } from '../core/ui.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { applyProjects } from '../hosts/projects.mjs';
 import { applySkills, auditLocalSkills } from '../hosts/skills.mjs';
@@ -16,37 +16,59 @@ export function runApply(opts = {}) {
   const adopt = Boolean(opts.adopt);
   const prune = opts.noPrune ? false : true;
   const ledger = loadApplied();
+  const ownsProgress = !opts.progress;
+  const progress = opts.progress ?? createProgress({ onUpdate: opts.onProgress });
 
-  const skillResult = applySkills(cfg.repoPath, ledger, {
-    dryRun,
-    migrateLegacy,
-    adopt,
-    prune,
-    targets: cfg.skillTargets,
-  });
-  const hosts = activeHosts(cfg, opts.host || null);
+  let skillResult;
+  let hosts;
   const nextExtensions = { ...(ledger.extensions ?? {}) };
   const hostActions = [];
   const reloadHints = [];
+  let projectResult;
+  let audit;
 
-  for (const host of hosts) {
-    const res = HOST_PROJECTORS[host].apply(cfg.repoPath, ledger, { dryRun, prune });
-    nextExtensions[host] = res.next;
-    hostActions.push(...res.actions);
-    if (res.needsReload) reloadHints.push(res.reloadHint);
-  }
-
-  const projectResult = opts.host
-    ? { actions: [], nextProjects: ledger.projects ?? {} }
-    : applyProjects(cfg.repoPath, cfg, ledger, { dryRun, adopt, migrateLegacy, prune });
-
-  if (!dryRun) {
-    saveApplied({
-      version: 1,
-      skills: skillResult.nextSkills,
-      extensions: nextExtensions,
-      projects: projectResult.nextProjects,
+  try {
+    progress.update(`Projecting skills across ${cfg.skillTargets.length} target dir(s)...`);
+    skillResult = applySkills(cfg.repoPath, ledger, {
+      dryRun,
+      migrateLegacy,
+      adopt,
+      prune,
+      targets: cfg.skillTargets,
     });
+    hosts = activeHosts(cfg, opts.host || null);
+
+    for (let i = 0; i < hosts.length; i++) {
+      const host = hosts[i];
+      progress.update(`Projecting host extensions (${i + 1}/${hosts.length}): ${host}...`);
+      const res = HOST_PROJECTORS[host].apply(cfg.repoPath, ledger, { dryRun, prune });
+      nextExtensions[host] = res.next;
+      hostActions.push(...res.actions);
+      if (res.needsReload) reloadHints.push(res.reloadHint);
+    }
+
+    const boundCount = Object.keys(cfg.projects ?? {}).length;
+    if (!opts.host && boundCount > 0) {
+      progress.update(`Projecting ${boundCount} bound project(s)...`);
+    }
+    projectResult = opts.host
+      ? { actions: [], nextProjects: ledger.projects ?? {} }
+      : applyProjects(cfg.repoPath, cfg, ledger, { dryRun, adopt, migrateLegacy, prune });
+
+    if (!dryRun) {
+      progress.update('Saving projection state...');
+      saveApplied({
+        version: 1,
+        skills: skillResult.nextSkills,
+        extensions: nextExtensions,
+        projects: projectResult.nextProjects,
+      });
+    }
+
+    progress.update('Auditing local skills directories...');
+    audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets);
+  } finally {
+    if (ownsProgress) progress.stop();
   }
 
   const lines = [
@@ -105,7 +127,6 @@ export function runApply(opts = {}) {
     );
   }
 
-  const audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets);
   if (audit.untrackedSkills.length) {
     const sample = audit.untrackedSkills.slice(0, 4).map(s => style.bold(s.id)).join(style.dim(', '));
     const more = audit.untrackedSkills.length > 4 ? style.dim(` (+${audit.untrackedSkills.length - 4} more)`) : '';

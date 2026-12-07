@@ -392,12 +392,14 @@ export async function runCli(argv, deps = {}) {
         exclude: flags.exclude,
         noApply: flags.noApply,
         host: flags.host,
+        ...deps,
       }).text;
     case 'update':
       return (await runUpdateSkills(rest, {
         check: flags.check,
         sync: flags.sync,
         host: flags.host,
+        ...deps,
       })).text;
     case 'upstream':
       return runUpstream(rest).text;
@@ -422,6 +424,7 @@ export async function runCli(argv, deps = {}) {
         adopt: flags.adopt,
         migrateLegacy: flags.migrateLegacy,
         noPrune: flags.noPrune,
+        ...deps,
       }).text;
     case 'sync':
       return (await runSync({
