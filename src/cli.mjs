@@ -47,6 +47,13 @@ export function renderMainHelp() {
     row('--version, -v', 'Show CLI version'),
     row('--help, -h', 'Show help (works on any subcommand, e.g. `agent-sync apply -h`)'),
     '',
+    section('How it works:'),
+    `  ${style.dim('GitHub Upstreams --(')}${style.cmd('update')}${style.dim(')-->')} ${style.bold('Local Sync Repo')} ${style.dim('<--(')}${style.cmd('sync')}${style.dim(')--> Your Git Remote')}`,
+    `                                        ${style.dim('|')}`,
+    `                                     ${style.dim('(')}${style.cmd('apply')}${style.dim(')')}`,
+    `                                        ${style.dim('v')}`,
+    `                        ${style.dim('~/.agents/skills, Hosts & Projects')}`,
+    '',
     callout('Quick start', [
       `${style.bold('1. First machine')}  ${style.dim('(organize or import existing skills)')}`,
       `   ${style.cmd('agent-sync init <your-git-repo-url>')}`,
