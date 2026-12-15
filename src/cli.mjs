@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { runApply } from './commands/apply.mjs';
 import { formatConfigHelp, runConfig } from './commands/config.mjs';
+import { runDoctor } from './commands/doctor.mjs';
 import { runEnv } from './commands/env.mjs';
 import { runImport } from './commands/import.mjs';
 import { runInit } from './commands/init.mjs';
@@ -8,6 +9,7 @@ import { runDiff, runPath } from './commands/inspect.mjs';
 import { runList } from './commands/list.mjs';
 import { runProject } from './commands/project.mjs';
 import { runRemove } from './commands/remove.mjs';
+import { runSelfUpdate } from './commands/self-update.mjs';
 import { runStatus } from './commands/status.mjs';
 import { runSync } from './commands/sync.mjs';
 import { runAddSkill, runUpdateSkills, runUpstream } from './commands/update.mjs';
@@ -47,6 +49,10 @@ export function renderMainHelp() {
     section('Credentials & Configuration:'),
     row('env [list|check|setup|set]', 'Manage local-only skill credentials (never committed to Git)'),
     row('config [list|get|set]', 'View or change workspace, host, and AI resolver settings'),
+    '',
+    section('Diagnostics & Maintenance:'),
+    row('doctor [--no-fetch]', 'Check runtime, Git/gh auth, hosts, skills, projects & env health'),
+    row('self-update [--check]', 'Check for and install the latest version of agear'),
     '',
     section('Common options:'),
     row('--version, -v', 'Show CLI version'),
@@ -331,6 +337,26 @@ Save one variable to ~/.config/agear/secrets.env (mode 0600).`,
 
   'env unset': `Usage: agear env unset <KEY>
 Remove <KEY> from ~/.config/agear/secrets.env.`,
+
+  doctor: `Usage: agear doctor [options]
+
+Run one-shot health diagnostics across Node.js, Git/gh remote connectivity,
+detected host CLIs, skillTargets, local skills hygiene, bound projects, and env credentials.
+
+Options:
+  --no-fetch                Skip remote Git connectivity checks (offline mode)
+  --json                    Output structured diagnostic JSON
+  -h, --help                Show this help`,
+
+  'self-update': `Usage: agear self-update [options]
+
+Check for and install the latest version of the agear CLI itself
+(via \`npm install -g agear@latest\` for npm installs, or git pull + reinstall for Git checkouts).
+
+Options:
+  --check                   Check for available update without installing
+  --json                    Output structured JSON
+  -h, --help                Show this help`,
 };
 
 const HELP_ALIASES = {
@@ -462,7 +488,7 @@ export async function runCli(argv, deps = {}) {
     return resolveHelp(positionals);
   }
 
-  if (!checkGitInstalled()) {
+  if (command !== 'doctor' && command !== 'self-update' && !checkGitInstalled(deps.env)) {
     throw new Error('git is required on PATH.');
   }
 
@@ -548,6 +574,18 @@ export async function runCli(argv, deps = {}) {
       })).text;
     case 'config':
       return (await runConfig(rest, deps)).text;
+    case 'doctor':
+      return runDoctor({
+        noFetch: flags.noFetch,
+        json: flags.json,
+        ...deps,
+      }).text;
+    case 'self-update':
+      return (await runSelfUpdate({
+        check: flags.check,
+        json: flags.json,
+        ...deps,
+      })).text;
     default:
       throw new Error(`Unknown command "${command}". Run \`agear --help\` for usage.`);
   }
