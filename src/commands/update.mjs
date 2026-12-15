@@ -192,7 +192,7 @@ export function runAddSkill(args, opts = {}) {
     ];
     if (findings.length) {
       lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) detected:`)}`);
-      lines.push(formatSecretFindings(findings));
+      lines.push(formatSecretFindings(findings, { repoDir: cfg.repoPath }));
     }
 
     if (!opts.noApply) {
@@ -350,7 +350,7 @@ export async function runUpdateSkills(args, opts = {}) {
       const findings = scanFilesForSecrets(cfg.repoPath, dirty, loadAllowSecretRules(cfg.repoPath));
       if (findings.length) {
         lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) in updated skill(s):`)}`);
-        lines.push(formatSecretFindings(findings));
+        lines.push(formatSecretFindings(findings, { repoDir: cfg.repoPath }));
       }
       if (opts.sync) {
         const synced = await runSync({

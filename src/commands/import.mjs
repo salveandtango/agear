@@ -56,7 +56,7 @@ export function runImport(args, opts = {}) {
     const findings = scanFilesForSecrets(cfg.repoPath, dirty);
     if (findings.length) {
       lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`)}`);
-      lines.push(formatSecretFindings(findings));
+      lines.push(formatSecretFindings(findings, { repoDir: cfg.repoPath }));
     }
     if (opts.link) {
       const ledger = loadApplied();
@@ -111,7 +111,7 @@ export function runImport(args, opts = {}) {
     ];
     if (findings.length) {
       lines.push('', `Warning: ${findings.length} potential secret match(es) detected:`);
-      lines.push(formatSecretFindings(findings));
+      lines.push(formatSecretFindings(findings, { repoDir: cfg.repoPath }));
     }
     lines.push('', 'Next: run `agear sync` to commit, push, and register this extension.');
     return { text: lines.join('\n'), id, host, dest, findings };

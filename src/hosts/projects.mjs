@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync,
 import { dirname, join, resolve } from 'node:path';
 import { saveApplied } from '../core/config.mjs';
 import { formatDirectoryDiff, formatUnifiedDiff } from '../core/diff.mjs';
-import { directoryHash, formatSecretFindings, IGNORED_DIR_NAMES, isBinaryBuffer, isValidId, loadAllowSecretRules, scanMappedFilesForSecrets } from '../core/safety.mjs';
+import { createSecretBlockError, directoryHash, IGNORED_DIR_NAMES, isBinaryBuffer, isValidId, loadAllowSecretRules, scanMappedFilesForSecrets } from '../core/safety.mjs';
 import { safeLstat, safeRealpath } from './common.mjs';
 
 function fileHash(filePath) {
@@ -435,9 +435,7 @@ export function harvestProjects(repoDir, config, ledger, { dryRun = false } = {}
   }
   const findings = scanMappedFilesForSecrets(scanEntries, loadAllowSecretRules(repoDir));
   if (findings.length > 0) {
-    throw new Error(
-      `Sync blocked: found ${findings.length} potential secret(s):\n${formatSecretFindings(findings)}\nRemove secrets or mark intentional examples before syncing.`
-    );
+    throw createSecretBlockError(findings, { repoDir });
   }
 
   const nextProjects = { ...(ledger.projects ?? {}) };

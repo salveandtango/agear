@@ -4,7 +4,7 @@ import { extractMergedContent } from '../src/ai/resolver.mjs';
 import { runCli } from '../src/cli.mjs';
 import { formatUnifiedDiff } from '../src/core/diff.mjs';
 import { validateGitRemoteUrl } from '../src/core/git.mjs';
-import { ALLOW_MARKER, isBinaryBuffer, scanBufferForSecrets } from '../src/core/safety.mjs';
+import { ALLOW_MARKER, formatSecretFindings, isBinaryBuffer, scanBufferForSecrets } from '../src/core/safety.mjs';
 
 test('secret scanner detects real secrets with rule name and line number, skips CSS tokens and binary files', () => {
   const sample = [
@@ -32,6 +32,22 @@ test('secret scanner detects real secrets with rule name and line number, skips 
   const binary = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, ...Buffer.from('AKIA1234567890ABCDEF')]);
   assert.equal(isBinaryBuffer(binary), true);
   assert.deepEqual(scanBufferForSecrets('skills/demo/icon.png', binary), []);
+});
+
+test('formatSecretFindings documents both inline agear:allow-secret and sync.json allowSecrets remediation', () => {
+  const findings = [
+    { file: 'skills/demo/fixture.json', line: 3, rule: 'generic-secret' },
+    { file: 'skills/demo/device.json', line: 0, rule: 'sensitive-filename' },
+  ];
+  const msg = formatSecretFindings(findings, { repoDir: '/tmp/demo-repo' });
+  assert.match(msg, /skills\/demo\/fixture\.json:3 \[generic-secret\]/);
+  assert.match(msg, /skills\/demo\/device\.json \[sensitive-filename\]/);
+  assert.match(msg, /agear:allow-secret/);
+  assert.match(msg, /allowSecrets/);
+  assert.match(msg, /\/tmp\/demo-repo\/sync\.json/);
+  assert.match(msg, /"file":\s*"skills\/demo\/fixture\.json"/);
+  assert.match(msg, /"rule":\s*"generic-secret"/);
+  assert.equal(formatSecretFindings([]), '');
 });
 
 test('unified diff formats hunks clearly', () => {

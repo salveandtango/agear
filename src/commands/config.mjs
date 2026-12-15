@@ -9,7 +9,7 @@ const CONFIG_KEYS = [
   { key: 'remote', desc: 'Git remote URL for syncing across machines (validated HTTPS/SSH/local bare path)' },
   { key: 'repo', desc: 'Local Git workspace directory path' },
   { key: 'branch', desc: 'Git branch name used for sync (default: main)' },
-  { key: 'ai.provider', desc: 'CLI Agent used for merge conflicts (auto, omp, pi, codex)' },
+  { key: 'ai.provider', desc: `CLI Agent used for merge conflicts (auto, ${AI_PROVIDERS.join(', ')})` },
   { key: 'ai.model', desc: 'Optional model override passed to the AI CLI (or "default")' },
   { key: 'ai.command', desc: 'Custom shell command reading merge prompt on stdin (or "none")' },
 ];
@@ -242,7 +242,7 @@ export async function runConfig(args, opts = {}) {
         skillTargets: '\nEnter numbers (e.g. 1,2), aliases (agents,claude), +alias/-alias, or paths (Enter to cancel): ',
         hosts: '\nEnter "auto" or comma-separated hosts (Enter to cancel): ',
         remote: '\nEnter Git remote URL (Enter to cancel): ',
-        'ai.provider': '\nEnter provider (auto, omp, pi, codex) (Enter to cancel): ',
+        'ai.provider': `\nEnter provider (auto, ${AI_PROVIDERS.join(', ')}) (Enter to cancel): `,
       };
       const answer = await io.ask(promptMap[key] ?? `\nEnter new value for ${key} (Enter to cancel): `);
       if (!answer) {

@@ -256,7 +256,7 @@ Options:
   --migrate-legacy          Replace v1 cloud skill symlinks with repo symlinks
   --no-prune                Keep removed skills/extensions on this machine
   --host <host>             Limit apply step to a single host
-  --ai <omp|pi|codex>       Override AI CLI used for merge conflicts
+  --ai <omp|pi|codex|claude>  Override AI CLI used for merge conflicts
   --model <name>            Override model passed to AI CLI
   --continue                Continue after resolving conflicts
   --abort                   Abort an in-progress merge

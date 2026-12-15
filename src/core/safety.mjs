@@ -100,12 +100,29 @@ export function loadAllowSecretRules(repoDir) {
   }
 }
 
-export function formatSecretFindings(findings) {
-  return findings.map(f =>
+export function formatSecretFindings(findings, { repoDir } = {}) {
+  if (!findings?.length) return '';
+  const items = findings.map(f =>
     f.line > 0
-      ? `  - ${f.file}:${f.line} [${f.rule}] (add "${ALLOW_MARKER}" on that line if it is an intentional example)`
+      ? `  - ${f.file}:${f.line} [${f.rule}]`
       : `  - ${f.file} [${f.rule}]`
-  ).join('\n');
+  );
+  const example = findings[0];
+  const syncJsonPath = repoDir ? join(repoDir, 'sync.json') : '<repo>/sync.json';
+  return [
+    ...items,
+    '',
+    'To allow intentional false positives:',
+    `  - Line match in text/code: add "${ALLOW_MARKER}" in a comment on that line.`,
+    `  - JSON, commentless file, or filename match: add an "allowSecrets" entry to ${syncJsonPath}:`,
+    `      { "allowSecrets": [{ "file": ${JSON.stringify(example.file)}, "rule": ${JSON.stringify(example.rule)} }] }`,
+  ].join('\n');
+}
+
+export function createSecretBlockError(findings, { repoDir } = {}) {
+  return new Error(
+    `Sync blocked: found ${findings.length} potential secret(s):\n${formatSecretFindings(findings, { repoDir })}\nRemove secrets or mark intentional false positives before syncing.`
+  );
 }
 
 /**

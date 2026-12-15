@@ -22,7 +22,7 @@ import {
   stageAll,
   stageFiles,
 } from '../core/git.mjs';
-import { formatSecretFindings, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
+import { createSecretBlockError, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
 import { callout, createProgress, icon, style } from '../core/ui.mjs';
 import { harvestProjects } from '../hosts/projects.mjs';
 import { runApply } from './apply.mjs';
@@ -31,13 +31,11 @@ import { groupPathsByUnit } from './status.mjs';
 function assertNoSecrets(repoDir, paths) {
   const findings = scanFilesForSecrets(repoDir, paths, loadAllowSecretRules(repoDir));
   if (findings.length > 0) {
-    throw new Error(
-      `Sync blocked: found ${findings.length} potential secret(s):\n${formatSecretFindings(findings)}\nRemove secrets or mark intentional examples before syncing.`
-    );
+    throw createSecretBlockError(findings, { repoDir });
   }
 }
 
-async function resolveAllConflicts(repoDir, cfg, opts) {
+async function resolveAllConflicts(repoDir, cfg, opts, progress) {
   const aiConfig = {
     ...cfg.ai,
     ...(opts.aiProvider ? { provider: opts.aiProvider } : {}),
@@ -55,6 +53,8 @@ async function resolveAllConflicts(repoDir, cfg, opts) {
       io,
       invoke: opts.invokeAi,
       detect: opts.detectAi,
+      progress,
+      onProgress: opts.onProgress,
     });
     if (outcome.status === 'resolved') {
       assertNoSecrets(repoDir, [file]);
@@ -102,7 +102,7 @@ export async function runSync(opts = {}) {
       const remainingBefore = conflictFiles(repoDir);
       if (remainingBefore.length > 0) {
         progress.pause();
-        const { resolved, skipped } = await resolveAllConflicts(repoDir, cfg, opts);
+        const { resolved, skipped } = await resolveAllConflicts(repoDir, cfg, opts, progress);
         if (resolved.length) {
           logLines.push(`Resolved ${resolved.length} file(s): ${resolved.map(r => `${r.file} (${r.strategy})`).join(', ')}`);
         }
@@ -166,7 +166,7 @@ export async function runSync(opts = {}) {
             } else {
               logLines.push(`${icon.warn()} ${style.boldYellow(`Merge conflicts detected in ${merged.conflicts.length} file(s):`)} ${merged.conflicts.join(', ')}`);
               progress.pause();
-              const { resolved, skipped } = await resolveAllConflicts(repoDir, cfg, opts);
+              const { resolved, skipped } = await resolveAllConflicts(repoDir, cfg, opts, progress);
               if (resolved.length) {
                 logLines.push(`${icon.ok()} ${style.green(`Resolved ${resolved.length} file(s):`)} ${resolved.map(r => `${r.file} (${r.strategy})`).join(', ')}`);
               }

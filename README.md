@@ -26,9 +26,9 @@ npm install -g git+ssh://git@github.com/progressive-2026/agent-sync.git
    - `skills/<id>/` — shared Skills projected as symlinks into `~/.agents/skills/<id>`.
    - `extensions/<host>/<id>/` — host-specific Extensions (`omp`, `pi`, `dsh-tui`, `codex`, `opencode`).
 2. **`agear sync`** handles multi-machine Git sync:
-   - Scans local changes for accidental secrets/credentials before committing (skipping binary files, reporting `file:line [rule]`, supporting `agear:allow-secret` and legacy `agent-sync:allow-secret`).
+   - Scans local changes for accidental secrets/credentials before committing (skipping binary files, reporting `file:line [rule]`, supporting inline `agear:allow-secret`, legacy `agent-sync:allow-secret`, and `sync.json` `allowSecrets`).
    - Commits local edits, fetches, and merges (`diff3` auto-merge for non-overlapping edits).
-   - On overlapping text conflicts, automatically invokes your configured local CLI Agent (`omp`, `pi`, `codex`, or a custom command) in read-only/no-tools mode, displays a unified diff, and writes back only after your `y/N` confirmation.
+   - On overlapping text conflicts, displays a unified diff and lets you choose `[Enter/a]` AI auto-merge (`omp`, `pi`, `codex`, `claude`, or a custom command in read-only/no-tools mode), `[o]` keep local, `[t]` take remote, or `[s]` skip.
    - Pushes to remote and runs `apply`.
 3. **`agear apply`** is an idempotent declarative projector:
    - Links `skills/*` into `~/.agents/skills/` without overwriting unmanaged directories (pass `--migrate-legacy` to switch v1 cloud symlinks).
@@ -79,7 +79,7 @@ agear update --sync
 
 ```sh
 ./bin/agear.mjs config
-./bin/agear.mjs config set ai.provider omp   # auto | omp | pi | codex
+./bin/agear.mjs config set ai.provider omp   # auto | omp | pi | codex | claude
 ./bin/agear.mjs config set ai.model opus     # optional model override
 ./bin/agear.mjs config set hosts omp,pi,codex
 ./bin/agear.mjs config set remote <git-url>
