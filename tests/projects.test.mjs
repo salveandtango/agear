@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runCli } from '../src/cli.mjs';
+import { runGit } from '../src/core/git.mjs';
 
 function withIsolatedEnv(t, overrides) {
   const keys = [
@@ -112,4 +113,329 @@ test('project bind/apply converts legacy symlinks into in-workspace managed copi
 
   const unbindOut = await runCli(['project', 'unbind', 'DemoProj']);
   assert.match(unbindOut, /Unbound project "DemoProj"/);
+});
+
+test('one-sided local edits in bound project report local-modified in status and apply without overwriting', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-proj-localmod-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const localProj = join(root, 'MyApp');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(localProj, { recursive: true });
+
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+
+  await runCli(['init']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  const repoProj = join(repo, 'projects', 'MyApp');
+  mkdirSync(join(repoProj, 'skills', 'app-skill'), { recursive: true });
+  writeFileSync(join(repoProj, 'skills', 'app-skill', 'SKILL.md'), '---\nname: app-skill\n---\n# Skill v1\n');
+  mkdirSync(join(repoProj, 'extensions', 'omp', 'ext-dir'), { recursive: true });
+  writeFileSync(join(repoProj, 'extensions', 'omp', 'ext-dir', 'index.ts'), 'export default 1;\n');
+  writeFileSync(join(repoProj, 'extensions', 'omp', 'single.ts'), 'export const v = 1;\n');
+  mkdirSync(join(repoProj, 'files'), { recursive: true });
+  writeFileSync(join(repoProj, 'files', 'AGENTS.md'), '# Agents v1\n');
+
+  await runCli(['project', 'bind', 'MyApp', localProj]);
+  await runCli(['sync']);
+
+  // Make one-sided local edits directly inside the bound project directory
+  writeFileSync(join(localProj, 'AGENTS.md'), '# Agents v2 (local)\n');
+  writeFileSync(join(localProj, '.agents', 'skills', 'app-skill', 'SKILL.md'), '---\nname: app-skill\n---\n# Skill v2 (local)\n');
+  writeFileSync(join(localProj, '.omp', 'extensions', 'single.ts'), 'export const v = 2;\n');
+  writeFileSync(join(localProj, '.omp', 'extensions', 'ext-dir', 'index.ts'), 'export default 2;\n');
+
+  const statusOut = await runCli(['status', '--no-fetch']);
+  assert.match(statusOut, /4 pending \(local-modified\)/);
+  assert.match(statusOut, /project-skill\/app-skill \(local-modified\)/);
+  assert.match(statusOut, /project-omp-ext\/single\.ts \(local-modified\)/);
+  assert.match(statusOut, /project-omp-ext\/ext-dir \(local-modified\)/);
+  assert.match(statusOut, /project-file\/AGENTS\.md \(local-modified\)/);
+  assert.doesNotMatch(statusOut, /unmanaged-conflict/);
+  assert.doesNotMatch(statusOut, /Everything is synced and projected/);
+  assert.match(statusOut, /Run agear sync/);
+
+  const applyOut = await runCli(['apply']);
+  assert.match(applyOut, /project\/MyApp\/skill\/app-skill: local-modified/);
+  assert.match(applyOut, /project\/MyApp\/omp-ext\/single\.ts: local-modified/);
+  assert.match(applyOut, /project\/MyApp\/omp-ext\/ext-dir: local-modified/);
+  assert.match(applyOut, /project\/MyApp\/file\/AGENTS\.md: local-modified/);
+  assert.doesNotMatch(applyOut, /: conflict/);
+  assert.doesNotMatch(applyOut, /conflict\(s\) protected/);
+  assert.match(applyOut, /agear sync/);
+
+  // Local edits must remain untouched after apply
+  assert.equal(readFileSync(join(localProj, 'AGENTS.md'), 'utf8'), '# Agents v2 (local)\n');
+  assert.match(readFileSync(join(localProj, '.agents', 'skills', 'app-skill', 'SKILL.md'), 'utf8'), /Skill v2 \(local\)/);
+  assert.equal(readFileSync(join(localProj, '.omp', 'extensions', 'single.ts'), 'utf8'), 'export const v = 2;\n');
+  assert.equal(readFileSync(join(localProj, '.omp', 'extensions', 'ext-dir', 'index.ts'), 'utf8'), 'export default 2;\n');
+});
+
+test('E2E two-machine sync harvests local bound-project edits (ignoring __pycache__/node_modules), updates dual skill targets, commits, pushes, and updates machine B', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-proj-e2e-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const remote = join(root, 'remote.git');
+  runGit(['init', '--bare', '-b', 'main', remote]);
+
+  const homeA = join(root, 'home-a');
+  const homeB = join(root, 'home-b');
+  const projA = join(root, 'proj-a');
+  const projB = join(root, 'proj-b');
+  mkdirSync(homeA, { recursive: true });
+  mkdirSync(homeB, { recursive: true });
+  mkdirSync(join(projA, '.claude'), { recursive: true });
+  mkdirSync(projB, { recursive: true });
+
+  const envFor = home => ({
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+
+  const withEnv = async (home, fn) => {
+    const keys = [
+      'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME',
+      'AGEAR_REPO', 'AGEAR_SKILLS_DIR', 'AGEAR_SECRETS_FILE',
+      'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR', 'AGENT_SYNC_SECRETS_FILE',
+      'OMP_BIN', 'PI_BIN', 'DSH_BIN', 'CODEX_BIN', 'OPENCODE_BIN',
+    ];
+    const prev = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+    for (const k of keys) delete process.env[k];
+    Object.assign(process.env, envFor(home));
+    try {
+      return await fn();
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  };
+
+  // Machine A initializes project repo content, binds projA (with .claude dual target), and syncs
+  await withEnv(homeA, async () => {
+    await runCli(['init', remote]);
+    const repoA = join(homeA, '.local', 'state', 'agear', 'repo');
+    const repoProjA = join(repoA, 'projects', 'App');
+    mkdirSync(join(repoProjA, 'skills', 'app-skill'), { recursive: true });
+    writeFileSync(join(repoProjA, 'skills', 'app-skill', 'SKILL.md'), '---\nname: app-skill\n---\n# Skill v1\n');
+    writeFileSync(join(repoProjA, 'skills', 'app-skill', 'stale.txt'), 'remove me\n');
+    mkdirSync(join(repoProjA, 'extensions', 'omp', 'dir-ext'), { recursive: true });
+    writeFileSync(join(repoProjA, 'extensions', 'omp', 'dir-ext', 'index.ts'), 'export const x = 1;\n');
+    writeFileSync(join(repoProjA, 'extensions', 'omp', 'single.ts'), 'export const s = 1;\n');
+    mkdirSync(join(repoProjA, 'files'), { recursive: true });
+    writeFileSync(join(repoProjA, 'files', 'AGENTS.md'), '# Agents v1\n');
+
+    await runCli(['project', 'bind', 'App', projA]);
+    const syncA1 = await runCli(['sync']);
+    assert.match(syncA1, /Pushed main to origin/);
+    assert.match(readFileSync(join(projA, '.claude', 'skills', 'app-skill', 'SKILL.md'), 'utf8'), /Skill v1/);
+  });
+
+  // Machine B clones, binds projB, and syncs to receive initial projection
+  await withEnv(homeB, async () => {
+    await runCli(['init', remote]);
+    await runCli(['project', 'bind', 'App', projB]);
+    await runCli(['sync']);
+    assert.equal(readFileSync(join(projB, 'AGENTS.md'), 'utf8'), '# Agents v1\n');
+  });
+
+  // Machine A edits projected files directly inside projA (including adding ignored __pycache__/node_modules)
+  await withEnv(homeA, async () => {
+    writeFileSync(join(projA, 'AGENTS.md'), '# Agents v2 from projA\n');
+    writeFileSync(join(projA, '.agents', 'skills', 'app-skill', 'SKILL.md'), '---\nname: app-skill\n---\n# Skill v2 from projA\n');
+    writeFileSync(join(projA, '.agents', 'skills', 'app-skill', 'helper.txt'), 'new helper\n');
+    rmSync(join(projA, '.agents', 'skills', 'app-skill', 'stale.txt'));
+    mkdirSync(join(projA, '.agents', 'skills', 'app-skill', '__pycache__'), { recursive: true });
+    writeFileSync(join(projA, '.agents', 'skills', 'app-skill', '__pycache__', 'temp.pyc'), 'ignore-me');
+    mkdirSync(join(projA, '.omp', 'extensions', 'dir-ext', 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(join(projA, '.omp', 'extensions', 'dir-ext', 'node_modules', 'pkg', 'index.js'), 'ignore-me');
+    writeFileSync(join(projA, '.omp', 'extensions', 'dir-ext', 'index.ts'), 'export const x = 2;\n');
+    writeFileSync(join(projA, '.omp', 'extensions', 'single.ts'), 'export const s = 2;\n');
+
+    const syncA2 = await runCli(['sync']);
+    assert.match(syncA2, /Harvested local project edits:/);
+    assert.match(syncA2, /Committed local changes:.*project\/App/);
+    assert.match(syncA2, /Pushed main to origin/);
+
+    // Dual .claude/skills target should have updated to v2, and post-sync status should be completely clean
+    assert.match(readFileSync(join(projA, '.claude', 'skills', 'app-skill', 'SKILL.md'), 'utf8'), /Skill v2 from projA/);
+    const repoA = join(homeA, '.local', 'state', 'agear', 'repo');
+    assert.equal(existsSync(join(repoA, 'projects', 'App', 'skills', 'app-skill', 'stale.txt')), false);
+    assert.equal(existsSync(join(repoA, 'projects', 'App', 'skills', 'app-skill', '__pycache__')), false);
+    assert.equal(existsSync(join(repoA, 'projects', 'App', 'extensions', 'omp', 'dir-ext', 'node_modules')), false);
+
+    const statusA = await runCli(['status', '--no-fetch']);
+    assert.match(statusA, /Everything is synced and projected/);
+  });
+
+  // Machine B syncs and receives all harvested updates automatically
+  await withEnv(homeB, async () => {
+    const syncB = await runCli(['sync']);
+    assert.match(syncB, /Fast-forwarded from origin\/main/);
+    assert.match(syncB, /project\/App\/file\/AGENTS\.md: update/);
+    assert.match(syncB, /project\/App\/skill\/app-skill: update/);
+    assert.match(syncB, /project\/App\/omp-ext\/dir-ext: update/);
+    assert.match(syncB, /project\/App\/omp-ext\/single\.ts: update/);
+    assert.equal(readFileSync(join(projB, 'AGENTS.md'), 'utf8'), '# Agents v2 from projA\n');
+    assert.match(readFileSync(join(projB, '.agents', 'skills', 'app-skill', 'SKILL.md'), 'utf8'), /Skill v2 from projA/);
+    assert.equal(readFileSync(join(projB, '.agents', 'skills', 'app-skill', 'helper.txt'), 'utf8'), 'new helper\n');
+    assert.equal(existsSync(join(projB, '.agents', 'skills', 'app-skill', 'stale.txt')), false);
+    assert.equal(readFileSync(join(projB, '.omp', 'extensions', 'dir-ext', 'index.ts'), 'utf8'), 'export const x = 2;\n');
+    assert.equal(readFileSync(join(projB, '.omp', 'extensions', 'single.ts'), 'utf8'), 'export const s = 2;\n');
+    assert.match(await runCli(['status', '--no-fetch']), /Everything is synced and projected/);
+  });
+});
+
+test('sync blocks secrets in locally modified bound-project items without polluting repo or ledger, and respects allowSecrets', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-proj-secret-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const localProj = join(root, 'SecProj');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(localProj, { recursive: true });
+
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+
+  await runCli(['init']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  const repoProj = join(repo, 'projects', 'SecProj');
+  mkdirSync(join(repoProj, 'skills', 'sec-skill'), { recursive: true });
+  writeFileSync(join(repoProj, 'skills', 'sec-skill', 'SKILL.md'), '---\nname: sec-skill\n---\n# Clean\n');
+  mkdirSync(join(repoProj, 'files'), { recursive: true });
+  writeFileSync(join(repoProj, 'files', 'AGENTS.md'), '# Clean Agents\n');
+
+  await runCli(['project', 'bind', 'SecProj', localProj]);
+  await runCli(['sync']);
+
+  const ledgerFile = join(home, '.local', 'state', 'agear', 'v2-applied.json');
+  const ledgerBefore = readFileSync(ledgerFile, 'utf8');
+  const headBefore = runGit(['rev-parse', 'HEAD'], { cwd: repo }).stdout.trim();
+
+  // Edit AGENTS.md cleanly AND add a secret inside sec-skill
+  writeFileSync(join(localProj, 'AGENTS.md'), '# Clean Agents v2\n');
+  writeFileSync(join(localProj, '.agents', 'skills', 'sec-skill', 'leak.txt'), 'token = "AKIA1234567890ABCDEF"\n');
+
+  await assert.rejects(() => runCli(['sync']), /Sync blocked:[\s\S]*aws-access-key/);
+
+  // Repo working tree, commit history, and ledger must remain completely untouched
+  assert.equal(runGit(['status', '--porcelain'], { cwd: repo }).stdout.trim(), '');
+  assert.equal(runGit(['rev-parse', 'HEAD'], { cwd: repo }).stdout.trim(), headBefore);
+  assert.equal(readFileSync(join(repoProj, 'files', 'AGENTS.md'), 'utf8'), '# Clean Agents\n');
+  assert.equal(existsSync(join(repoProj, 'skills', 'sec-skill', 'leak.txt')), false);
+  assert.equal(readFileSync(ledgerFile, 'utf8'), ledgerBefore);
+
+  // Status still reflects local-modified on both items
+  const statusBlocked = await runCli(['status', '--no-fetch']);
+  assert.match(statusBlocked, /project-skill\/sec-skill \(local-modified\)/);
+  assert.match(statusBlocked, /project-file\/AGENTS\.md \(local-modified\)/);
+
+  // An allowSecrets rule in sync.json targeting projects/SecProj/skills/sec-skill/leak.txt permits harvesting
+  writeFileSync(join(repo, 'sync.json'), JSON.stringify({
+    allowSecrets: [{ file: 'projects/SecProj/skills/sec-skill/leak.txt', rule: 'aws-access-key' }],
+  }, null, 2) + '\n');
+  const syncAllowed = await runCli(['sync']);
+  assert.match(syncAllowed, /Harvested local project edits:/);
+  assert.equal(readFileSync(join(repoProj, 'files', 'AGENTS.md'), 'utf8'), '# Clean Agents v2\n');
+  assert.equal(readFileSync(join(repoProj, 'skills', 'sec-skill', 'leak.txt'), 'utf8'), 'token = "AKIA1234567890ABCDEF"\n');
+  assert.match(await runCli(['status', '--no-fetch']), /Everything is synced and projected/);
+});
+
+test('two-sided edits protect both repo and local bound-project copies across status, apply, and sync', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-proj-twoway-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const localProj = join(root, 'TwoWayProj');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(join(localProj, '.claude'), { recursive: true });
+
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+
+  await runCli(['init']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  const repoProj = join(repo, 'projects', 'TwoWayProj');
+  mkdirSync(join(repoProj, 'files'), { recursive: true });
+  writeFileSync(join(repoProj, 'files', 'AGENTS.md'), '# Base v1\n');
+  writeFileSync(join(repoProj, 'files', 'NOTES.md'), '# Notes v1\n');
+  mkdirSync(join(repoProj, 'skills', 'dual-skill'), { recursive: true });
+  writeFileSync(join(repoProj, 'skills', 'dual-skill', 'SKILL.md'), '---\nname: dual-skill\n---\n# Dual v1\n');
+
+  await runCli(['project', 'bind', 'TwoWayProj', localProj]);
+  await runCli(['sync']);
+
+  // Divergent two-sided edit on AGENTS.md + one-sided local edit on NOTES.md
+  writeFileSync(join(repoProj, 'files', 'AGENTS.md'), '# Repo v2\n');
+  writeFileSync(join(localProj, 'AGENTS.md'), '# Local v2\n');
+  writeFileSync(join(localProj, 'NOTES.md'), '# Notes v2 (local)\n');
+
+  const statusOut = await runCli(['status', '--no-fetch']);
+  assert.match(statusOut, /project-file\/AGENTS\.md \(unmanaged-conflict\)/);
+  assert.match(statusOut, /project-file\/NOTES\.md \(local-modified\)/);
+  // Real conflicts take precedence over advising `agear sync`
+  assert.match(statusOut, /Next — resolve unmanaged conflict\(s\)/);
+  assert.match(statusOut, /agear apply --dry-run/);
+
+  const applyOut = await runCli(['apply']);
+  assert.match(applyOut, /project\/TwoWayProj\/file\/AGENTS\.md: conflict/);
+  assert.match(applyOut, /-# Local v2/);
+  assert.match(applyOut, /\+# Repo v2/);
+  assert.match(applyOut, /project\/TwoWayProj\/file\/NOTES\.md: local-modified/);
+  assert.equal(readFileSync(join(localProj, 'AGENTS.md'), 'utf8'), '# Local v2\n');
+  assert.equal(readFileSync(join(repoProj, 'files', 'AGENTS.md'), 'utf8'), '# Repo v2\n');
+
+  // Sync harvests one-sided NOTES.md while protecting both sides of conflicted AGENTS.md
+  const syncOut = await runCli(['sync']);
+  assert.match(syncOut, /Harvested local project edits: project\/TwoWayProj\/file\/NOTES\.md/);
+  assert.match(syncOut, /project\/TwoWayProj\/file\/AGENTS\.md: conflict/);
+  assert.match(syncOut, /1 conflict\(s\) protected/);
+  assert.equal(readFileSync(join(localProj, 'AGENTS.md'), 'utf8'), '# Local v2\n');
+  assert.equal(readFileSync(join(repoProj, 'files', 'AGENTS.md'), 'utf8'), '# Repo v2\n');
+  assert.equal(readFileSync(join(repoProj, 'files', 'NOTES.md'), 'utf8'), '# Notes v2 (local)\n');
+
+  // Reconcile AGENTS.md so repo == local, then verify divergent dual-target skill edits are also blocked safely
+  writeFileSync(join(localProj, 'AGENTS.md'), '# Repo v2\n');
+  await runCli(['sync']);
+
+  writeFileSync(join(localProj, '.agents', 'skills', 'dual-skill', 'SKILL.md'), '---\nname: dual-skill\n---\n# Agents edit\n');
+  writeFileSync(join(localProj, '.claude', 'skills', 'dual-skill', 'SKILL.md'), '---\nname: dual-skill\n---\n# Claude edit\n');
+  await assert.rejects(() => runCli(['sync']), /conflicting local edits.*dual-skill/);
+  assert.match(readFileSync(join(repoProj, 'skills', 'dual-skill', 'SKILL.md'), 'utf8'), /Dual v1/);
+  assert.match(readFileSync(join(localProj, '.agents', 'skills', 'dual-skill', 'SKILL.md'), 'utf8'), /Agents edit/);
+  assert.match(readFileSync(join(localProj, '.claude', 'skills', 'dual-skill', 'SKILL.md'), 'utf8'), /Claude edit/);
 });

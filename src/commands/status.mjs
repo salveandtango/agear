@@ -181,14 +181,24 @@ export function runStatus(opts = {}) {
 
   const projectNeedsApply = projectReports.some(pr => pr.items.some(i => ['needs-copy', 'needs-update', 'stale-removed'].includes(i.status)));
   const projectNeedsAdopt = projectReports.some(pr => pr.items.some(i => ['adoptable', 'adoptable-symlink', 'legacy-dir-symlink'].includes(i.status)));
+  const projectHasLocalEdits = projectReports.some(pr => pr.items.some(i => i.status === 'local-modified'));
   const projectHasConflict = projectReports.some(pr => pr.items.some(i => i.status === 'unmanaged-conflict'));
   const skillHasConflict = skills.some(s => s.status === 'unmanaged-conflict');
 
   lines.push('');
   if (merging) {
     lines.push(callout('Next', [`Run ${style.cmd('agear sync --continue')} to resolve conflicts, or ${style.cmd('agear sync --abort')} to cancel.`], 'warn'));
-  } else if (localDirty.length || syncCounts.ahead > 0 || syncCounts.behind > 0) {
-    lines.push(callout('Next', [`Run ${style.cmd('agear sync')} to pull, merge, push, and apply changes.`], 'info'));
+  } else if (skillHasConflict || projectHasConflict) {
+    lines.push(callout('Next — resolve unmanaged conflict(s)', [
+      `${style.bold('1. Inspect the exact diff:')} ${style.cmd('agear apply --dry-run')}`,
+      `${style.bold('2. Or copy this prompt to an AI assistant:')}`,
+      `   ${style.cyan('Help me inspect and resolve these agear conflicts: run `agear apply --dry-run`, explain the diffs, and suggest whether to keep local, keep repo, or merge before making any changes.')}`,
+    ], 'warn'));
+  } else if (localDirty.length || syncCounts.ahead > 0 || syncCounts.behind > 0 || projectHasLocalEdits) {
+    const msg = projectHasLocalEdits
+      ? `Run ${style.cmd('agear sync')} to harvest local project edits, pull/merge, push, and apply changes.`
+      : `Run ${style.cmd('agear sync')} to pull, merge, push, and apply changes.`;
+    lines.push(callout('Next', [msg], 'info'));
   } else if (skills.some(s => ['needs-link', 'stale-removed'].includes(s.status)) ||
       Object.values(hostReports).some(list => list.some(i => ['needs-install', 'needs-relink', 'needs-refresh', 'stale-removed'].includes(i.status))) ||
       projectNeedsApply) {
@@ -197,12 +207,6 @@ export function runStatus(opts = {}) {
     lines.push(callout('Next', [`Run ${style.cmd('agear apply --adopt')} to link identical local files/directories to the repo.`], 'info'));
   } else if (skills.some(s => s.status === 'legacy-managed')) {
     lines.push(callout('Next', [`Run ${style.cmd('agear apply --migrate-legacy')} to switch v1 skill symlinks to this Git workspace.`], 'info'));
-  } else if (skillHasConflict || projectHasConflict) {
-    lines.push(callout('Next — resolve unmanaged conflict(s)', [
-      `${style.bold('1. Inspect the exact diff:')} ${style.cmd('agear apply --dry-run')}`,
-      `${style.bold('2. Or copy this prompt to an AI assistant:')}`,
-      `   ${style.cyan('Help me inspect and resolve these agear conflicts: run `agear apply --dry-run`, explain the diffs, and suggest whether to keep local, keep repo, or merge before making any changes.')}`,
-    ], 'warn'));
   } else if (audit.untrackedSkills.length) {
     lines.push(callout('Next', [
       `Run ${style.cmd('agear import skills --link')} to bring untracked local skills into Git sync, or organize them in ${style.path(join(cfg.repoPath, 'skills'))}.`,
@@ -222,6 +226,7 @@ export function runStatus(opts = {}) {
     syncCounts,
     skills,
     hostReports,
+    projectReports,
     audit,
   };
 }

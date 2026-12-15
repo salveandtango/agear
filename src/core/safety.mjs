@@ -59,26 +59,35 @@ export function scanBufferForSecrets(relativePath, buf) {
   return findings;
 }
 
-export function scanFilesForSecrets(repoDir, relativePaths, allowRules = []) {
+/**
+ * Scan caller-supplied `{ fullPath, relativePath }` entries for secrets while honoring allowSecrets rules.
+ */
+export function scanMappedFilesForSecrets(entries, allowRules = []) {
   const isAllowed = finding => allowRules.some(entry =>
     entry && entry.file === finding.file && (!entry.rule || entry.rule === finding.rule)
   );
   const findings = [];
-  for (const rel of relativePaths) {
-    const full = join(repoDir, rel);
+  for (const { fullPath, relativePath } of entries) {
     let info;
     try {
-      info = lstatSync(full);
+      info = lstatSync(fullPath);
     } catch {
       continue;
     }
     if (!info.isFile()) continue;
-    const buf = readFileSync(full);
-    for (const finding of scanBufferForSecrets(rel, buf)) {
+    const buf = readFileSync(fullPath);
+    for (const finding of scanBufferForSecrets(relativePath, buf)) {
       if (!isAllowed(finding)) findings.push(finding);
     }
   }
   return findings;
+}
+
+export function scanFilesForSecrets(repoDir, relativePaths, allowRules = []) {
+  return scanMappedFilesForSecrets(
+    relativePaths.map(rel => ({ fullPath: join(repoDir, rel), relativePath: rel })),
+    allowRules
+  );
 }
 
 export function loadAllowSecretRules(repoDir) {

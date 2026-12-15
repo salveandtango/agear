@@ -163,7 +163,8 @@ test('status and apply surface project unmanaged-conflict with dry-run & AI prom
   assert.match(cleanStatus, /1 synced/);
   assert.doesNotMatch(cleanStatus, /unmanaged-conflict/);
 
-  // Real local edit triggers unmanaged-conflict in both status and apply with copyable AI prompt
+  // Independent edits on both repo and local sides trigger unmanaged-conflict in status and apply with copyable AI prompt
+  writeFileSync(join(repoSkill, 'SKILL.md'), '---\nname: demo-skill\n---\n# Repo edit\n');
   writeFileSync(join(projectDir, '.agents', 'skills', 'demo-skill', 'SKILL.md'), '---\nname: demo-skill\n---\n# Local edit\n');
   const conflictStatus = await runCli(['status', '--no-fetch']);
   assert.match(conflictStatus, /unmanaged-conflict/);

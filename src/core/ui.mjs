@@ -119,6 +119,7 @@ export function formatActionTag(action) {
     case 'skipped-adoptable':
     case 'skipped-legacy':
     case 'stale-kept':
+    case 'local-modified':
       return style.yellow(action);
     case 'conflict':
       return style.boldRed(action);

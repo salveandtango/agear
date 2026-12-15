@@ -105,6 +105,7 @@ export function runApply(opts = {}) {
     || projectResult.actions.some(a => a.action === 'skipped-legacy');
   const skillConflicts = skillResult.actions.filter(a => a.action === 'conflict');
   const projectConflicts = projectResult.actions.filter(a => a.action === 'conflict');
+  const projectLocalModified = projectResult.actions.filter(a => a.action === 'local-modified');
   const totalConflicts = skillConflicts.length + projectConflicts.length;
 
   if (hasSkippedAdoptable) {
@@ -112,6 +113,13 @@ export function runApply(opts = {}) {
   }
   if (hasSkippedLegacy) {
     tips.push(`${style.yellow('Legacy v1 symlinks were skipped:')} run ${style.cmd('agear apply --migrate-legacy')} to switch them to this Git repo.`);
+  }
+  if (projectLocalModified.length) {
+    const modifiedNames = projectLocalModified.map(m => style.bold(`project/${m.project}/${m.id}`)).join(', ');
+    tips.push(
+      `${style.yellow(`${projectLocalModified.length} bound project edit(s) pending harvest (not overwritten):`)} ${modifiedNames}`,
+      `  ${style.dim('• Harvest & push local project edits:')} run ${style.cmd('agear sync')}`
+    );
   }
   if (totalConflicts > 0) {
     const conflictNames = [

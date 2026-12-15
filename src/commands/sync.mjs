@@ -1,6 +1,6 @@
 import { hostname } from 'node:os';
 import { createTerminalPromptIO, resolveConflictFile } from '../ai/resolver.mjs';
-import { loadConfig } from '../core/config.mjs';
+import { loadApplied, loadConfig } from '../core/config.mjs';
 import {
   aheadBehind,
   commit,
@@ -24,6 +24,7 @@ import {
 } from '../core/git.mjs';
 import { formatSecretFindings, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
 import { callout, createProgress, icon, style } from '../core/ui.mjs';
+import { harvestProjects } from '../hosts/projects.mjs';
 import { runApply } from './apply.mjs';
 import { groupPathsByUnit } from './status.mjs';
 
@@ -119,6 +120,17 @@ export async function runSync(opts = {}) {
     } else {
       if (mergeInProgress(repoDir)) {
         throw new Error('A merge is already in progress. Run `agear sync --continue` or `agear sync --abort`.');
+      }
+
+      // 0. Harvest one-sided local edits from bound project directories
+      if (Object.keys(cfg.projects ?? {}).length > 0) {
+        progress.update('Checking bound projects for local edits...');
+        const { harvested } = harvestProjects(repoDir, cfg, loadApplied());
+        if (harvested.length > 0) {
+          const items = harvested.slice(0, 4).map(h => `project/${h.project}/${h.id}`).join(', ')
+            + (harvested.length > 4 ? ` (+${harvested.length - 4} more)` : '');
+          logLines.push(`${icon.ok()} ${style.green('Harvested local project edits:')} ${style.bold(items)}`);
+        }
       }
 
       // 1. Scan & commit local edits

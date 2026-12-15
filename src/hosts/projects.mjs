@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { saveApplied } from '../core/config.mjs';
 import { formatDirectoryDiff, formatUnifiedDiff } from '../core/diff.mjs';
-import { directoryHash, IGNORED_DIR_NAMES, isBinaryBuffer, isValidId } from '../core/safety.mjs';
+import { directoryHash, formatSecretFindings, IGNORED_DIR_NAMES, isBinaryBuffer, isValidId, loadAllowSecretRules, scanMappedFilesForSecrets } from '../core/safety.mjs';
 import { safeLstat, safeRealpath } from './common.mjs';
 
 function fileHash(filePath) {
@@ -137,6 +138,10 @@ function inspectManagedCopy(destPath, sourcePath, sourceKind, expectedHash, reco
   if (recorded?.hash && localHash === recorded.hash) {
     return { status: 'needs-update' };
   }
+  // If repo copy still matches the last hash we projected, local bound project was edited!
+  if (recorded?.hash && expectedHash === recorded.hash) {
+    return { status: 'local-modified', localHash };
+  }
   return { status: 'unmanaged-conflict' };
 }
 
@@ -230,7 +235,17 @@ export function inspectProjects(repoDir, config, ledger) {
         for (const s of project.skills) {
           const destPath = join(targetBase, s.id);
           const check = inspectManagedCopy(destPath, s.path, 'dir', s.treeHash, rec.skills?.[`${targetBase}:${s.id}`]);
-          items.push({ kind: 'project-skill', id: s.id, targetBase, destPath, sourcePath: s.path, hash: s.treeHash, ...check });
+          items.push({
+            kind: 'project-skill',
+            id: s.id,
+            entryKind: 'dir',
+            targetBase,
+            destPath,
+            sourcePath: s.path,
+            repoRel: `projects/${name}/skills/${s.id}`,
+            hash: s.treeHash,
+            ...check,
+          });
         }
         for (const [key, saved] of Object.entries(rec.skills ?? {})) {
           if (!key.startsWith(`${targetBase}:`)) continue;
@@ -248,7 +263,16 @@ export function inspectProjects(repoDir, config, ledger) {
     for (const ext of project.ompExtensions) {
       const destPath = join(localDir, '.omp', 'extensions', ext.name);
       const check = inspectManagedCopy(destPath, ext.path, ext.kind, ext.hash, rec.ompExtensions?.[ext.name]);
-      items.push({ kind: 'project-omp-ext', id: ext.name, entryKind: ext.kind, destPath, sourcePath: ext.path, hash: ext.hash, ...check });
+      items.push({
+        kind: 'project-omp-ext',
+        id: ext.name,
+        entryKind: ext.kind,
+        destPath,
+        sourcePath: ext.path,
+        repoRel: `projects/${name}/extensions/omp/${ext.name}`,
+        hash: ext.hash,
+        ...check,
+      });
     }
     for (const [extName, saved] of Object.entries(rec.ompExtensions ?? {})) {
       if (project.ompExtensions.some(e => e.name === extName)) continue;
@@ -262,7 +286,16 @@ export function inspectProjects(repoDir, config, ledger) {
     for (const f of project.files) {
       const destPath = join(localDir, f.rel);
       const check = inspectManagedCopy(destPath, f.path, 'file', f.hash, rec.files?.[f.rel]);
-      items.push({ kind: 'project-file', id: f.rel, destPath, sourcePath: f.path, hash: f.hash, ...check });
+      items.push({
+        kind: 'project-file',
+        id: f.rel,
+        entryKind: 'file',
+        destPath,
+        sourcePath: f.path,
+        repoRel: `projects/${name}/files/${f.rel}`,
+        hash: f.hash,
+        ...check,
+      });
     }
     for (const [rel, saved] of Object.entries(rec.files ?? {})) {
       if (project.files.some(f => f.rel === rel)) continue;
@@ -277,6 +310,184 @@ export function inspectProjects(repoDir, config, ledger) {
   }
 
   return reports;
+}
+
+function applyManagedEntry({
+  project,
+  itemId,
+  destPath,
+  sourcePath,
+  sourceKind,
+  expectedHash,
+  diffLabel,
+  adoptableHint,
+  conflictHint,
+  check,
+  allowAdopt,
+  dryRun,
+  actions,
+  nextMap,
+  ledgerKey,
+}) {
+  if (check.status === 'needs-copy' || check.status === 'needs-update' || (check.status === 'adoptable-symlink' && allowAdopt)) {
+    const act = check.status === 'needs-copy' ? 'copy' : check.status === 'needs-update' ? 'update' : 'materialize-copy';
+    actions.push({ project, id: itemId, action: act, path: destPath });
+    if (!dryRun) {
+      if (sourceKind === 'dir') copyTreeClean(sourcePath, destPath);
+      else copyFileClean(sourcePath, destPath);
+      nextMap[ledgerKey] = { target: sourcePath, hash: expectedHash, mode: 'copy' };
+    }
+  } else if (check.status === 'synced' || (check.status === 'adoptable' && allowAdopt)) {
+    if (check.status === 'adoptable') {
+      actions.push({ project, id: itemId, action: 'adopt', path: destPath });
+    }
+    if (!dryRun) nextMap[ledgerKey] = { target: sourcePath, hash: expectedHash, mode: 'copy' };
+  } else if (check.status === 'adoptable' || check.status === 'adoptable-symlink') {
+    actions.push({ project, id: itemId, action: 'skipped-adoptable', hint: adoptableHint });
+  } else if (check.status === 'local-modified') {
+    actions.push({
+      project,
+      id: itemId,
+      action: 'local-modified',
+      path: destPath,
+      hint: 'Local edit in bound project; run agear sync to harvest & push',
+      diff: conflictDiff(destPath, sourcePath, sourceKind, `${project}/${diffLabel}`),
+    });
+  } else {
+    actions.push({
+      project,
+      id: itemId,
+      action: 'conflict',
+      hint: conflictHint,
+      diff: conflictDiff(destPath, sourcePath, sourceKind, `${project}/${diffLabel}`),
+    });
+  }
+}
+
+function collectLocalCandidateEntries(destPath, entryKind, repoRel, entries) {
+  if (entryKind === 'file') {
+    entries.push({ fullPath: destPath, relativePath: repoRel });
+    return;
+  }
+  function walk(dir, prefix) {
+    for (const name of readdirSync(dir).sort()) {
+      if (IGNORED_DIR_NAMES.has(name)) continue;
+      const full = join(dir, name);
+      const st = safeLstat(full);
+      if (!st || st.isSymbolicLink()) continue;
+      const rel = prefix ? `${prefix}/${name}` : name;
+      if (st.isDirectory()) walk(full, rel);
+      else if (st.isFile()) entries.push({ fullPath: full, relativePath: `${repoRel}/${rel}` });
+    }
+  }
+  walk(destPath, '');
+}
+
+function projectLedgerPlacement(item) {
+  if (item.kind === 'project-skill') {
+    return { section: 'skills', key: `${item.targetBase}:${item.id}`, itemLabel: `skill/${item.id}` };
+  }
+  if (item.kind === 'project-omp-ext') {
+    return { section: 'ompExtensions', key: item.id, itemLabel: `omp-ext/${item.id}` };
+  }
+  return { section: 'files', key: item.id, itemLabel: `file/${item.id}` };
+}
+
+/**
+ * Harvest one-sided `local-modified` edits from bound project directories back into `<repo>/projects/<name>/`
+ * after scanning all candidate files for secrets, and persist updated hashes to the applied ledger.
+ */
+export function harvestProjects(repoDir, config, ledger, { dryRun = false } = {}) {
+  const reports = inspectProjects(repoDir, config, ledger);
+  const groups = new Map();
+
+  for (const pr of reports) {
+    if (pr.missingInRepo || pr.missingLocalDir) continue;
+    for (const item of pr.items) {
+      if (item.status !== 'local-modified') continue;
+      const groupKey = `${pr.name}:${item.repoRel}`;
+      if (!groups.has(groupKey)) {
+        groups.set(groupKey, { project: pr.name, items: [] });
+      }
+      groups.get(groupKey).items.push(item);
+    }
+  }
+
+  if (groups.size === 0) {
+    return { harvested: [], nextProjects: ledger.projects ?? {} };
+  }
+
+  for (const group of groups.values()) {
+    const distinctHashes = new Set(group.items.map(i => i.localHash));
+    if (distinctHashes.size > 1) {
+      const paths = group.items.map(i => i.destPath).join(' vs ');
+      const { itemLabel } = projectLedgerPlacement(group.items[0]);
+      throw new Error(
+        `Sync blocked: conflicting local edits for project/${group.project}/${itemLabel} across skill targets (${paths}). Reconcile them before running \`agear sync\`.`
+      );
+    }
+  }
+
+  const scanEntries = [];
+  for (const group of groups.values()) {
+    const lead = group.items[0];
+    collectLocalCandidateEntries(lead.destPath, lead.entryKind, lead.repoRel, scanEntries);
+  }
+  const findings = scanMappedFilesForSecrets(scanEntries, loadAllowSecretRules(repoDir));
+  if (findings.length > 0) {
+    throw new Error(
+      `Sync blocked: found ${findings.length} potential secret(s):\n${formatSecretFindings(findings)}\nRemove secrets or mark intentional examples before syncing.`
+    );
+  }
+
+  const nextProjects = { ...(ledger.projects ?? {}) };
+  const harvested = [];
+
+  for (const group of groups.values()) {
+    const lead = group.items[0];
+    const { itemLabel } = projectLedgerPlacement(lead);
+
+    if (!dryRun) {
+      if (lead.entryKind === 'dir') copyTreeClean(lead.destPath, lead.sourcePath);
+      else copyFileClean(lead.destPath, lead.sourcePath);
+
+      const newHash = lead.entryKind === 'dir' ? directoryHash(lead.sourcePath) : fileHash(lead.sourcePath);
+      const prevRec = nextProjects[group.project] ?? { skills: {}, ompExtensions: {}, files: {} };
+      const nextRec = {
+        skills: { ...(prevRec.skills ?? {}) },
+        ompExtensions: { ...(prevRec.ompExtensions ?? {}) },
+        files: { ...(prevRec.files ?? {}) },
+      };
+      for (const item of group.items) {
+        const { section, key } = projectLedgerPlacement(item);
+        nextRec[section][key] = { target: item.sourcePath, hash: newHash, mode: 'copy' };
+      }
+      nextProjects[group.project] = nextRec;
+      harvested.push({
+        project: group.project,
+        kind: lead.kind,
+        id: itemLabel,
+        repoRel: lead.repoRel,
+        sourcePath: lead.sourcePath,
+        hash: newHash,
+      });
+    } else {
+      harvested.push({
+        project: group.project,
+        kind: lead.kind,
+        id: itemLabel,
+        repoRel: lead.repoRel,
+        sourcePath: lead.sourcePath,
+        hash: lead.localHash,
+      });
+    }
+  }
+
+  if (!dryRun && harvested.length > 0) {
+    saveApplied({ ...ledger, projects: nextProjects });
+  }
+
+  return { harvested, nextProjects };
 }
 
 export function applyProjects(repoDir, config, ledger, { dryRun = false, adopt = false, migrateLegacy = false, prune = true } = {}) {
@@ -338,29 +549,23 @@ export function applyProjects(repoDir, config, ledger, { dryRun = false, adopt =
           ? { status: 'needs-copy' }
           : inspectManagedCopy(destPath, s.path, 'dir', s.treeHash, prevRec.skills?.[key]);
 
-        if (check.status === 'needs-copy' || check.status === 'needs-update' || (check.status === 'adoptable-symlink' && allowAdopt)) {
-          const act = check.status === 'needs-copy' ? 'copy' : check.status === 'needs-update' ? 'update' : 'materialize-copy';
-          actions.push({ project: name, id: `skill/${s.id}`, action: act, path: destPath });
-          if (!dryRun) {
-            copyTreeClean(s.path, destPath);
-            nextRec.skills[key] = { target: s.path, hash: s.treeHash, mode: 'copy' };
-          }
-        } else if (check.status === 'synced' || (check.status === 'adoptable' && allowAdopt)) {
-          if (check.status === 'adoptable') {
-            actions.push({ project: name, id: `skill/${s.id}`, action: 'adopt', path: destPath });
-          }
-          if (!dryRun) nextRec.skills[key] = { target: s.path, hash: s.treeHash, mode: 'copy' };
-        } else if (check.status === 'adoptable' || check.status === 'adoptable-symlink') {
-          actions.push({ project: name, id: `skill/${s.id}`, action: 'skipped-adoptable', hint: 'Identical local skill; run apply --adopt to manage' });
-        } else {
-          actions.push({
-            project: name,
-            id: `skill/${s.id}`,
-            action: 'conflict',
-            hint: 'Local skill copy differs from repo; not overwritten',
-            diff: conflictDiff(destPath, s.path, 'dir', `${name}/${s.id}`),
-          });
-        }
+        applyManagedEntry({
+          project: name,
+          itemId: `skill/${s.id}`,
+          destPath,
+          sourcePath: s.path,
+          sourceKind: 'dir',
+          expectedHash: s.treeHash,
+          diffLabel: s.id,
+          adoptableHint: 'Identical local skill; run apply --adopt to manage',
+          conflictHint: 'Local skill copy differs from repo; not overwritten',
+          check,
+          allowAdopt,
+          dryRun,
+          actions,
+          nextMap: nextRec.skills,
+          ledgerKey: key,
+        });
       }
 
       for (const [key, saved] of Object.entries(prevRec.skills ?? {})) {
@@ -390,28 +595,23 @@ export function applyProjects(repoDir, config, ledger, { dryRun = false, adopt =
     for (const ext of project.ompExtensions) {
       const destPath = join(localDir, '.omp', 'extensions', ext.name);
       const check = inspectManagedCopy(destPath, ext.path, ext.kind, ext.hash, prevRec.ompExtensions?.[ext.name]);
-      if (check.status === 'needs-copy' || check.status === 'needs-update' || (check.status === 'adoptable-symlink' && allowAdopt)) {
-        const act = check.status === 'needs-copy' ? 'copy' : check.status === 'needs-update' ? 'update' : 'materialize-copy';
-        actions.push({ project: name, id: `omp-ext/${ext.name}`, action: act, path: destPath });
-        if (!dryRun) {
-          if (ext.kind === 'dir') copyTreeClean(ext.path, destPath);
-          else copyFileClean(ext.path, destPath);
-          nextRec.ompExtensions[ext.name] = { target: ext.path, hash: ext.hash, mode: 'copy' };
-        }
-      } else if (check.status === 'synced' || (check.status === 'adoptable' && allowAdopt)) {
-        if (check.status === 'adoptable') actions.push({ project: name, id: `omp-ext/${ext.name}`, action: 'adopt', path: destPath });
-        if (!dryRun) nextRec.ompExtensions[ext.name] = { target: ext.path, hash: ext.hash, mode: 'copy' };
-      } else if (check.status === 'adoptable' || check.status === 'adoptable-symlink') {
-        actions.push({ project: name, id: `omp-ext/${ext.name}`, action: 'skipped-adoptable', hint: 'Identical local extension; run apply --adopt to manage' });
-      } else {
-        actions.push({
-          project: name,
-          id: `omp-ext/${ext.name}`,
-          action: 'conflict',
-          hint: 'Local OMP extension differs from repo; not overwritten',
-          diff: conflictDiff(destPath, ext.path, ext.kind, `${name}/${ext.name}`),
-        });
-      }
+      applyManagedEntry({
+        project: name,
+        itemId: `omp-ext/${ext.name}`,
+        destPath,
+        sourcePath: ext.path,
+        sourceKind: ext.kind,
+        expectedHash: ext.hash,
+        diffLabel: ext.name,
+        adoptableHint: 'Identical local extension; run apply --adopt to manage',
+        conflictHint: 'Local OMP extension differs from repo; not overwritten',
+        check,
+        allowAdopt,
+        dryRun,
+        actions,
+        nextMap: nextRec.ompExtensions,
+        ledgerKey: ext.name,
+      });
     }
     for (const [extName, saved] of Object.entries(prevRec.ompExtensions ?? {})) {
       if (project.ompExtensions.some(e => e.name === extName)) continue;
@@ -439,27 +639,23 @@ export function applyProjects(repoDir, config, ledger, { dryRun = false, adopt =
     for (const f of project.files) {
       const destPath = join(localDir, f.rel);
       const check = inspectManagedCopy(destPath, f.path, 'file', f.hash, prevRec.files?.[f.rel]);
-      if (check.status === 'needs-copy' || check.status === 'needs-update' || (check.status === 'adoptable-symlink' && allowAdopt)) {
-        const act = check.status === 'needs-copy' ? 'copy' : check.status === 'needs-update' ? 'update' : 'materialize-copy';
-        actions.push({ project: name, id: `file/${f.rel}`, action: act, path: destPath });
-        if (!dryRun) {
-          copyFileClean(f.path, destPath);
-          nextRec.files[f.rel] = { target: f.path, hash: f.hash, mode: 'copy' };
-        }
-      } else if (check.status === 'synced' || (check.status === 'adoptable' && allowAdopt)) {
-        if (check.status === 'adoptable') actions.push({ project: name, id: `file/${f.rel}`, action: 'adopt', path: destPath });
-        if (!dryRun) nextRec.files[f.rel] = { target: f.path, hash: f.hash, mode: 'copy' };
-      } else if (check.status === 'adoptable' || check.status === 'adoptable-symlink') {
-        actions.push({ project: name, id: `file/${f.rel}`, action: 'skipped-adoptable', hint: 'Identical local file; run apply --adopt to manage' });
-      } else {
-        actions.push({
-          project: name,
-          id: `file/${f.rel}`,
-          action: 'conflict',
-          hint: 'Local file differs from repo; not overwritten',
-          diff: conflictDiff(destPath, f.path, 'file', `${name}/${f.rel}`),
-        });
-      }
+      applyManagedEntry({
+        project: name,
+        itemId: `file/${f.rel}`,
+        destPath,
+        sourcePath: f.path,
+        sourceKind: 'file',
+        expectedHash: f.hash,
+        diffLabel: f.rel,
+        adoptableHint: 'Identical local file; run apply --adopt to manage',
+        conflictHint: 'Local file differs from repo; not overwritten',
+        check,
+        allowAdopt,
+        dryRun,
+        actions,
+        nextMap: nextRec.files,
+        ledgerKey: f.rel,
+      });
     }
     for (const [rel, saved] of Object.entries(prevRec.files ?? {})) {
       if (project.files.some(f => f.rel === rel)) continue;
