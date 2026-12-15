@@ -10,12 +10,119 @@ import {
   importFromSkillLock,
   loadUpstreams,
   normalizeRepoSpec,
-  resolveRemoteHead,
+  resolveRemoteHeadAsync,
   saveUpstreams,
   shallowClone,
+  shallowCloneAsync,
 } from '../core/upstream.mjs';
 import { runApply } from './apply.mjs';
 import { runSync } from './sync.mjs';
+
+const DEFAULT_UPDATE_CONCURRENCY = 5;
+
+function buildGitOpts(opts) {
+  const gitOpts = {};
+  if (opts.env !== undefined) gitOpts.env = opts.env;
+  if (opts.checkGhAuth !== undefined) gitOpts.checkGhAuth = opts.checkGhAuth;
+  return gitOpts;
+}
+
+function resolveConcurrency(value) {
+  if (value === undefined) return DEFAULT_UPDATE_CONCURRENCY;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.max(1, Math.floor(parsed)) : DEFAULT_UPDATE_CONCURRENCY;
+}
+
+async function runWithConcurrency(items, concurrency, worker) {
+  if (!items.length) return [];
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await worker(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function formatUpdateProgress({ completed, totalRepos, active, actionText }) {
+  const activeNames = [...active.values()];
+  const activeSummary = activeNames.length > 1
+    ? ` (${activeNames.length} active: ${activeNames.slice(0, 2).join(', ')}${activeNames.length > 2 ? `, +${activeNames.length - 2}` : ''})`
+    : '';
+  return `[${completed}/${totalRepos}] ${actionText}${activeSummary}...`;
+}
+
+async function processUpstreamGroup(group, index, { cfg, check, gitOpts, onPhase }) {
+  const result = { updated: [], upToDate: [], available: [], errors: [], skillUpdates: [] };
+  const skillCountLabel = group.items.length > 1 ? ` (${group.items.length} skills)` : ` (${group.items[0][0]})`;
+
+  onPhase(index, group.source, `Checking ${group.source}${skillCountLabel}`);
+  let remoteCommit;
+  try {
+    remoteCommit = await resolveRemoteHeadAsync(group.url, group.ref, gitOpts);
+  } catch (error) {
+    result.errors.push(`${group.source}: ${error.message}`);
+    return result;
+  }
+
+  const needsFetch = group.items.some(([, meta]) => meta.commit !== remoteCommit);
+  if (!needsFetch) {
+    for (const [id] of group.items) result.upToDate.push(id);
+    return result;
+  }
+
+  if (check) {
+    for (const [id, meta] of group.items) {
+      if (meta.commit === remoteCommit) result.upToDate.push(id);
+      else result.available.push({ id, source: group.source, from: meta.commit?.slice(0, 8) ?? 'unpinned', to: remoteCommit.slice(0, 8) });
+    }
+    return result;
+  }
+
+  onPhase(index, group.source, `Cloning ${group.source}${skillCountLabel}`);
+  let cloned;
+  try {
+    cloned = await shallowCloneAsync(group.url, group.ref, gitOpts);
+  } catch (error) {
+    result.errors.push(`${group.source}: ${error.message}`);
+    return result;
+  }
+
+  try {
+    for (const [id, meta] of group.items) {
+      onPhase(index, group.source, `Updating skill/${id} from ${group.source}`);
+      const sub = meta.subpath || '.';
+      const srcDir = sub === '.' ? cloned.dir : join(cloned.dir, sub);
+      const destDir = join(cfg.repoPath, 'skills', id);
+      if (!existsSync(join(srcDir, 'SKILL.md'))) {
+        result.errors.push(`skill/${id}: upstream subpath "${sub}" no longer contains SKILL.md in ${group.source}`);
+        continue;
+      }
+      const beforeHash = existsSync(destDir) ? directoryHash(destDir) : null;
+      const afterHash = copyUpstreamTree(srcDir, destDir, meta.exclude ?? []);
+      result.skillUpdates.push([id, {
+        ...meta,
+        commit: cloned.commit,
+        treeHash: afterHash,
+        updatedAt: new Date().toISOString(),
+      }]);
+      if (beforeHash === afterHash) {
+        result.upToDate.push(id);
+      } else {
+        result.updated.push({ id, source: group.source, commit: cloned.commit.slice(0, 8) });
+      }
+    }
+  } finally {
+    cloned.cleanup();
+  }
+
+  return result;
+}
 
 export function runAddSkill(args, opts = {}) {
   const cfg = loadConfig();
@@ -33,7 +140,7 @@ export function runAddSkill(args, opts = {}) {
   let cloned;
   try {
     progress.update(`Cloning ${source}...`);
-    cloned = shallowClone(url, opts.ref || null);
+    cloned = shallowClone(url, opts.ref || null, buildGitOpts(opts));
     progress.update(`Discovering skills in ${source}...`);
     const discovered = discoverSkillsInClone(cloned.dir, opts.subpath || null);
     if (!discovered.length) {
@@ -158,73 +265,45 @@ export async function runUpdateSkills(args, opts = {}) {
   const errors = [];
   const ownsProgress = !opts.progress;
   const progress = opts.progress ?? createProgress({ onUpdate: opts.onProgress });
+  const gitOpts = buildGitOpts(opts);
+  const concurrency = resolveConcurrency(opts.concurrency);
+  const groupList = [...groups.values()];
+  const totalRepos = groupList.length;
+  let completed = 0;
+  const active = new Map();
 
-  const totalRepos = groups.size;
-  let repoIdx = 0;
+  const onPhase = (index, source, actionText) => {
+    active.set(index, source);
+    progress.update(formatUpdateProgress({ completed, totalRepos, active, actionText }));
+  };
 
   try {
-    for (const group of groups.values()) {
-      repoIdx += 1;
-      const skillCountLabel = group.items.length > 1 ? ` (${group.items.length} skills)` : ` (${group.items[0][0]})`;
-      progress.update(`[${repoIdx}/${totalRepos}] Checking upstream: ${group.source}${skillCountLabel}...`);
-
-      let remoteCommit;
+    const groupResults = await runWithConcurrency(groupList, concurrency, async (group, index) => {
       try {
-        remoteCommit = resolveRemoteHead(group.url, group.ref);
-      } catch (error) {
-        errors.push(`${group.source}: ${error.message}`);
-        continue;
-      }
-
-      const needsFetch = group.items.some(([, meta]) => meta.commit !== remoteCommit);
-      if (!needsFetch) {
-        for (const [id] of group.items) upToDate.push(id);
-        continue;
-      }
-
-      if (opts.check) {
-        for (const [id, meta] of group.items) {
-          if (meta.commit === remoteCommit) upToDate.push(id);
-          else available.push({ id, source: group.source, from: meta.commit?.slice(0, 8) ?? 'unpinned', to: remoteCommit.slice(0, 8) });
-        }
-        continue;
-      }
-
-      progress.update(`[${repoIdx}/${totalRepos}] Cloning ${group.source}${skillCountLabel}...`);
-      let cloned;
-      try {
-        cloned = shallowClone(group.url, group.ref);
-      } catch (error) {
-        errors.push(`${group.source}: ${error.message}`);
-        continue;
-      }
-
-      try {
-        for (const [id, meta] of group.items) {
-          progress.update(`[${repoIdx}/${totalRepos}] Updating skill/${id} from ${group.source}...`);
-          const sub = meta.subpath || '.';
-          const srcDir = sub === '.' ? cloned.dir : join(cloned.dir, sub);
-          const destDir = join(cfg.repoPath, 'skills', id);
-          if (!existsSync(join(srcDir, 'SKILL.md'))) {
-            errors.push(`skill/${id}: upstream subpath "${sub}" no longer contains SKILL.md in ${group.source}`);
-            continue;
-          }
-          const beforeHash = existsSync(destDir) ? directoryHash(destDir) : null;
-          const afterHash = copyUpstreamTree(srcDir, destDir, meta.exclude ?? []);
-          upstreams.skills[id] = {
-            ...meta,
-            commit: cloned.commit,
-            treeHash: afterHash,
-            updatedAt: new Date().toISOString(),
-          };
-          if (beforeHash === afterHash) {
-            upToDate.push(id);
-          } else {
-            updated.push({ id, source: group.source, commit: cloned.commit.slice(0, 8) });
-          }
-        }
+        return await processUpstreamGroup(group, index, {
+          cfg,
+          check: Boolean(opts.check),
+          gitOpts,
+          onPhase,
+        });
       } finally {
-        cloned.cleanup();
+        active.delete(index);
+        completed += 1;
+        const remaining = [...active.values()];
+        const tail = remaining.length
+          ? `Finished ${group.source}; active: ${remaining.slice(0, 2).join(', ')}${remaining.length > 2 ? `, +${remaining.length - 2}` : ''}`
+          : `${opts.check ? 'Checked' : 'Processed'} ${totalRepos} upstream repo(s)`;
+        progress.update(`[${completed}/${totalRepos}] ${tail}...`);
+      }
+    });
+
+    for (const res of groupResults) {
+      updated.push(...res.updated);
+      upToDate.push(...res.upToDate);
+      available.push(...res.available);
+      errors.push(...res.errors);
+      for (const [id, newMeta] of res.skillUpdates) {
+        upstreams.skills[id] = newMeta;
       }
     }
 
@@ -278,6 +357,8 @@ export async function runUpdateSkills(args, opts = {}) {
           message: `update: upstream skills (${updated.map(u => u.id).slice(0, 4).join(', ')})`,
           host: opts.host,
           progress,
+          env: opts.env,
+          secretsFile: opts.secretsFile,
         });
         lines.push('', synced.text);
       } else {

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -102,6 +102,13 @@ export function formatGhCredentialHelper(ghBin = resolveGhBin()) {
   return `!${quoted} auth git-credential`;
 }
 
+function buildGhAuthEnv(env = process.env) {
+  return {
+    ...env,
+    GH_PROMPT_DISABLED: env.GH_PROMPT_DISABLED ?? '1',
+  };
+}
+
 /** Check whether `gh` is installed and has an active authenticated session. */
 export function isGhAuthenticated({ ghBin, env = process.env } = {}) {
   const bin = ghBin || resolveGhBin(env);
@@ -109,12 +116,49 @@ export function isGhAuthenticated({ ghBin, env = process.env } = {}) {
     input: '',
     encoding: 'utf8',
     timeout: 10_000,
-    env: {
-      ...env,
-      GH_PROMPT_DISABLED: env.GH_PROMPT_DISABLED ?? '1',
-    },
+    env: buildGhAuthEnv(env),
   });
   return !res.error && res.status === 0;
+}
+
+/** Non-blocking check whether `gh` is installed and has an active authenticated session. */
+export function isGhAuthenticatedAsync({ ghBin, env = process.env } = {}) {
+  const bin = ghBin || resolveGhBin(env);
+  return new Promise(resolve => {
+    let settled = false;
+    let killTimer = null;
+    const finish = ok => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutTimer);
+      clearTimeout(killTimer);
+      resolve(ok);
+    };
+
+    let child;
+    try {
+      child = spawn(bin, ['auth', 'status'], {
+        stdio: 'ignore',
+        env: buildGhAuthEnv(env),
+      });
+    } catch {
+      finish(false);
+      return;
+    }
+
+    const timeoutTimer = setTimeout(() => {
+      try { child.kill('SIGTERM'); } catch {}
+      killTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+      }, 250);
+      if (typeof killTimer.unref === 'function') killTimer.unref();
+      finish(false);
+    }, 10_000);
+    if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref();
+
+    child.once('error', () => finish(false));
+    child.once('close', code => finish(code === 0));
+  });
 }
 
 function parseGitCommand(args) {
@@ -256,52 +300,95 @@ export function isGitAuthError(detail, targetUrl = null) {
   return hasRemoteContext && CONTEXTUAL_AUTH_ERROR_PATTERNS.some(re => re.test(detail));
 }
 
-function resolveNetworkTargetUrl(args, { cwd, env }) {
+function buildGitChildEnv(env) {
+  return {
+    ...process.env,
+    ...env,
+    GIT_TERMINAL_PROMPT: env?.GIT_TERMINAL_PROMPT ?? process.env.GIT_TERMINAL_PROMPT ?? '0',
+  };
+}
+
+function analyzeNetworkCommand(args, { cwd }) {
   const { subcommand, subArgs, hasCredentialHelper, cwdOverride } = parseGitCommand(args);
   if (!subcommand || !GIT_NETWORK_SUBCOMMANDS.has(subcommand)) {
-    return { isNetwork: false, hasCredentialHelper, targetUrl: null };
+    return { isNetwork: false, hasCredentialHelper, targetUrl: null, remoteLookup: null };
   }
 
   const { positionals, repoOverride } = extractSubcommandPositionals(subcommand, subArgs);
   const first = repoOverride ?? positionals[0] ?? null;
   const effectiveCwd = cwdOverride || cwd;
 
-  if (subcommand === 'clone') {
-    return { isNetwork: true, hasCredentialHelper, targetUrl: first };
+  if (subcommand === 'clone' || (first && looksLikeExplicitTarget(first)) || !effectiveCwd) {
+    return { isNetwork: true, hasCredentialHelper, targetUrl: first, remoteLookup: null };
   }
 
-  if (first && looksLikeExplicitTarget(first)) {
-    return { isNetwork: true, hasCredentialHelper, targetUrl: first };
-  }
+  return {
+    isNetwork: true,
+    hasCredentialHelper,
+    targetUrl: null,
+    remoteLookup: { dir: effectiveCwd, remote: first || 'origin' },
+  };
+}
 
-  if (effectiveCwd) {
-    const remoteName = first || 'origin';
-    const remoteUrl = getRemoteUrl(effectiveCwd, remoteName, { env });
-    return { isNetwork: true, hasCredentialHelper, targetUrl: remoteUrl };
-  }
+function prepareGitContext(args, { cwd, env }) {
+  const childEnv = buildGitChildEnv(env);
+  return {
+    childEnv,
+    gitBin: resolveGitBin(childEnv),
+    ghBin: resolveGhBin(childEnv),
+    network: analyzeNetworkCommand(args, { cwd }),
+  };
+}
 
-  return { isNetwork: true, hasCredentialHelper, targetUrl: first };
+function needsGhCredentialHelper(network, targetUrl) {
+  return network.isNetwork && !network.hasCredentialHelper && isHttpsGitHubUrl(targetUrl);
+}
+
+function applyGhCredentialArgs(args, { network, targetUrl, ghBin, authed }) {
+  if (needsGhCredentialHelper(network, targetUrl) && authed) {
+    return ['-c', `credential.helper=${formatGhCredentialHelper(ghBin)}`, ...args];
+  }
+  return args;
+}
+
+function formatGitProcessError(error, args, timeout) {
+  if (error?.code === 'ETIMEDOUT') {
+    return Object.assign(
+      new Error(`git ${args.join(' ')} timed out after ${timeout}ms (ETIMEDOUT)`),
+      { code: 'ETIMEDOUT' }
+    );
+  }
+  return new Error(`git failed to start: ${error.message}`);
+}
+
+function finalizeGitResult({ args, status, stdout, stderr, allowFailure, isNetwork, targetUrl }) {
+  if (!allowFailure && status !== 0) {
+    const combined = `${stderr ?? ''}\n${stdout ?? ''}`.trim();
+    const detail = (stderr || stdout || '').trim();
+    const hint = isNetwork && isGitAuthError(combined, targetUrl)
+      ? `\nHint: ${GIT_AUTH_REMEDIATION_HINT}`
+      : '';
+    throw new Error(`git ${args.join(' ')} failed (exit ${status})${detail ? `: ${detail}` : ''}${hint}`);
+  }
+  return {
+    status,
+    stdout: stdout ?? '',
+    stderr: stderr ?? '',
+  };
 }
 
 export function runGit(args, { cwd, allowFailure = false, input, timeout = 60_000, env, checkGhAuth } = {}) {
-  const childEnv = {
-    ...process.env,
-    ...env,
-    GIT_TERMINAL_PROMPT: env?.GIT_TERMINAL_PROMPT ?? process.env.GIT_TERMINAL_PROMPT ?? '0',
-  };
-  const gitBin = resolveGitBin(childEnv);
-  const ghBin = resolveGhBin(childEnv);
+  const { childEnv, gitBin, ghBin, network } = prepareGitContext(args, { cwd, env });
+  const targetUrl = network.remoteLookup
+    ? getRemoteUrl(network.remoteLookup.dir, network.remoteLookup.remote, { env: childEnv })
+    : network.targetUrl;
 
-  const { isNetwork, hasCredentialHelper, targetUrl } = resolveNetworkTargetUrl(args, { cwd, env: childEnv });
-  let effectiveArgs = args;
-  if (isNetwork && !hasCredentialHelper && isHttpsGitHubUrl(targetUrl)) {
-    const authed = typeof checkGhAuth === 'function'
+  const authed = needsGhCredentialHelper(network, targetUrl)
+    ? (typeof checkGhAuth === 'function'
       ? Boolean(checkGhAuth({ ghBin, env: childEnv, targetUrl }))
-      : isGhAuthenticated({ ghBin, env: childEnv });
-    if (authed) {
-      effectiveArgs = ['-c', `credential.helper=${formatGhCredentialHelper(ghBin)}`, ...args];
-    }
-  }
+      : isGhAuthenticated({ ghBin, env: childEnv }))
+    : false;
+  const effectiveArgs = applyGhCredentialArgs(args, { network, targetUrl, ghBin, authed });
 
   const result = spawnSync(gitBin, effectiveArgs, {
     cwd,
@@ -312,21 +399,114 @@ export function runGit(args, { cwd, allowFailure = false, input, timeout = 60_00
     env: childEnv,
   });
   if (result.error) {
-    throw new Error(`git failed to start: ${result.error.message}`);
+    throw formatGitProcessError(result.error, args, timeout);
   }
-  if (!allowFailure && result.status !== 0) {
-    const combined = `${result.stderr ?? ''}\n${result.stdout ?? ''}`.trim();
-    const detail = (result.stderr || result.stdout || '').trim();
-    const hint = isNetwork && isGitAuthError(combined, targetUrl)
-      ? `\nHint: ${GIT_AUTH_REMEDIATION_HINT}`
-      : '';
-    throw new Error(`git ${args.join(' ')} failed (exit ${result.status})${detail ? `: ${detail}` : ''}${hint}`);
-  }
-  return {
+  return finalizeGitResult({
+    args,
     status: result.status,
-    stdout: result.stdout ?? '',
-    stderr: result.stderr ?? '',
-  };
+    stdout: result.stdout,
+    stderr: result.stderr,
+    allowFailure,
+    isNetwork: network.isNetwork,
+    targetUrl,
+  });
+}
+
+/** Run git asynchronously via `spawn` without blocking the Node event loop. */
+export async function runGitAsync(args, { cwd, allowFailure = false, input, timeout = 60_000, env, checkGhAuth } = {}) {
+  const { childEnv, gitBin, ghBin, network } = prepareGitContext(args, { cwd, env });
+  const targetUrl = network.remoteLookup
+    ? await getRemoteUrlAsync(network.remoteLookup.dir, network.remoteLookup.remote, { env: childEnv })
+    : network.targetUrl;
+
+  const authed = needsGhCredentialHelper(network, targetUrl)
+    ? (typeof checkGhAuth === 'function'
+      ? Boolean(await checkGhAuth({ ghBin, env: childEnv, targetUrl }))
+      : await isGhAuthenticatedAsync({ ghBin, env: childEnv }))
+    : false;
+  const effectiveArgs = applyGhCredentialArgs(args, { network, targetUrl, ghBin, authed });
+
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    let timedOut = false;
+    let timeoutTimer = null;
+    let killTimer = null;
+    const stdoutChunks = [];
+    const stderrChunks = [];
+
+    const cleanupTimers = () => {
+      clearTimeout(timeoutTimer);
+      clearTimeout(killTimer);
+    };
+
+    const child = spawn(gitBin, effectiveArgs, {
+      cwd,
+      env: childEnv,
+      stdio: [input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    });
+
+    child.stdout.on('data', chunk => stdoutChunks.push(chunk));
+    child.stderr.on('data', chunk => stderrChunks.push(chunk));
+
+    if (input !== undefined) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }
+
+    if (timeout > 0) {
+      timeoutTimer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        try { child.kill('SIGTERM'); } catch {}
+        killTimer = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch {}
+        }, 250);
+        if (typeof killTimer.unref === 'function') killTimer.unref();
+      }, timeout);
+      if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref();
+    }
+
+    child.once('error', error => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      reject(formatGitProcessError(error, args, timeout));
+    });
+
+    child.once('exit', () => {
+      if (!timedOut || settled) return;
+      settled = true;
+      cleanupTimers();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      reject(formatGitProcessError({ code: 'ETIMEDOUT' }, args, timeout));
+    });
+
+    child.once('close', status => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      if (timedOut) {
+        reject(formatGitProcessError({ code: 'ETIMEDOUT' }, args, timeout));
+        return;
+      }
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      const stderr = Buffer.concat(stderrChunks).toString('utf8');
+      try {
+        resolve(finalizeGitResult({
+          args,
+          status,
+          stdout,
+          stderr,
+          allowFailure,
+          isNetwork: network.isNetwork,
+          targetUrl,
+        }));
+      } catch (error) {
+        reject(error);
+      }
+    });
+  });
 }
 
 export function checkGitInstalled(env = process.env) {
@@ -355,6 +535,11 @@ export function cloneRepo(url, dir, opts = {}) {
 
 export function getRemoteUrl(dir, remote = 'origin', { env } = {}) {
   const res = runGit(['remote', 'get-url', remote], { cwd: dir, allowFailure: true, env });
+  return res.status === 0 ? res.stdout.trim() : null;
+}
+
+export async function getRemoteUrlAsync(dir, remote = 'origin', { env } = {}) {
+  const res = await runGitAsync(['remote', 'get-url', remote], { cwd: dir, allowFailure: true, env });
   return res.status === 0 ? res.stdout.trim() : null;
 }
 

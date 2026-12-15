@@ -2,7 +2,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { writeJsonAtomic } from './config.mjs';
-import { runGit } from './git.mjs';
+import { runGit, runGitAsync } from './git.mjs';
 import { directoryHash, IGNORED_DIR_NAMES, isValidId } from './safety.mjs';
 
 export function upstreamsFile(repoDir) {
@@ -65,27 +65,56 @@ export function normalizeSubpath(skillPath) {
   return cleaned;
 }
 
-export function resolveRemoteHead(url, ref = null, opts = {}) {
-  const targetRef = ref || 'HEAD';
-  const res = runGit(['ls-remote', url, targetRef], { timeout: 30_000, ...opts });
-  const firstLine = res.stdout.split('\n').map(l => l.trim()).find(Boolean);
+function parseRemoteHeadStdout(stdout, url, targetRef) {
+  const firstLine = stdout.split('\n').map(l => l.trim()).find(Boolean);
   if (!firstLine) {
     throw new Error(`Could not resolve ref "${targetRef}" on ${url}`);
   }
   return firstLine.split(/\s+/u)[0];
 }
 
-export function shallowClone(url, ref = null, opts = {}) {
+function prepareShallowClone(url, ref = null) {
   const dir = mkdtempSync(join(tmpdir(), 'agear-upstream-'));
   const args = ['clone', '--depth', '1'];
   if (ref) args.push('--branch', ref);
   args.push(url, dir);
+  return { dir, args, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+export function resolveRemoteHead(url, ref = null, opts = {}) {
+  const targetRef = ref || 'HEAD';
+  const res = runGit(['ls-remote', url, targetRef], { timeout: 30_000, ...opts });
+  return parseRemoteHeadStdout(res.stdout, url, targetRef);
+}
+
+/** Resolve a remote Git reference commit SHA asynchronously without blocking the event loop. */
+export async function resolveRemoteHeadAsync(url, ref = null, opts = {}) {
+  const targetRef = ref || 'HEAD';
+  const res = await runGitAsync(['ls-remote', url, targetRef], { timeout: 30_000, ...opts });
+  return parseRemoteHeadStdout(res.stdout, url, targetRef);
+}
+
+export function shallowClone(url, ref = null, opts = {}) {
+  const { dir, args, cleanup } = prepareShallowClone(url, ref);
   try {
     runGit(args, { timeout: 120_000, ...opts });
     const commit = runGit(['rev-parse', 'HEAD'], { cwd: dir, env: opts.env }).stdout.trim();
-    return { dir, commit, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+    return { dir, commit, cleanup };
   } catch (error) {
-    rmSync(dir, { recursive: true, force: true });
+    cleanup();
+    throw error;
+  }
+}
+
+/** Perform a shallow clone into a temporary directory asynchronously without blocking the event loop. */
+export async function shallowCloneAsync(url, ref = null, opts = {}) {
+  const { dir, args, cleanup } = prepareShallowClone(url, ref);
+  try {
+    await runGitAsync(args, { timeout: 120_000, ...opts });
+    const commit = (await runGitAsync(['rev-parse', 'HEAD'], { cwd: dir, env: opts.env })).stdout.trim();
+    return { dir, commit, cleanup };
+  } catch (error) {
+    cleanup();
     throw error;
   }
 }
