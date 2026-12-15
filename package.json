@@ -1,7 +1,20 @@
 {
   "name": "agear",
   "version": "2.0.0",
-  "description": "Git-backed multi-machine sync and declarative host projector for Agent Skills and Extensions (OMP, Pi, DSH-TUI, Codex)",
+  "description": "Git-backed multi-machine sync and declarative host projector for Agent Skills and Extensions (OMP, Pi, DSH-TUI, Codex, OpenCode)",
+  "license": "MIT",
+  "keywords": [
+    "ai",
+    "agent",
+    "skills",
+    "sync",
+    "dotfiles",
+    "claude-code",
+    "codex",
+    "opencode",
+    "omp",
+    "cli"
+  ],
   "type": "module",
   "engines": {
     "node": ">=24.0.0"
@@ -13,7 +26,8 @@
   "files": [
     "bin/",
     "src/",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "repository": {
     "type": "git",
