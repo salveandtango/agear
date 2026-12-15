@@ -1,6 +1,7 @@
 import { existsSync, lstatSync } from 'node:fs';
 import { loadConfig, resolvePathArg, saveConfig } from '../core/config.mjs';
 import { isGitRepo } from '../core/git.mjs';
+import { callout, icon, section, style } from '../core/ui.mjs';
 import { discoverRepoProjects } from '../hosts/projects.mjs';
 
 export function runProject(args) {
@@ -16,21 +17,34 @@ export function runProject(args) {
     const names = [...new Set([...repoProjects.map(p => p.name), ...Object.keys(bindings)])].sort();
     if (!names.length) {
       return {
-        text: 'No project-scoped entries in <repo>/projects/ yet.\nPlace project skills under <repo>/projects/<name>/skills/, then run `agear project bind <name> <local-dir>`.',
+        text: [
+          `${icon.info()} ${style.dim('No project-scoped entries in')} ${style.path('<repo>/projects/')} ${style.dim('yet.')}`,
+          '',
+          callout('Next steps', [
+            `Place project skills under ${style.path('<repo>/projects/<name>/skills/')}, then run ${style.cmd('agear project bind <name> <local-dir>')}.`,
+          ], 'info'),
+        ].join('\n'),
         projects: [],
       };
     }
     const byName = new Map(repoProjects.map(p => [p.name, p]));
-    const lines = [`Projects (${names.length}):`];
+    const nameWidth = Math.max(10, ...names.map(n => n.length));
+    const lines = [section(`Projects (${names.length}):`)];
     for (const n of names) {
       const p = byName.get(n);
       const bound = bindings[n];
+      const paddedName = n.padEnd(nameWidth);
+      const bindingPart = bound
+        ? `${style.ok('bound')} ${icon.arrow()} ${style.path(bound)}`
+        : style.yellow('(unbound on this machine)');
       const counts = p
-        ? `${p.skills.length} skills, ${p.ompExtensions.length} omp-ext, ${p.files.length} files`
-        : 'missing in repo';
-      lines.push(`  - ${n}: ${bound ? `bound -> ${bound}` : '(unbound on this machine)'} (${counts})`);
+        ? style.dim(`(${p.skills.length} skills, ${p.ompExtensions.length} omp-ext, ${p.files.length} files)`)
+        : style.yellow('(missing in repo)');
+      lines.push(`  ${icon.bullet()} ${style.bold(paddedName)}  ${bindingPart}  ${counts}`);
     }
-    lines.push('', 'Next: `agear project bind <name> <local-dir>` then `agear apply --adopt`.');
+    lines.push('', callout('Next steps', [
+      `Run ${style.cmd('agear project bind <name> <local-dir>')} then ${style.cmd('agear apply --adopt')}.`,
+    ], 'info'));
     return { text: lines.join('\n'), projects: names };
   }
 
@@ -48,9 +62,17 @@ export function runProject(args) {
       ...cfg,
       projects: { ...(cfg.projects ?? {}), [name]: localDir },
     });
-    const warn = existsInRepo ? '' : `\nNote: projects/${name}/ does not exist in the repo yet.`;
+    const lines = [
+      `${icon.ok()} ${style.green(`Bound project "${name}"`)} ${icon.arrow()} ${style.path(localDir)}${style.dim('.')}`,
+    ];
+    if (!existsInRepo) {
+      lines.push(`${icon.warn()} ${style.yellow(`Note: projects/${name}/ does not exist in the repo yet.`)}`);
+    }
+    lines.push('', callout('Next steps', [
+      `Run ${style.cmd('agear apply --adopt')} to project skills, extensions, files, and .agents/skills.json.`,
+    ], 'info'));
     return {
-      text: `Bound project "${name}" -> ${localDir}.${warn}\nNext: run \`agear apply --adopt\` to project skills, extensions, files, and .agents/skills.json.`,
+      text: lines.join('\n'),
       config: next,
     };
   }
@@ -59,11 +81,17 @@ export function runProject(args) {
     if (!name) throw new Error('Usage: agear project unbind <project-name>');
     const nextProjects = { ...(cfg.projects ?? {}) };
     if (!Object.hasOwn(nextProjects, name)) {
-      return { text: `Project "${name}" is not bound on this machine.`, config: cfg };
+      return {
+        text: `${icon.info()} ${style.dim(`Project "${name}" is not bound on this machine.`)}`,
+        config: cfg,
+      };
     }
     delete nextProjects[name];
     const next = saveConfig({ ...cfg, projects: nextProjects });
-    return { text: `Unbound project "${name}" on this machine (local files left untouched).`, config: next };
+    return {
+      text: `${icon.ok()} ${style.green(`Unbound project "${name}"`)} ${style.dim('on this machine (local files left untouched).')}`,
+      config: next,
+    };
   }
 
   throw new Error('Usage: agear project [list | bind <name> <local-dir> | unbind <name>]');

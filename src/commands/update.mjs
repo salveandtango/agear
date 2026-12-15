@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { loadConfig, resolvePathArg, userHome } from '../core/config.mjs';
 import { dirtyPaths, isGitRepo } from '../core/git.mjs';
 import { directoryHash, formatSecretFindings, isValidId, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
-import { callout, createProgress, icon, style } from '../core/ui.mjs';
+import { callout, createProgress, icon, section, style } from '../core/ui.mjs';
 import {
   copyUpstreamTree,
   discoverSkillsInClone,
@@ -386,18 +386,28 @@ export function runUpstream(args) {
     const entries = Object.entries(upstreams.skills);
     if (!entries.length) {
       return {
-        text: 'No upstream skills tracked yet.\nNext: `agear upstream import-lock` or `agear add <owner/repo>`.',
+        text: [
+          `${icon.info()} ${style.dim('No upstream skills tracked yet.')}`,
+          '',
+          callout('Next steps', [
+            `Run ${style.cmd('agear upstream import-lock')} or ${style.cmd('agear add <owner/repo>')}.`,
+          ], 'info'),
+        ].join('\n'),
         entries: [],
       };
     }
-    const lines = [
-      `Tracked upstream skills (${entries.length}):`,
-      ...entries.map(([id, m]) => m.archived
-        ? `  - ${id}: ${m.source} (archived snapshot)`
-        : `  - ${id}: ${m.source} (subpath: ${m.subpath || '.'}, commit: ${m.commit ? m.commit.slice(0, 8) : 'unpinned'})`),
-      '',
-      'Next: run `agear update --check` to check GitHub for newer commits.',
-    ];
+    const idWidth = Math.max(12, ...entries.map(([id]) => id.length + 1));
+    const lines = [section(`Tracked upstream skills (${entries.length}):`)];
+    for (const [id, m] of entries) {
+      const label = `${id}:`.padEnd(idWidth);
+      const detail = m.archived
+        ? style.yellow('(archived snapshot)')
+        : style.dim(`(subpath: ${m.subpath || '.'}, commit: ${m.commit ? m.commit.slice(0, 8) : 'unpinned'})`);
+      lines.push(`  ${icon.bullet()} ${style.bold(label)}  ${style.cyan(m.source)} ${detail}`);
+    }
+    lines.push('', callout('Next steps', [
+      `Run ${style.cmd('agear update --check')} to check GitHub for newer commits.`,
+    ], 'info'));
     return { text: lines.join('\n'), entries };
   }
 
@@ -407,12 +417,15 @@ export function runUpstream(args) {
       : join(userHome(), '.agents', '.skill-lock.json');
     const { imported, skipped } = importFromSkillLock(cfg.repoPath, lockPath);
     const lines = [
-      `Imported ${imported.length} upstream source(s) from ${lockPath} into upstreams.json.`,
+      `${icon.ok()} ${style.bold(`Imported ${imported.length} upstream source(s)`)} ${style.dim('from')} ${style.path(lockPath)} ${style.dim('into upstreams.json.')}`,
     ];
     if (skipped.length) {
-      lines.push(`Skipped ${skipped.length} entry/entries (${skipped.slice(0, 5).map(s => `${s.id}: ${s.reason}`).join(', ')}${skipped.length > 5 ? ', ...' : ''}).`);
+      const sample = skipped.slice(0, 5).map(s => `${s.id}: ${s.reason}`).join(', ');
+      lines.push(`  ${icon.warn()} ${style.yellow(`Skipped ${skipped.length} entry/entries`)} ${style.dim(`(${sample}${skipped.length > 5 ? ', ...' : ''}).`)}`);
     }
-    lines.push('', 'Next: run `agear update --check` to check for upstream GitHub updates, then `agear sync`.');
+    lines.push('', callout('Next steps', [
+      `Run ${style.cmd('agear update --check')} to check for upstream GitHub updates, then ${style.cmd('agear sync')}.`,
+    ], 'info'));
     return { text: lines.join('\n'), imported, skipped };
   }
 
@@ -421,11 +434,13 @@ export function runUpstream(args) {
     if (!id) throw new Error('Usage: agear upstream remove <skill-id>');
     const upstreams = loadUpstreams(cfg.repoPath);
     if (!Object.hasOwn(upstreams.skills, id)) {
-      return { text: `Skill "${id}" is not tracked in upstreams.json.` };
+      return { text: `${icon.info()} ${style.dim(`Skill "${id}" is not tracked in upstreams.json.`)}` };
     }
     delete upstreams.skills[id];
     saveUpstreams(cfg.repoPath, upstreams);
-    return { text: `Stopped tracking upstream for "${id}" (local skill files kept).` };
+    return {
+      text: `${icon.ok()} ${style.green(`Stopped tracking upstream for "${id}"`)} ${style.dim('(local skill files kept).')}`,
+    };
   }
 
   throw new Error('Usage: agear upstream [list | import-lock [lockfile] | remove <skill-id>]');

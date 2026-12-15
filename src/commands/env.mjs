@@ -11,6 +11,7 @@ import {
   setSecretVar,
   unsetSecretVar,
 } from '../core/env.mjs';
+import { callout, icon, kv, section, style } from '../core/ui.mjs';
 
 async function defaultPromptVisible(promptText) {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -88,32 +89,49 @@ function readStdinValue(overrideStdin) {
   return readFileSync(0, 'utf8').replace(/\r?\n$/, '');
 }
 
-function formatCheckText(report) {
+function formatCheckText(report, { keyWidth: minKeyWidth = 30, statusWidth: minStatusWidth = 26 } = {}) {
+  const statusBadge = report.ready
+    ? style.boldGreen('READY')
+    : style.boldRed('MISSING REQUIRED VARIABLES');
   const lines = [
-    `Env profile: ${report.profile} (${report.scope})`,
-    ...(report.description ? [`Description: ${report.description}`] : []),
-    `Status: ${report.ready ? 'READY' : 'MISSING REQUIRED VARIABLES'} (${report.presentRequiredCount}/${report.requiredCount} required)`,
-    `Local store: ${report.secretsFile}`,
+    kv('Env profile:', `${style.bold(report.profile)} ${style.dim(`(${report.scope})`)}`),
+    ...(report.description ? [kv('Description:', style.dim(report.description))] : []),
+    kv('Status:', `${statusBadge} ${style.dim(`(${report.presentRequiredCount}/${report.requiredCount} required)`)}`),
+    kv('Local store:', style.path(report.secretsFile)),
     '',
   ];
+
+  const keyWidth = Math.max(minKeyWidth, ...report.items.map(i => i.key.length));
+  const statusWidth = Math.max(
+    minStatusWidth,
+    ...report.items.map(i => (i.present ? `present (${i.source})` : 'MISSING').length),
+  );
+
   for (const item of report.items) {
     const reqTag = item.required ? 'required' : 'optional';
     const secTag = item.secret ? 'secret' : 'config';
-    const status = item.present ? `present (${item.source})` : 'MISSING';
-    lines.push(`  ${item.key.padEnd(30)} ${status.padEnd(26)} [${reqTag}, ${secTag}]`);
+    const plainKey = item.key.padEnd(keyWidth);
+    const plainStatus = (item.present ? `present (${item.source})` : 'MISSING').padEnd(statusWidth);
+    const statusStyled = item.present
+      ? style.ok(plainStatus)
+      : (item.required ? style.boldRed(plainStatus) : style.yellow(plainStatus));
+    lines.push(`  ${style.bold(plainKey)} ${statusStyled} ${style.dim(`[${reqTag}, ${secTag}]`)}`);
     if (!item.present && item.hint) {
-      lines.push(`    Hint: ${item.hint}`);
+      lines.push(`    ${icon.info()} ${style.dim(`Hint: ${item.hint}`)}`);
     }
   }
   if (!report.ready) {
-    lines.push('');
-    lines.push('Next step (one-time local setup, never synced to Git):');
+    const nextLines = [];
     if (report.missingSecrets.length > 0) {
-      lines.push(`  Terminal masked wizard (recommended): ${report.setupCommand}`);
+      nextLines.push(`${style.dim('Terminal masked wizard (recommended):')} ${style.cmd(report.setupCommand)}`);
     }
     if (report.missingNonSecrets.length > 0) {
-      lines.push(`  Non-secret config (can set directly): ${report.missingNonSecrets.map((k) => `agear env set ${k} <value>`).join(' && ')}`);
+      const cmds = report.missingNonSecrets
+        .map(k => style.cmd(`agear env set ${k} <value>`))
+        .join(style.dim(' && '));
+      nextLines.push(`${style.dim('Non-secret config (can set directly):')} ${cmds}`);
     }
+    lines.push('', callout('Next step (one-time local setup, never synced to Git)', nextLines, 'warn'));
   }
   return lines.join('\n');
 }
@@ -132,22 +150,33 @@ export async function runEnv(args = [], options = {}) {
     }
     if (reports.length === 0) {
       return {
-        text: `No env profiles declared in ${repoPath} (env-profiles.json / projects/*/env-profiles.json).\nLocal store: ${lookup.primaryPath}`,
+        text: [
+          `${icon.info()} ${style.dim('No env profiles declared in')} ${style.path(repoPath)} ${style.dim('(env-profiles.json / projects/*/env-profiles.json).')}`,
+          kv('Local store:', style.path(lookup.primaryPath)),
+        ].join('\n'),
         data: [],
       };
     }
+    const badgeText = r => (r.ready
+      ? `ready (${r.presentRequiredCount}/${r.requiredCount})`
+      : `MISSING ${r.missingRequired.length}/${r.requiredCount}`);
+    const profileWidth = Math.max(20, ...reports.map(r => r.profile.length));
+    const badgeWidth = Math.max(16, ...reports.map(r => badgeText(r).length));
     const lines = [
-      `Env profiles (${reports.length}) · Local store: ${lookup.primaryPath}`,
+      `${section(`Env profiles (${reports.length})`)} ${style.dim('·')} ${kv('Local store:', style.path(lookup.primaryPath))}`,
       '',
     ];
     for (const r of reports) {
-      const badge = r.ready ? `ready (${r.presentRequiredCount}/${r.requiredCount})` : `MISSING ${r.missingRequired.length}/${r.requiredCount}`;
-      const desc = r.description ? ` · ${r.description}` : '';
-      lines.push(`  ${r.profile.padEnd(20)} ${badge.padEnd(16)} [${r.scope}]${desc}`);
+      const plainProfile = r.profile.padEnd(profileWidth);
+      const plainBadge = badgeText(r).padEnd(badgeWidth);
+      const badgeStyled = r.ready ? style.ok(plainBadge) : style.boldYellow(plainBadge);
+      const desc = r.description ? style.dim(` · ${r.description}`) : '';
+      lines.push(`  ${style.bold(plainProfile)} ${badgeStyled} ${style.cyan(`[${r.scope}]`)}${desc}`);
     }
-    lines.push('');
-    lines.push('Inspect one profile: agear env check <profile> [--json]');
-    lines.push('Configure missing:   agear env setup <profile>');
+    lines.push('', callout('Next steps', [
+      `${style.dim('Inspect one profile:')} ${style.cmd('agear env check <profile> [--json]')}`,
+      `${style.dim('Configure missing:')}   ${style.cmd('agear env setup <profile>')}`,
+    ], 'info'));
     return { text: lines.join('\n'), data: reports };
   }
 
@@ -160,7 +189,17 @@ export async function runEnv(args = [], options = {}) {
       if (options.json) {
         return { text: JSON.stringify({ ready: allReady, secretsFile: lookup.primaryPath, profiles: reports }, null, 2), data: reports };
       }
-      return { text: reports.map(formatCheckText).join('\n\n---\n\n'), data: reports };
+      if (reports.length === 0) {
+        return {
+          text: `${icon.info()} ${style.dim('No env profiles declared in')} ${style.path(repoPath)}${style.dim('.')}`,
+          data: [],
+        };
+      }
+      const allItems = reports.flatMap(r => r.items);
+      const keyWidth = Math.max(30, ...allItems.map(i => i.key.length));
+      const statusWidth = Math.max(26, ...allItems.map(i => (i.present ? `present (${i.source})` : 'MISSING').length));
+      const divider = `\n\n${style.dim('---')}\n\n`;
+      return { text: reports.map(r => formatCheckText(r, { keyWidth, statusWidth })).join(divider), data: reports };
     }
     const profile = profiles.get(profileId);
     if (!profile) {
@@ -198,7 +237,7 @@ export async function runEnv(args = [], options = {}) {
 
     if (targets.length === 0) {
       return {
-        text: `Profile "${profile.id}" is already fully configured (${report.presentRequiredCount}/${report.requiredCount}). Pass --all to overwrite existing values.`,
+        text: `${icon.ok()} ${style.green(`Profile "${profile.id}" is already fully configured`)} ${style.dim(`(${report.presentRequiredCount}/${report.requiredCount}). Pass --all to overwrite existing values.`)}`,
         data: { saved: [], skipped: [] },
       };
     }
@@ -220,10 +259,11 @@ export async function runEnv(args = [], options = {}) {
       saved.push(item.key);
     }
 
+    const savedList = saved.length ? style.bold(saved.join(', ')) : style.dim('(none)');
     const lines = [
-      `Saved ${saved.length} variable(s) to ${targetFile} (mode 0600, local-only): ${saved.join(', ') || '(none)'}`,
-      ...(skipped.length ? [`Skipped: ${skipped.join(', ')}`] : []),
-      'Scripts auto-load this file; no shell restart needed.',
+      `${icon.ok()} ${style.green(`Saved ${saved.length} variable(s)`)} ${style.dim('to')} ${style.path(targetFile)} ${style.dim('(mode 0600, local-only):')} ${savedList}`,
+      ...(skipped.length ? [`${icon.warn()} ${style.yellow(`Skipped: ${skipped.join(', ')}`)}`] : []),
+      style.dim('Scripts auto-load this file; no shell restart needed.'),
     ];
     return { text: lines.join('\n'), data: { saved, skipped, secretsFile: targetFile } };
   }
@@ -258,7 +298,7 @@ export async function runEnv(args = [], options = {}) {
     }
     const targetFile = setSecretVar(key, value, options.secretsFile || secretsEnvFile());
     return {
-      text: `Saved ${key} to ${targetFile} (mode 0600, local-only). Scripts auto-load this file; no shell restart needed.`,
+      text: `${icon.ok()} ${style.green(`Saved ${key}`)} ${style.dim('to')} ${style.path(targetFile)} ${style.dim('(mode 0600, local-only). Scripts auto-load this file; no shell restart needed.')}`,
       data: { key, secretsFile: targetFile, secret },
     };
   }
@@ -271,8 +311,8 @@ export async function runEnv(args = [], options = {}) {
     const { filePath, existed } = unsetSecretVar(key, options.secretsFile || secretsEnvFile());
     return {
       text: existed
-        ? `Removed ${key} from ${filePath}.`
-        : `${key} was not present in ${filePath}.`,
+        ? `${icon.ok()} ${style.green(`Removed ${key}`)} ${style.dim('from')} ${style.path(filePath)}${style.dim('.')}`
+        : `${icon.info()} ${style.dim(`${key} was not present in`)} ${style.path(filePath)}${style.dim('.')}`,
       data: { key, existed, secretsFile: filePath },
     };
   }

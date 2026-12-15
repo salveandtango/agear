@@ -38,7 +38,7 @@ export function renderMainHelp() {
     row('update [skill-id...]', 'Check or pull latest upstream GitHub updates for skills'),
     row('remove [skill|ext] <id>', 'Remove a skill or extension from repo, upstreams & host (alias: rm)'),
     row('upstream [list|import-lock]', 'Manage tracked GitHub skill upstreams (upstreams.json)'),
-    row('list [skills|extensions]', 'List managed skills & extensions with projection status'),
+    row('list [scope] [query]', 'List/search managed skills & extensions (--issues for unsynced)'),
     row('project [list|bind|unbind]', 'Bind and project per-project skills, extensions, and files'),
     '',
     section('Credentials & Configuration:'),
@@ -193,23 +193,25 @@ Options:
   --dry-run                 Preview actions without modifying files or hosts
   -h, --help                Show this help`,
 
-  list: `Usage: agear list [skills | extensions] [options]
+  list: `Usage: agear list [skills | extensions] [query] [options]
 
 List managed Skills and/or Extensions in the sync workspace along with their local projection and upstream status.
+Pass [query] to filter case-insensitively by ID, description, host, or upstream source.
 
 Subcommands:
-  skills                    List only Skills (with target projection state and upstream source)
-  extensions                List only host Extensions (omp, pi, dsh-tui, codex, opencode)
+  skills [query]            List only Skills (with target projection state and upstream source)
+  extensions [query]        List only host Extensions (omp, pi, dsh-tui, codex, opencode)
 
 Options:
   --host <host>             Filter extensions to one host (omp|pi|dsh-tui|codex|opencode)
+  --issues                  Show only entries not in a clean synced state
   --json                    Output structured JSON
   -h, --help                Show this help`,
 
-  'list skills': `Usage: agear list skills [--json]
+  'list skills': `Usage: agear list skills [query] [--issues] [--json]
 List all Skills in <repo>/skills/ with projection status across skillTargets and upstream GitHub source.`,
 
-  'list extensions': `Usage: agear list extensions [--host <omp|pi|dsh-tui|codex|opencode>] [--json]
+  'list extensions': `Usage: agear list extensions [query] [--host <omp|pi|dsh-tui|codex|opencode>] [--issues] [--json]
 List all Extensions in <repo>/extensions/<host>/ with version and local registration status.`,
 
   project: `Usage: agear project <list | bind | unbind> [args]
@@ -385,6 +387,8 @@ function parseFlags(argv) {
       flags.sync = true;
     } else if (arg === '--json') {
       flags.json = true;
+    } else if (arg === '--issues') {
+      flags.issues = true;
     } else if (arg === '--all') {
       flags.all = true;
     } else if (arg === '--stdin') {
@@ -473,7 +477,7 @@ export async function runCli(argv, deps = {}) {
       return runRemove(rest, { dryRun: flags.dryRun }).text;
     case 'list':
     case 'ls':
-      return runList(rest, { host: flags.host, json: flags.json }).text;
+      return runList(rest, { host: flags.host, json: flags.json, issues: flags.issues }).text;
     case 'project':
       return runProject(rest).text;
     case 'env':

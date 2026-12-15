@@ -1,6 +1,7 @@
 import { AI_PROVIDERS, commandExists, createTerminalPromptIO } from '../ai/resolver.mjs';
 import { knownSkillTargets, loadConfig, resolvePathArg, saveConfig, SUPPORTED_HOSTS } from '../core/config.mjs';
 import { getRemoteUrl, isGitRepo, setRemoteUrl, validateGitRemoteUrl } from '../core/git.mjs';
+import { callout, icon, kv, section, style } from '../core/ui.mjs';
 import { HOST_PROJECTORS } from '../hosts/index.mjs';
 
 const CONFIG_KEYS = [
@@ -13,6 +14,20 @@ const CONFIG_KEYS = [
   { key: 'ai.model', desc: 'Optional model override passed to the AI CLI (or "default")' },
   { key: 'ai.command', desc: 'Custom shell command reading merge prompt on stdin (or "none")' },
 ];
+
+const CONFIG_KEY_WIDTH = Math.max(14, ...CONFIG_KEYS.map(k => k.key.length));
+
+function formatConfigKeyRows() {
+  return CONFIG_KEYS.map(k => `  ${icon.bullet()} ${style.bold(k.key.padEnd(CONFIG_KEY_WIDTH))} ${style.dim(k.desc)}`);
+}
+
+function formatDetectionRows(entries, minWidth) {
+  const width = Math.max(minWidth, ...entries.map(e => e.name.length));
+  return entries.map(({ name, detected }) => {
+    const badge = detected ? style.ok('detected') : style.dim('not detected');
+    return `  ${icon.bullet()} ${style.bold(name.padEnd(width))} ${style.dim('[')}${badge}${style.dim(']')}`;
+  });
+}
 
 export function resolveSkillTargetToken(token, known = knownSkillTargets()) {
   const clean = token.trim();
@@ -58,123 +73,154 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
   if (key === 'skillTargets') {
     const known = knownSkillTargets();
     const activeSet = new Set(cfg.skillTargets);
+    const aliasWidth = Math.max(9, ...known.map(k => k.alias.length));
+    const pathWidth = Math.max(22, ...known.map(k => k.path.length));
     const rows = known.map((k, idx) => {
-      const tags = [k.detected ? 'detected' : 'not found', activeSet.has(k.path) ? 'active' : null].filter(Boolean).join(', ');
-      return `  [${idx + 1}] ${k.alias.padEnd(9)} ${k.path}  (${k.tools}) [${tags}]`;
+      const num = style.dim(`[${idx + 1}]`);
+      const alias = style.bold(k.alias.padEnd(aliasWidth));
+      const targetPath = style.path(k.path.padEnd(pathWidth));
+      const tools = style.dim(`(${k.tools})`);
+      const tagParts = [
+        k.detected ? style.ok('detected') : style.dim('not found'),
+        activeSet.has(k.path) ? style.cyan('active') : null,
+      ].filter(Boolean);
+      const tags = `${style.dim('[')}${tagParts.join(style.dim(', '))}${style.dim(']')}`;
+      return `  ${num} ${alias} ${targetPath}  ${tools} ${tags}`;
     });
+    const exRow = (cmd, comment) => `  ${style.cmd(cmd.padEnd(49))}  ${style.dim(comment)}`;
     return [
-      `Current skillTargets: ${cfg.skillTargets.join(', ')}`,
+      kv('Current skillTargets:', style.bold(cfg.skillTargets.join(', '))),
       '',
-      'Well-known & detected Agent Skill directories:',
+      section('Well-known & detected Agent Skill directories:'),
       ...rows,
       '',
-      'Examples:',
-      '  agear config set skillTargets agents,claude        # use aliases',
-      '  agear config set skillTargets +claude              # add Claude Code without losing existing targets',
-      '  agear config set skillTargets -claude              # remove Claude Code',
-      '  agear config set skillTargets all-detected         # enable all detected directories above',
-      '  agear config set skillTargets /custom/skills       # custom path',
-      '  agear config set skillTargets default              # reset to ~/.agents/skills only',
+      section('Examples:'),
+      exRow('agear config set skillTargets agents,claude', '# use aliases'),
+      exRow('agear config set skillTargets +claude', '# add Claude Code without losing existing targets'),
+      exRow('agear config set skillTargets -claude', '# remove Claude Code'),
+      exRow('agear config set skillTargets all-detected', '# enable all detected directories above'),
+      exRow('agear config set skillTargets /custom/skills', '# custom path'),
+      exRow('agear config set skillTargets default', '# reset to ~/.agents/skills only'),
     ].join('\n');
   }
 
   if (key === 'remote') {
     const cur = isGitRepo(cfg.repoPath) ? getRemoteUrl(cfg.repoPath, cfg.remote) : null;
     return [
-      `Current remote (${cfg.remote}): ${cur ?? '(not set)'}`,
+      kv(`Current remote (${cfg.remote}):`, cur ? style.cyan(cur) : style.yellow('(not set)')),
       '',
-      'Supported Git remote formats:',
-      '  - HTTPS: https://github.com/<user>/<repo>.git',
-      '  - SSH:   git@github.com:<user>/<repo>.git  or  ssh://user@host/path/repo.git',
-      '  - Local: /absolute/path/to/bare-repo.git (must already exist)',
+      section('Supported Git remote formats:'),
+      `  ${icon.bullet()} ${style.bold('HTTPS:')} ${style.cyan('https://github.com/<user>/<repo>.git')}`,
+      `  ${icon.bullet()} ${style.bold('SSH:')}   ${style.cyan('git@github.com:<user>/<repo>.git')}  ${style.dim('or')}  ${style.cyan('ssh://user@host/path/repo.git')}`,
+      `  ${icon.bullet()} ${style.bold('Local:')} ${style.path('/absolute/path/to/bare-repo.git')} ${style.dim('(must already exist)')}`,
       '',
-      'Example:',
-      '  agear config set remote https://github.com/<user>/<repo>.git',
+      section('Example:'),
+      `  ${style.cmd('agear config set remote https://github.com/<user>/<repo>.git')}`,
     ].join('\n');
   }
 
   if (key === 'hosts') {
-    const rows = SUPPORTED_HOSTS.map(h => `  - ${h.padEnd(9)} [${HOST_PROJECTORS[h].isAvailable() ? 'detected' : 'not detected'}]`);
+    const rows = formatDetectionRows(
+      SUPPORTED_HOSTS.map(h => ({ name: h, detected: HOST_PROJECTORS[h].isAvailable() })),
+      9,
+    );
     return [
-      `Current hosts: ${Array.isArray(cfg.hosts) ? cfg.hosts.join(',') : cfg.hosts}`,
+      kv('Current hosts:', style.bold(Array.isArray(cfg.hosts) ? cfg.hosts.join(',') : cfg.hosts)),
       '',
-      'Supported host extension projectors:',
+      section('Supported host extension projectors:'),
       ...rows,
       '',
-      'Examples:',
-      '  agear config set hosts auto',
-      '  agear config set hosts omp,pi,codex,opencode',
+      section('Examples:'),
+      `  ${style.cmd('agear config set hosts auto')}`,
+      `  ${style.cmd('agear config set hosts omp,pi,codex,opencode')}`,
     ].join('\n');
   }
 
   if (key === 'ai.provider') {
-    const rows = AI_PROVIDERS.map(p => `  - ${p.padEnd(8)} [${commandExists(p) ? 'detected' : 'not detected'}]`);
+    const rows = formatDetectionRows(
+      AI_PROVIDERS.map(p => ({ name: p, detected: commandExists(p) })),
+      8,
+    );
     return [
-      `Current ai.provider: ${cfg.ai.provider}`,
+      kv('Current ai.provider:', style.bold(cfg.ai.provider)),
       '',
-      'Supported AI conflict-merge CLI providers:',
-      '  - auto     (automatically picks the first available CLI below)',
+      section('Supported AI conflict-merge CLI providers:'),
+      `  ${icon.bullet()} ${style.bold('auto'.padEnd(8))} ${style.dim('(automatically picks the first available CLI below)')}`,
       ...rows,
       '',
-      'Example:',
-      '  agear config set ai.provider omp',
+      section('Example:'),
+      `  ${style.cmd('agear config set ai.provider omp')}`,
     ].join('\n');
   }
 
   const info = CONFIG_KEYS.find(k => k.key === key);
   if (!info) {
     return [
-      `Unknown config key "${key}".`,
+      `${icon.warn()} ${style.boldYellow(`Unknown config key "${key}".`)}`,
       '',
-      'Available keys:',
-      ...CONFIG_KEYS.map(k => `  - ${k.key.padEnd(14)} ${k.desc}`),
+      section('Available keys:'),
+      ...formatConfigKeyRows(),
     ].join('\n');
   }
-  return `${info.key}: ${info.desc}\nUsage: agear config set ${info.key} <value>`;
+  return [
+    `${style.bold(info.key)}${style.dim(':')} ${info.desc}`,
+    kv('Usage:', style.cmd(`agear config set ${info.key} <value>`)),
+  ].join('\n');
 }
 
 export function formatConfigHelp(sub, key) {
   const cfg = loadConfig();
   if (!sub) {
+    const subRow = (cmd, desc) => `  ${style.cmd(cmd.padEnd(20))}  ${style.dim(desc)}`;
     return [
-      'Usage: agear config <subcommand> [args]',
+      `${section('Usage:')} ${style.cmd('agear config')} ${style.cyan('<subcommand>')} ${style.dim('[args]')}`,
       '',
-      'Subcommands:',
-      '  list                  Show all current settings',
-      '  get <key>             Print the value of one setting',
-      '  set [key] [value]     Update a setting (omit value for interactive guide)',
+      section('Subcommands:'),
+      subRow('list', 'Show all current settings'),
+      subRow('get <key>', 'Print the value of one setting'),
+      subRow('set [key] [value]', 'Update a setting (omit value for interactive guide)'),
       '',
-      'Keys:',
-      ...CONFIG_KEYS.map(k => `  - ${k.key.padEnd(14)} ${k.desc}`),
+      section('Keys:'),
+      ...formatConfigKeyRows(),
       '',
-      'Tip: run `agear config set <key> -h` to see detected options for any key.',
+      callout('Tip', [
+        `Run ${style.cmd('agear config set <key> -h')} to see detected options for any key.`,
+      ], 'info'),
     ].join('\n');
   }
   if (sub === 'list') {
-    return 'Usage: agear config list\nShow all configured workspace, host, skillTargets, and AI merge settings.';
+    return [
+      `${section('Usage:')} ${style.cmd('agear config list')}`,
+      style.dim('Show all configured workspace, host, skillTargets, and AI merge settings.'),
+    ].join('\n');
   }
   if (sub === 'get') {
     if (key) {
       const info = CONFIG_KEYS.find(k => k.key === key);
-      if (info) return `Usage: agear config get ${info.key}\n${info.desc}`;
+      if (info) {
+        return [
+          `${section('Usage:')} ${style.cmd(`agear config get ${info.key}`)}`,
+          style.dim(info.desc),
+        ].join('\n');
+      }
     }
     return [
-      'Usage: agear config get <key>',
+      `${section('Usage:')} ${style.cmd('agear config get <key>')}`,
       '',
-      'Available keys:',
-      ...CONFIG_KEYS.map(k => `  - ${k.key.padEnd(14)} ${k.desc}`),
+      section('Available keys:'),
+      ...formatConfigKeyRows(),
     ].join('\n');
   }
   if (sub === 'set') {
     if (key) return formatKeyGuide(key, cfg);
     return [
-      'Usage: agear config set [key] [value]',
+      `${section('Usage:')} ${style.cmd('agear config set [key] [value]')}`,
       '',
-      'Omit [value] in an interactive terminal to choose from detected options.',
-      'Pass `-h` after a key (e.g. `agear config set skillTargets -h`) to inspect options without prompting.',
+      style.dim('Omit [value] in an interactive terminal to choose from detected options.'),
+      `${style.dim('Pass `-h` after a key (e.g.')} ${style.cmd('agear config set skillTargets -h')}${style.dim(') to inspect options without prompting.')}`,
       '',
-      'Available keys:',
-      ...CONFIG_KEYS.map(k => `  - ${k.key.padEnd(14)} ${k.desc}`),
+      section('Available keys:'),
+      ...formatConfigKeyRows(),
     ].join('\n');
   }
   return formatConfigHelp(null, null);
@@ -187,16 +233,19 @@ export async function runConfig(args, opts = {}) {
   if (sub === 'list') {
     const remoteUrl = isGitRepo(cfg.repoPath) ? getRemoteUrl(cfg.repoPath, cfg.remote) : null;
     const lines = [
-      `repo: ${cfg.repoPath}`,
-      `remote: ${remoteUrl ?? '(not set)'} (name: ${cfg.remote})`,
-      `branch: ${cfg.branch}`,
-      `hosts: ${Array.isArray(cfg.hosts) ? cfg.hosts.join(',') : cfg.hosts}`,
-      `skillTargets: ${cfg.skillTargets.join(',')}`,
-      `ai.provider: ${cfg.ai.provider}`,
-      `ai.model: ${cfg.ai.model ?? '(default)'}`,
-      `ai.command: ${cfg.ai.command ?? '(none)'}`,
+      section('Configuration:'),
+      `  ${kv('repo:', style.path(cfg.repoPath))}`,
+      `  ${kv('remote:', remoteUrl ? style.cyan(remoteUrl) : style.yellow('(not set)'))} ${style.dim(`(name: ${cfg.remote})`)}`,
+      `  ${kv('branch:', style.bold(cfg.branch))}`,
+      `  ${kv('hosts:', style.bold(Array.isArray(cfg.hosts) ? cfg.hosts.join(',') : cfg.hosts))}`,
+      `  ${kv('skillTargets:', style.path(cfg.skillTargets.join(',')))}`,
+      `  ${kv('ai.provider:', style.bold(cfg.ai.provider))}`,
+      `  ${kv('ai.model:', cfg.ai.model ? style.bold(cfg.ai.model) : style.dim('(default)'))}`,
+      `  ${kv('ai.command:', cfg.ai.command ? style.cyan(cfg.ai.command) : style.dim('(none)'))}`,
       '',
-      'Tip: run `agear config set <key>` without a value to see detected options and examples.',
+      callout('Tip', [
+        `Run ${style.cmd('agear config set <key>')} without a value to see detected options and examples.`,
+      ], 'info'),
     ];
     return { text: lines.join('\n'), config: cfg };
   }
@@ -221,10 +270,10 @@ export async function runConfig(args, opts = {}) {
     if (!key) {
       return {
         text: [
-          'Usage: agear config set <key> [value]',
+          `${section('Usage:')} ${style.cmd('agear config set <key> [value]')}`,
           '',
-          'Configurable keys (omit <value> for guided selection & detected options):',
-          ...CONFIG_KEYS.map(k => `  - ${k.key.padEnd(14)} ${k.desc}`),
+          section('Configurable keys (omit <value> for guided selection & detected options):'),
+          ...formatConfigKeyRows(),
         ].join('\n'),
         config: cfg,
       };
@@ -246,7 +295,7 @@ export async function runConfig(args, opts = {}) {
       };
       const answer = await io.ask(promptMap[key] ?? `\nEnter new value for ${key} (Enter to cancel): `);
       if (!answer) {
-        return { text: 'No changes made.', config: cfg };
+        return { text: `${icon.info()} ${style.dim('No changes made.')}`, config: cfg };
       }
       value = answer.trim();
     }
@@ -255,7 +304,7 @@ export async function runConfig(args, opts = {}) {
     let nextHint = '';
     if (key === 'repo') {
       next.repoPath = resolvePathArg(value);
-      nextHint = 'Next: run `agear status` to inspect the selected workspace.';
+      nextHint = `Run ${style.cmd('agear status')} to inspect the selected workspace.`;
     } else if (key === 'remote') {
       const validated = validateGitRemoteUrl(value);
       if (isGitRepo(cfg.repoPath)) {
@@ -264,7 +313,13 @@ export async function runConfig(args, opts = {}) {
         throw new Error(`Initialize workspace first (\`agear init ${validated}\`) before setting remote URL.`);
       }
       return {
-        text: `Updated Git remote "${cfg.remote}" to ${validated}.\nNext: run \`agear status\` or \`agear sync\` to verify connectivity.`,
+        text: [
+          `${icon.ok()} ${style.green(`Updated Git remote "${cfg.remote}"`)} ${icon.arrow()} ${style.cyan(validated)}${style.dim('.')}`,
+          '',
+          callout('Next steps', [
+            `Run ${style.cmd('agear status')} or ${style.cmd('agear sync')} to verify connectivity.`,
+          ], 'info'),
+        ].join('\n'),
         config: cfg,
       };
     } else if (key === 'branch') {
@@ -284,10 +339,10 @@ export async function runConfig(args, opts = {}) {
         }
         next.hosts = list;
       }
-      nextHint = 'Next: run `agear apply` to project extensions for the configured hosts.';
+      nextHint = `Run ${style.cmd('agear apply')} to project extensions for the configured hosts.`;
     } else if (key === 'skillTargets') {
       next.skillTargets = parseSkillTargetsValue(value, cfg.skillTargets);
-      nextHint = 'Next: run `agear apply` to link shared skills into the updated target directories.';
+      nextHint = `Run ${style.cmd('agear apply')} to link shared skills into the updated target directories.`;
     } else if (key === 'ai.provider') {
       if (value !== 'auto' && !AI_PROVIDERS.includes(value)) {
         throw new Error(`Unsupported ai.provider "${value}". Use auto, ${AI_PROVIDERS.join(', ')}.`);
@@ -303,8 +358,14 @@ export async function runConfig(args, opts = {}) {
 
     const saved = saveConfig(next);
     const displayVal = key === 'skillTargets' ? saved.skillTargets.join(', ') : value;
+    const lines = [
+      `${icon.ok()} ${style.green(`Saved ${key}`)} ${style.dim('=')} ${style.bold(displayVal)}`,
+    ];
+    if (nextHint) {
+      lines.push('', callout('Next steps', [nextHint], 'info'));
+    }
     return {
-      text: [`Saved ${key} = ${displayVal}`, nextHint].filter(Boolean).join('\n'),
+      text: lines.join('\n'),
       config: saved,
     };
   }
