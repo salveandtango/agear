@@ -6,6 +6,7 @@ import { runImport } from './commands/import.mjs';
 import { runInit } from './commands/init.mjs';
 import { runList } from './commands/list.mjs';
 import { runProject } from './commands/project.mjs';
+import { runRemove } from './commands/remove.mjs';
 import { runStatus } from './commands/status.mjs';
 import { runSync } from './commands/sync.mjs';
 import { runAddSkill, runUpdateSkills, runUpstream } from './commands/update.mjs';
@@ -35,6 +36,7 @@ export function renderMainHelp() {
     row('import extension <h> <d>', 'Copy a local host extension (omp|pi|dsh-tui|codex) into repo'),
     row('add <owner/repo|url>', 'Install skill(s) from GitHub and track upstream updates'),
     row('update [skill-id...]', 'Check or pull latest upstream GitHub updates for skills'),
+    row('remove [skill|ext] <id>', 'Remove a skill or extension from repo, upstreams & host (alias: rm)'),
     row('upstream [list|import-lock]', 'Manage tracked GitHub skill upstreams (upstreams.json)'),
     row('list [skills|extensions]', 'List managed skills & extensions with projection status'),
     row('project [list|bind|unbind]', 'Bind and project per-project skills, extensions, and files'),
@@ -147,6 +149,49 @@ Import GitHub skill sources from a standard .skill-lock.json (default: ~/.agents
 
   'upstream remove': `Usage: agear upstream remove <skill-id>
 Remove upstream tracking for <skill-id> from upstreams.json without deleting the skill files.`,
+
+  remove: `Usage: agear remove [skill] <skill-id> [options]
+       agear remove extension <host>/<id> | <host> <id> [options]
+
+Alias: rm
+
+Cleanly remove a managed skill or host extension from the sync workspace,
+upstreams.json, and local host links/registrations, then run \`agear sync\`
+to propagate the deletion to other machines.
+
+Subcommands:
+  skill <skill-id>          Remove a skill from <repo>/skills/ and unlink targets
+  extension <host>/<id>     Remove an extension from <repo>/extensions/<host>/ and uninstall locally
+
+Options:
+  --dry-run                 Preview what would be removed without modifying files or hosts
+  -h, --help                Show this help
+
+Run \`agear remove <skill|extension> -h\` for details.`,
+
+  'remove skill': `Usage: agear remove [skill] <skill-id> [--dry-run]
+
+Alias: agear rm [skill] <skill-id>
+
+Remove <repo>/skills/<skill-id>, delete any matching entry in upstreams.json,
+unlink managed symlinks across configured skillTargets (protecting unmanaged
+local files/directories), and update the applied ledger.
+
+Options:
+  --dry-run                 Preview actions without deleting files or updating state
+  -h, --help                Show this help`,
+
+  'remove extension': `Usage: agear remove extension <omp|pi|dsh-tui|codex|opencode>/<id> [--dry-run]
+       agear remove extension <omp|pi|dsh-tui|codex|opencode> <id> [--dry-run]
+
+Alias: agear rm extension ...
+
+Remove <repo>/extensions/<host>/<id>, clean any matching upstreams.json entry,
+uninstall/unlink from the local host if available, and update the applied ledger.
+
+Options:
+  --dry-run                 Preview actions without modifying files or hosts
+  -h, --help                Show this help`,
 
   list: `Usage: agear list [skills | extensions] [options]
 
@@ -266,6 +311,13 @@ const HELP_ALIASES = {
   'import skill': 'import skills',
   'import extensions': 'import extension',
   'upstream untrack': 'upstream remove',
+  rm: 'remove',
+  'rm skill': 'remove skill',
+  'rm skills': 'remove skill',
+  'rm extension': 'remove extension',
+  'rm extensions': 'remove extension',
+  'remove skills': 'remove skill',
+  'remove extensions': 'remove extension',
   ls: 'list',
   'ls skills': 'list skills',
   'ls skill': 'list skills',
@@ -416,6 +468,9 @@ export async function runCli(argv, deps = {}) {
       })).text;
     case 'upstream':
       return runUpstream(rest).text;
+    case 'remove':
+    case 'rm':
+      return runRemove(rest, { dryRun: flags.dryRun }).text;
     case 'list':
     case 'ls':
       return runList(rest, { host: flags.host, json: flags.json }).text;

@@ -95,4 +95,8 @@ test('-h and help work at every command hierarchy level (L0, L1, L2, L3)', async
   assert.match(await runCli(['list', '-h']), /List managed Skills and\/or Extensions/);
   assert.match(await runCli(['list', 'skills', '-h']), /List all Skills/);
   assert.match(await runCli(['list', 'extensions', '-h']), /List all Extensions/);
+  assert.match(await runCli(['remove', '-h']), /Cleanly remove a managed skill or host extension/);
+  assert.match(await runCli(['rm', '-h']), /Alias: rm/);
+  assert.match(await runCli(['remove', 'skill', '-h']), /Remove <repo>\/skills\/<skill-id>/);
+  assert.match(await runCli(['remove', 'extension', '-h']), /Remove <repo>\/extensions\/<host>\/<id>/);
 });

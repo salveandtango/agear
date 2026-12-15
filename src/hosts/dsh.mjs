@@ -59,9 +59,10 @@ export function inspect(repoDir, ledger) {
   for (const [id, recorded] of Object.entries(recordedHost)) {
     if (byId.has(id)) continue;
     const dep = deps[id];
-    const depTarget = typeof dep === 'string' && dep.startsWith('link:')
-      ? safeRealpath(resolve(paths.dshProfile, dep.slice(5)))
+    const depCandidate = typeof dep === 'string' && dep.startsWith('link:')
+      ? resolve(paths.dshProfile, dep.slice(5))
       : null;
+    const depTarget = depCandidate ? (safeRealpath(depCandidate) ?? depCandidate) : null;
     if (depTarget === recorded.path || dep === `link:${recorded.path}`) {
       items.push({ host: HOST, id, path: recorded.path, status: 'stale-removed' });
     } else {
@@ -72,13 +73,14 @@ export function inspect(repoDir, ledger) {
   return items;
 }
 
-export function apply(repoDir, ledger, { dryRun = false, prune = true } = {}) {
+export function apply(repoDir, ledger, { dryRun = false, prune = true, onlyIds = null } = {}) {
   const inspected = inspect(repoDir, ledger);
   const actions = [];
   const next = { ...(ledger.extensions?.[HOST] ?? {}) };
   let needsReload = false;
 
   for (const item of inspected) {
+    if (onlyIds && !onlyIds.has(item.id)) continue;
     if (item.status === 'needs-install' || item.status === 'needs-relink') {
       actions.push({ host: HOST, id: item.id, action: item.status === 'needs-relink' ? 'relink' : 'install', path: item.path });
       needsReload = true;

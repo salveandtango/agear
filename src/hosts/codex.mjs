@@ -103,20 +103,23 @@ export function inspect(repoDir, ledger) {
   return items;
 }
 
-export function apply(repoDir, ledger, { dryRun = false, prune = true } = {}) {
+export function apply(repoDir, ledger, { dryRun = false, prune = true, onlyIds = null } = {}) {
   const repoExts = discoverHostExtensions(repoDir, HOST);
   const inspected = inspect(repoDir, ledger);
   const actions = [];
   const next = { ...(ledger.extensions?.[HOST] ?? {}) };
   let needsReload = false;
 
-  const needsMarketplace = inspected.some(i => i.status === 'needs-install' || i.status === 'needs-refresh');
+  const needsMarketplace = inspected.some(i =>
+    (!onlyIds || onlyIds.has(i.id)) && (i.status === 'needs-install' || i.status === 'needs-refresh')
+  );
   if (!dryRun && needsMarketplace && repoExts.length > 0) {
     const root = writeLocalMarketplace(repoDir, repoExts);
     ensureMarketplaceRegistered(root);
   }
 
   for (const item of inspected) {
+    if (onlyIds && !onlyIds.has(item.id)) continue;
     if (item.status === 'needs-install') {
       actions.push({ host: HOST, id: item.id, action: 'install', path: item.path });
       needsReload = true;

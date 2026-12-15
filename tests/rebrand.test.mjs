@@ -343,6 +343,10 @@ test('all CLI help screens and onboarding outputs use agear without stale agent-
     ['import', 'extension', '-h'],
     ['add', '-h'],
     ['update', '-h'],
+    ['remove', '-h'],
+    ['rm', '-h'],
+    ['remove', 'skill', '-h'],
+    ['remove', 'extension', '-h'],
     ['upstream', '-h'],
     ['upstream', 'list', '-h'],
     ['upstream', 'import-lock', '-h'],
@@ -397,6 +401,7 @@ test('all CLI help screens and onboarding outputs use agear without stale agent-
   await assert.rejects(() => runCli(['upstream', 'list']), /Run `agear init` first/);
   await assert.rejects(() => runCli(['add', 'owner/repo']), /Run `agear init` first/);
   await assert.rejects(() => runCli(['update']), /Run `agear init` first/);
+  await assert.rejects(() => runCli(['remove', 'demo']), /Run `agear init` first/);
   await assert.rejects(() => runCli(['import', 'skills']), /Run `agear init` first/);
 
   // Install script syntax & branding check

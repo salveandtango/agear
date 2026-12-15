@@ -70,13 +70,14 @@ export function inspect(repoDir, ledger) {
   return items;
 }
 
-export function apply(repoDir, ledger, { dryRun = false, prune = true } = {}) {
+export function apply(repoDir, ledger, { dryRun = false, prune = true, onlyIds = null } = {}) {
   const inspected = inspect(repoDir, ledger);
   const actions = [];
   const next = { ...(ledger.extensions?.[HOST] ?? {}) };
   let needsReload = false;
 
   for (const item of inspected) {
+    if (onlyIds && !onlyIds.has(item.id)) continue;
     if (item.status === 'needs-install') {
       actions.push({ host: HOST, id: item.id, action: 'install', path: item.path });
       needsReload = true;

@@ -34,7 +34,7 @@ function isLegacyCloudTarget(target) {
   return prefixes.some(prefix => target.startsWith(prefix));
 }
 
-function normalizeSkillLedger(rawSkills, defaultTarget) {
+export function normalizeSkillLedger(rawSkills, defaultTarget) {
   if (!rawSkills || typeof rawSkills !== 'object') return {};
   // Detect legacy flat ledger shape: { [id]: { target, treeHash } }
   const firstVal = Object.values(rawSkills)[0];

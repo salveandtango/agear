@@ -1,5 +1,5 @@
-import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readlinkSync, rmSync, symlinkSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { hostPaths } from '../core/config.mjs';
 import {
   discoverHostExtensions,
@@ -19,6 +19,14 @@ export function isAvailable() {
 function isPluginPackage(extPath) {
   const pkg = readJsonOptional(join(extPath, 'package.json'));
   return Boolean(Array.isArray(pkg?.omp?.extensions) && pkg.omp.extensions.length > 0);
+}
+
+function symlinkMatchesTarget(linkPath, expectedTarget) {
+  const stat = safeLstat(linkPath);
+  if (!stat?.isSymbolicLink()) return false;
+  const raw = readlinkSync(linkPath);
+  const resolved = safeRealpath(linkPath) ?? resolve(dirname(linkPath), raw);
+  return raw === expectedTarget || resolved === expectedTarget;
 }
 
 export function inspect(repoDir, ledger) {
@@ -74,8 +82,7 @@ export function inspect(repoDir, ledger) {
     if (byId.has(id)) continue;
     if (recorded.mode === 'agent-dir') {
       const linkPath = recorded.linkPath || join(paths.ompAgentExtensions, id);
-      const stat = safeLstat(linkPath);
-      if (stat?.isSymbolicLink() && safeRealpath(linkPath) === recorded.path) {
+      if (symlinkMatchesTarget(linkPath, recorded.path)) {
         items.push({ host: HOST, id, mode: 'agent-dir', linkPath, path: recorded.path, status: 'stale-removed' });
       } else {
         items.push({ host: HOST, id, mode: 'agent-dir', path: recorded.path, status: 'ledger-orphan' });
@@ -83,9 +90,8 @@ export function inspect(repoDir, ledger) {
       continue;
     }
     const linkPath = join(paths.ompPlugins, 'node_modules', id);
-    const stat = safeLstat(linkPath);
     const lockEntry = lock?.plugins?.[id];
-    if ((stat?.isSymbolicLink() && safeRealpath(linkPath) === recorded.path) || lockEntry) {
+    if (symlinkMatchesTarget(linkPath, recorded.path) || lockEntry) {
       items.push({ host: HOST, id, mode: 'plugin', path: recorded.path, status: 'stale-removed' });
     } else {
       items.push({ host: HOST, id, mode: 'plugin', path: recorded.path, status: 'ledger-orphan' });
@@ -95,13 +101,14 @@ export function inspect(repoDir, ledger) {
   return items;
 }
 
-export function apply(repoDir, ledger, { dryRun = false, prune = true } = {}) {
+export function apply(repoDir, ledger, { dryRun = false, prune = true, onlyIds = null } = {}) {
   const inspected = inspect(repoDir, ledger);
   const actions = [];
   const next = { ...(ledger.extensions?.[HOST] ?? {}) };
   let needsReload = false;
 
   for (const item of inspected) {
+    if (onlyIds && !onlyIds.has(item.id)) continue;
     if (item.mode === 'agent-dir') {
       if (item.status === 'needs-install') {
         actions.push({ host: HOST, id: item.id, action: 'link-dir', path: item.linkPath });
