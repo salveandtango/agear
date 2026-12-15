@@ -500,6 +500,7 @@ export async function runCli(argv, deps = {}) {
         branch: flags.branch,
         env: deps.env,
         secretsFile: deps.secretsFile,
+        checkGhAuth: deps.checkGhAuth,
       }).text;
     case 'import':
       return runImport(rest, { overwrite: flags.overwrite, link: flags.link }).text;
@@ -543,6 +544,7 @@ export async function runCli(argv, deps = {}) {
         host: flags.host,
         env: deps.env,
         secretsFile: deps.secretsFile,
+        checkGhAuth: deps.checkGhAuth,
       }).text;
     case 'diff':
       return runDiff(rest).text;

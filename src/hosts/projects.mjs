@@ -181,14 +181,34 @@ function projectSkillTargets(localDir, globalSkillTargets = []) {
   return targets;
 }
 
-function cleanupExternalSkillsJson(localDir, dryRun) {
+function normalizeSlashes(value) {
+  return value.replace(/\\/gu, '/');
+}
+
+function cleanupExternalSkillsJson(localDir, dryRun, repoDir = null) {
   const jsonPath = join(localDir, '.agents', 'skills.json');
   if (!existsSync(jsonPath)) return null;
   try {
     const data = JSON.parse(readFileSync(jsonPath, 'utf8'));
     if (!Array.isArray(data?.entries)) return null;
-    const isExternalManagedPath = p =>
-      typeof p === 'string' && (p.includes('/agent-sync/repo/projects/') || p.includes('/agear/repo/projects/'));
+    const repoPrefixes = [];
+    if (repoDir) {
+      const normalizedProjects = `${normalizeSlashes(join(repoDir, 'projects')).replace(/\/+$/u, '')}/`;
+      repoPrefixes.push(normalizedProjects);
+      const realProjects = safeRealpath(join(repoDir, 'projects'));
+      if (realProjects) {
+        const normalizedReal = `${normalizeSlashes(realProjects).replace(/\/+$/u, '')}/`;
+        if (normalizedReal !== normalizedProjects) repoPrefixes.push(normalizedReal);
+      }
+    }
+    const isExternalManagedPath = p => {
+      if (typeof p !== 'string') return false;
+      const normalized = normalizeSlashes(p);
+      if (/(?:^|\/)(?:agear|agent-sync)\/repo\/projects\//u.test(normalized)) {
+        return true;
+      }
+      return repoPrefixes.some(prefix => normalized.startsWith(prefix));
+    };
     const hasExternalManaged = data.entries.some(e => isExternalManagedPath(e?.path));
     if (!hasExternalManaged) return null;
     const remaining = data.entries.filter(e => !isExternalManagedPath(e?.path));
@@ -514,7 +534,7 @@ export function applyProjects(repoDir, config, ledger, { dryRun = false, adopt =
     };
 
     // Clean up any legacy external skills.json that agy rejects for escaping workspace root.
-    const cleanupJson = cleanupExternalSkillsJson(localDir, dryRun);
+    const cleanupJson = cleanupExternalSkillsJson(localDir, dryRun, repoDir);
     if (cleanupJson) {
       actions.push({ project: name, id: '.agents/skills.json', ...cleanupJson });
     }

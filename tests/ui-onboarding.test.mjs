@@ -4,7 +4,40 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runCli } from '../src/cli.mjs';
-import { createProgress, stripAnsi, style } from '../src/core/ui.mjs';
+import { createProgress, formatSampleList, matchesQuery, stripAnsi, style } from '../src/core/ui.mjs';
+
+test('ui helpers matchesQuery and formatSampleList handle filtering, custom formatters, and truncation', t => {
+  assert.equal(matchesQuery(null, ['anything']), true);
+  assert.equal(matchesQuery('', ['anything']), true);
+  assert.equal(matchesQuery('sql', [null, 123, 'SQLite runner']), true);
+  assert.equal(matchesQuery('SQL', ['sqlite runner']), true);
+  assert.equal(matchesQuery('missing', ['alpha', undefined]), false);
+
+  assert.equal(formatSampleList(['a', 'b', 'c']), 'a, b, c');
+  assert.equal(formatSampleList(['a', 'b', 'c', 'd', 'e', 'f']), 'a, b, c, d, e (+1 more)');
+  assert.equal(
+    formatSampleList([{ id: 'x' }, { id: 'y' }, { id: 'z' }], 2, item => item.id),
+    'x, y (+1 more)'
+  );
+
+  const prevForce = process.env.FORCE_COLOR;
+  const prevNoColor = process.env.NO_COLOR;
+  t.after(() => {
+    if (prevForce === undefined) delete process.env.FORCE_COLOR;
+    else process.env.FORCE_COLOR = prevForce;
+    if (prevNoColor === undefined) delete process.env.NO_COLOR;
+    else process.env.NO_COLOR = prevNoColor;
+  });
+
+  process.env.FORCE_COLOR = '1';
+  delete process.env.NO_COLOR;
+  const styled = formatSampleList(['a', 'b', 'c'], 2, item => style.bold(item), {
+    separator: style.dim(', '),
+    dimMore: true,
+  });
+  assert.match(styled, /\x1b\[/);
+  assert.equal(stripAnsi(styled), 'a, b (+1 more)');
+});
 
 test('ui module emits ANSI styles when FORCE_COLOR=1 and stays plain when disabled', t => {
   const prevForce = process.env.FORCE_COLOR;

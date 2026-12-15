@@ -4,7 +4,7 @@ import { loadApplied, loadConfig } from '../core/config.mjs';
 import { formatDirectoryDiff, formatUnifiedDiff } from '../core/diff.mjs';
 import { dirtyPaths, hasHead, isGitRepo, mergeInProgress, readGitBlob, statusPorcelain } from '../core/git.mjs';
 import { isBinaryBuffer } from '../core/safety.mjs';
-import { callout, icon, section, style } from '../core/ui.mjs';
+import { callout, icon, matchesQuery, section, style } from '../core/ui.mjs';
 import { safeLstat, safeRealpath } from '../hosts/common.mjs';
 import { inspectProjects } from '../hosts/projects.mjs';
 import { groupPathsByUnit } from './status.mjs';
@@ -268,11 +268,6 @@ function buildDiffNextSteps({ repoEntries, projectEntries, merging }) {
   return steps.length ? callout('Next steps', steps, tone) : null;
 }
 
-function matchesFilter(needle, fields) {
-  if (!needle) return true;
-  return fields.some(field => typeof field === 'string' && field.toLowerCase().includes(needle));
-}
-
 /**
  * Inspect uncommitted sync-workspace changes and bound-project local edits/conflicts.
  */
@@ -292,12 +287,12 @@ export function runDiff(args = [], _opts = {}) {
   const totalChanges = allRepoEntries.length + allProjectEntries.length;
 
   const matchedRepo = allRepoEntries
-    .filter(entry => matchesFilter(needle, [entry.rel, entry.unit, entry.itemId]))
+    .filter(entry => matchesQuery(needle, [entry.rel, entry.unit, entry.itemId]))
     .map(entry => entry.renderDiff());
 
   const matchedProject = allProjectEntries
     .filter(item =>
-      matchesFilter(needle, [
+      matchesQuery(needle, [
         item.unit,
         `${item.kind}/${item.id}`,
         item.project,

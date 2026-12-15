@@ -23,7 +23,7 @@ import {
   stageFiles,
 } from '../core/git.mjs';
 import { createSecretBlockError, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
-import { callout, createProgress, icon, style } from '../core/ui.mjs';
+import { callout, createProgress, formatSampleList, icon, style } from '../core/ui.mjs';
 import { harvestProjects } from '../hosts/projects.mjs';
 import { runApply } from './apply.mjs';
 import { groupPathsByUnit } from './status.mjs';
@@ -80,7 +80,7 @@ export async function runSync(opts = {}) {
   const repoDir = cfg.repoPath;
   const branch = currentBranch(repoDir);
   const remoteName = cfg.remote || 'origin';
-  const remoteUrl = getRemoteUrl(repoDir, remoteName);
+  const remoteUrl = getRemoteUrl(repoDir, remoteName, { env: opts.env });
   const logLines = [];
   const ownsProgress = !opts.progress;
   const progress = opts.progress ?? createProgress({ onUpdate: opts.onProgress });
@@ -127,8 +127,7 @@ export async function runSync(opts = {}) {
         progress.update('Checking bound projects for local edits...');
         const { harvested } = harvestProjects(repoDir, cfg, loadApplied());
         if (harvested.length > 0) {
-          const items = harvested.slice(0, 4).map(h => `project/${h.project}/${h.id}`).join(', ')
-            + (harvested.length > 4 ? ` (+${harvested.length - 4} more)` : '');
+          const items = formatSampleList(harvested, 4, h => `project/${h.project}/${h.id}`);
           logLines.push(`${icon.ok()} ${style.green('Harvested local project edits:')} ${style.bold(items)}`);
         }
       }
@@ -142,7 +141,7 @@ export async function runSync(opts = {}) {
         progress.update('Committing local changes...');
         stageAll(repoDir);
         const units = groupPathsByUnit(localDirty);
-        const summary = units.slice(0, 4).join(', ') + (units.length > 4 ? ` (+${units.length - 4} more)` : '');
+        const summary = formatSampleList(units, 4);
         const message = opts.message || `sync(${hostname()}): update ${summary}`;
         commit(repoDir, message);
         logLines.push(`${icon.ok()} ${style.green('Committed local changes:')} ${style.bold(summary)}`);
@@ -151,7 +150,7 @@ export async function runSync(opts = {}) {
       // 2. Fetch & merge remote
       if (remoteUrl) {
         progress.update(`Fetching from ${remoteName}...`);
-        fetchRemote(repoDir, remoteName);
+        fetchRemote(repoDir, remoteName, { env: opts.env, checkGhAuth: opts.checkGhAuth });
         if (remoteRefExists(repoDir, remoteName, branch)) {
           const counts = aheadBehind(repoDir, remoteName, branch);
           if (!hasHead(repoDir) || counts.behind > 0) {
@@ -192,7 +191,7 @@ export async function runSync(opts = {}) {
       const counts = hasRemote ? aheadBehind(repoDir, remoteName, branch) : { ahead: 1, behind: 0 };
       if (!hasRemote || counts.ahead > 0) {
         progress.update(`Pushing ${branch} to ${remoteName}...`);
-        pushBranch(repoDir, remoteName, branch);
+        pushBranch(repoDir, remoteName, branch, { env: opts.env, checkGhAuth: opts.checkGhAuth });
         logLines.push(`${icon.ok()} ${style.green(`Pushed ${branch} to ${remoteName}.`)}`);
       }
     } else if (!remoteUrl) {
@@ -214,6 +213,7 @@ export async function runSync(opts = {}) {
         progress,
         env: opts.env,
         secretsFile: opts.secretsFile,
+        checkGhAuth: opts.checkGhAuth,
       });
       logLines.push('', applyResult.text);
     }

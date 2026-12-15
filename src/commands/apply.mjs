@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { loadApplied, loadConfig, saveApplied } from '../core/config.mjs';
 import { isGitRepo } from '../core/git.mjs';
 import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
-import { callout, createProgress, formatActionTag, icon, style } from '../core/ui.mjs';
+import { callout, createProgress, formatActionTag, formatSampleList, icon, style } from '../core/ui.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { applyProjects } from '../hosts/projects.mjs';
 import { applySkills, auditLocalSkills } from '../hosts/skills.mjs';
@@ -69,7 +69,11 @@ export function runApply(opts = {}) {
 
     progress.update('Auditing local skills directories...');
     audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets);
-    onboarding = inspectOnboarding(cfg, cfg.repoPath, { env: opts.env, secretsFile: opts.secretsFile });
+    onboarding = inspectOnboarding(cfg, cfg.repoPath, {
+      env: opts.env,
+      secretsFile: opts.secretsFile,
+      checkGhAuth: opts.checkGhAuth,
+    });
   } finally {
     if (ownsProgress) progress.stop();
   }
@@ -139,18 +143,24 @@ export function runApply(opts = {}) {
   }
 
   if (audit.untrackedSkills.length) {
-    const sample = audit.untrackedSkills.slice(0, 4).map(s => style.bold(s.id)).join(style.dim(', '));
-    const more = audit.untrackedSkills.length > 4 ? style.dim(` (+${audit.untrackedSkills.length - 4} more)`) : '';
+    const sample = formatSampleList(audit.untrackedSkills, 4, s => style.bold(s.id), {
+      separator: style.dim(', '),
+      dimMore: true,
+    });
     tips.push(
-      `${style.yellow(`${audit.untrackedSkills.length} untracked local skill(s) found:`)} ${sample}${more}`,
+      `${style.yellow(`${audit.untrackedSkills.length} untracked local skill(s) found:`)} ${sample}`,
       `  ${style.dim('Import all:')} ${style.cmd('agear import skills --link')}  ${style.dim('|  Or copy selected ones into')} ${style.path(join(cfg.repoPath, 'skills'))}`
     );
   }
   if (audit.invalidEntries.length) {
-    const sample = audit.invalidEntries.slice(0, 4).map(e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`).join(', ');
-    const more = audit.invalidEntries.length > 4 ? style.dim(` (+${audit.invalidEntries.length - 4} more)`) : '';
+    const sample = formatSampleList(
+      audit.invalidEntries,
+      4,
+      e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`,
+      { dimMore: true },
+    );
     tips.push(
-      `${style.yellow(`${audit.invalidEntries.length} non-skill / messy local entry(s) ignored:`)} ${sample}${more}`,
+      `${style.yellow(`${audit.invalidEntries.length} non-skill / messy local entry(s) ignored:`)} ${sample}`,
       `  ${style.dim('Valid skills must be directories containing SKILL.md inside')} ${style.path(join(cfg.repoPath, 'skills'))}`
     );
   }

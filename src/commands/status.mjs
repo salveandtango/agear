@@ -13,7 +13,7 @@ import {
   remoteRefExists,
 } from '../core/git.mjs';
 import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
-import { callout, icon, kv, section, style } from '../core/ui.mjs';
+import { callout, formatSampleList, icon, kv, section, style } from '../core/ui.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { inspectProjects } from '../hosts/projects.mjs';
 import { auditLocalSkills, inspectSkills } from '../hosts/skills.mjs';
@@ -47,11 +47,11 @@ export function runStatus(opts = {}) {
 
   const branch = currentBranch(cfg.repoPath);
   const remoteName = cfg.remote || 'origin';
-  const remoteUrl = getRemoteUrl(cfg.repoPath, remoteName);
+  const remoteUrl = getRemoteUrl(cfg.repoPath, remoteName, { env: opts.env });
   let fetchError = null;
   if (remoteUrl && !opts.noFetch) {
     try {
-      fetchRemote(cfg.repoPath, remoteName);
+      fetchRemote(cfg.repoPath, remoteName, { env: opts.env, checkGhAuth: opts.checkGhAuth });
     } catch (error) {
       fetchError = error.message;
     }
@@ -77,7 +77,11 @@ export function runStatus(opts = {}) {
     hostReports[host] = HOST_PROJECTORS[host].inspect(cfg.repoPath, ledger);
   }
   const projectReports = inspectProjects(cfg.repoPath, cfg, ledger);
-  const onboarding = inspectOnboarding(cfg, cfg.repoPath, { env: opts.env, secretsFile: opts.secretsFile });
+  const onboarding = inspectOnboarding(cfg, cfg.repoPath, {
+    env: opts.env,
+    secretsFile: opts.secretsFile,
+    checkGhAuth: opts.checkGhAuth,
+  });
   const onboardingLines = formatOnboardingNotices(onboarding);
 
   const lines = [
@@ -159,9 +163,13 @@ export function runStatus(opts = {}) {
         : style.ok(`${synced} synced`);
       lines.push(`  ${style.bold(`project/${pr.name}`)} ${style.dim(`(${pr.localDir})`)}: ${summary}`);
       if (pending.length) {
-        const sample = pending.slice(0, 5).map(i => `${style.bold(`${i.kind}/${i.id}`)} ${style.dim(`(${i.status})`)}`).join(', ');
-        const more = pending.length > 5 ? style.dim(` (+${pending.length - 5} more)`) : '';
-        lines.push(`    ${icon.arrow()} ${sample}${more}`);
+        const sample = formatSampleList(
+          pending,
+          5,
+          i => `${style.bold(`${i.kind}/${i.id}`)} ${style.dim(`(${i.status})`)}`,
+          { dimMore: true },
+        );
+        lines.push(`    ${icon.arrow()} ${sample}`);
       }
     }
   }
@@ -169,15 +177,21 @@ export function runStatus(opts = {}) {
   if (audit.untrackedSkills.length || audit.invalidEntries.length) {
     lines.push('', section('Local skills audit:'));
     if (audit.untrackedSkills.length) {
-      const sample = audit.untrackedSkills.slice(0, 5).map(s => style.bold(s.id)).join(style.dim(', '));
-      const more = audit.untrackedSkills.length > 5 ? style.dim(` (+${audit.untrackedSkills.length - 5} more)`) : '';
-      lines.push(`  ${icon.warn()} ${style.yellow(`Untracked local skills (${audit.untrackedSkills.length}):`)} ${sample}${more}`);
+      const sample = formatSampleList(audit.untrackedSkills, 5, s => style.bold(s.id), {
+        separator: style.dim(', '),
+        dimMore: true,
+      });
+      lines.push(`  ${icon.warn()} ${style.yellow(`Untracked local skills (${audit.untrackedSkills.length}):`)} ${sample}`);
       lines.push(`    ${style.dim('Import all via')} ${style.cmd('agear import skills --link')}${style.dim(', or move selected folders into')} ${style.path(join(cfg.repoPath, 'skills'))}`);
     }
     if (audit.invalidEntries.length) {
-      const sample = audit.invalidEntries.slice(0, 5).map(e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`).join(', ');
-      const more = audit.invalidEntries.length > 5 ? style.dim(` (+${audit.invalidEntries.length - 5} more)`) : '';
-      lines.push(`  ${icon.warn()} ${style.yellow(`Non-skill / messy entries (${audit.invalidEntries.length}):`)} ${sample}${more}`);
+      const sample = formatSampleList(
+        audit.invalidEntries,
+        5,
+        e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`,
+        { dimMore: true },
+      );
+      lines.push(`  ${icon.warn()} ${style.yellow(`Non-skill / messy entries (${audit.invalidEntries.length}):`)} ${sample}`);
       lines.push(`    ${style.dim('Clean up or ensure each skill folder has a SKILL.md inside')} ${style.path(join(cfg.repoPath, 'skills'))}`);
     }
   }

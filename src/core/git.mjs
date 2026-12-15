@@ -511,7 +511,8 @@ export async function runGitAsync(args, { cwd, allowFailure = false, input, time
 
 export function checkGitInstalled(env = process.env) {
   try {
-    execFileSync(resolveGitBin(env), ['--version'], { stdio: 'ignore', env });
+    const childEnv = buildGitChildEnv(env);
+    execFileSync(resolveGitBin(childEnv), ['--version'], { stdio: 'ignore', env: childEnv });
     return true;
   } catch {
     return false;

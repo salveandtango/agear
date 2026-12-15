@@ -12,7 +12,7 @@ import {
   setRemoteUrl,
 } from '../core/git.mjs';
 import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
-import { callout, icon, kv, style } from '../core/ui.mjs';
+import { callout, formatSampleList, icon, kv, style } from '../core/ui.mjs';
 import { auditLocalSkills } from '../hosts/skills.mjs';
 
 const DEFAULT_GITIGNORE = `# OS & editor noise
@@ -70,7 +70,7 @@ export function runInit(opts = {}) {
 
   if (remoteUrl && !existsSync(repoPath)) {
     mkdirSync(join(repoPath, '..'), { recursive: true });
-    cloneRepo(remoteUrl, repoPath);
+    cloneRepo(remoteUrl, repoPath, { env: opts.env, checkGhAuth: opts.checkGhAuth });
     scaffoldWorkspace(repoPath);
     ensureGitIdentity(repoPath);
     action = hasHead(repoPath) ? 'cloned' : 'cloned-empty';
@@ -97,9 +97,13 @@ export function runInit(opts = {}) {
     repoPath,
     branch: detectedBranch,
   });
-  const effectiveRemote = getRemoteUrl(repoPath, saved.remote);
+  const effectiveRemote = getRemoteUrl(repoPath, saved.remote, { env: opts.env });
   const audit = auditLocalSkills(repoPath, saved.skillTargets);
-  const onboarding = inspectOnboarding(saved, repoPath, { env: opts.env, secretsFile: opts.secretsFile });
+  const onboarding = inspectOnboarding(saved, repoPath, {
+    env: opts.env,
+    secretsFile: opts.secretsFile,
+    checkGhAuth: opts.checkGhAuth,
+  });
   const onboardingLines = formatOnboardingNotices(onboarding);
   const repoSkillsDir = join(saved.repoPath, 'skills');
 
@@ -111,10 +115,12 @@ export function runInit(opts = {}) {
   if (audit.untrackedSkills.length || audit.invalidEntries.length) {
     const auditLines = [];
     if (audit.untrackedSkills.length) {
-      const sample = audit.untrackedSkills.slice(0, 5).map(s => style.bold(s.id)).join(style.dim(', '));
-      const more = audit.untrackedSkills.length > 5 ? style.dim(` (+${audit.untrackedSkills.length - 5} more)`) : '';
+      const sample = formatSampleList(audit.untrackedSkills, 5, s => style.bold(s.id), {
+        separator: style.dim(', '),
+        dimMore: true,
+      });
       auditLines.push(
-        `${style.yellow(`Found ${audit.untrackedSkills.length} local skill(s) not yet in the sync repo:`)} ${sample}${more}`,
+        `${style.yellow(`Found ${audit.untrackedSkills.length} local skill(s) not yet in the sync repo:`)} ${sample}`,
         `${style.dim('You have two ways to organize them:')}`,
         `  ${style.bold('A) Bulk import all valid skills:')} ${style.cmd('agear import skills --link')}`,
         `  ${style.bold('B) Cherry-pick manually:')} copy only the skill folders you want into ${style.path(repoSkillsDir)}`,
@@ -123,10 +129,14 @@ export function runInit(opts = {}) {
     }
     if (audit.invalidEntries.length) {
       if (auditLines.length) auditLines.push('');
-      const sample = audit.invalidEntries.slice(0, 5).map(e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`).join(', ');
-      const more = audit.invalidEntries.length > 5 ? style.dim(` (+${audit.invalidEntries.length - 5} more)`) : '';
+      const sample = formatSampleList(
+        audit.invalidEntries,
+        5,
+        e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`,
+        { dimMore: true },
+      );
       auditLines.push(
-        `${style.yellow(`Found ${audit.invalidEntries.length} non-skill / messy entry(s) in local skills dir:`)} ${sample}${more}`,
+        `${style.yellow(`Found ${audit.invalidEntries.length} non-skill / messy entry(s) in local skills dir:`)} ${sample}`,
         `${style.dim('agear skips entries without SKILL.md, broken symlinks, or invalid folder names.')}`,
         `${style.dim('Clean them up or move valid skills into')} ${style.path(repoSkillsDir)} ${style.dim('so they stay organized.')}`
       );

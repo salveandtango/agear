@@ -98,6 +98,26 @@ export function kv(label, value) {
   return `${style.dim(label)} ${value}`;
 }
 
+/** Return true when `needle` is empty or matches any string field case-insensitively. */
+export function matchesQuery(needle, fields) {
+  if (!needle) return true;
+  const lowered = String(needle).toLowerCase();
+  return fields.some(field => typeof field === 'string' && field.toLowerCase().includes(lowered));
+}
+
+/** Format up to `limit` items joined by `separator`, appending ` (+N more)` when truncated. */
+export function formatSampleList(
+  items,
+  limit = 5,
+  formatItem = item => String(item),
+  { separator = ', ', dimMore = false } = {},
+) {
+  const head = items.slice(0, limit).map(formatItem).join(separator);
+  if (items.length <= limit) return head;
+  const more = ` (+${items.length - limit} more)`;
+  return `${head}${dimMore ? style.dim(more) : more}`;
+}
+
 export function formatActionTag(action) {
   switch (action) {
     case 'link':
@@ -153,7 +173,6 @@ export function createProgress({ stream = process.stderr, enabled, onUpdate } = 
     frameIdx += 1;
     const useColor = isColorEnabled(stream);
     const prefix = useColor ? `${ANSI.cyan}${frame}${ANSI.reset}` : frame;
-    const body = useColor ? `${ANSI.dim}${currentText}${ANSI.reset}` : currentText;
     const maxCols = Math.max(40, (stream?.columns || 100) - 4);
     const clipped = currentText.length > maxCols
       ? `${currentText.slice(0, maxCols - 1)}…`

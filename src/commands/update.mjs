@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { loadConfig, resolvePathArg, userHome } from '../core/config.mjs';
 import { dirtyPaths, isGitRepo } from '../core/git.mjs';
 import { directoryHash, formatSecretFindings, isValidId, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
-import { callout, createProgress, icon, section, style } from '../core/ui.mjs';
+import { callout, createProgress, formatSampleList, icon, section, style } from '../core/ui.mjs';
 import {
   copyUpstreamTree,
   discoverSkillsInClone,
@@ -196,7 +196,13 @@ export function runAddSkill(args, opts = {}) {
     }
 
     if (!opts.noApply) {
-      const applied = runApply({ host: opts.host, progress });
+      const applied = runApply({
+        host: opts.host,
+        progress,
+        env: opts.env,
+        secretsFile: opts.secretsFile,
+        checkGhAuth: opts.checkGhAuth,
+      });
       lines.push('', applied.text);
     }
     lines.push('', callout('Next steps', [
@@ -335,7 +341,7 @@ export async function runUpdateSkills(args, opts = {}) {
         }
       }
       if (upToDate.length) {
-        lines.push(`  ${style.dim(`Unchanged / up to date (${upToDate.length}):`)} ${upToDate.slice(0, 8).join(', ')}${upToDate.length > 8 ? style.dim(` (+${upToDate.length - 8} more)`) : ''}`);
+        lines.push(`  ${style.dim(`Unchanged / up to date (${upToDate.length}):`)} ${formatSampleList(upToDate, 8, x => String(x), { dimMore: true })}`);
       }
     }
 
@@ -359,6 +365,7 @@ export async function runUpdateSkills(args, opts = {}) {
           progress,
           env: opts.env,
           secretsFile: opts.secretsFile,
+          checkGhAuth: opts.checkGhAuth,
         });
         lines.push('', synced.text);
       } else {

@@ -725,6 +725,149 @@ test('resolveRemoteHead, shallowClone, and -C fetch / push --repo forward inject
   );
 });
 
+test('in-process runCli init, status, sync, add, and update --sync forward injected env, checkGhAuth, and secretsFile without mutating process.env', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-cli-forwarding-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+
+  // Prepare personal bare remote + upstream skill bare remote
+  const personalBare = join(root, 'personal.git');
+  const seed = join(root, 'seed');
+  spawnSync(REAL_GIT, ['init', '--bare', '-b', 'main', personalBare], { stdio: 'ignore' });
+  spawnSync(REAL_GIT, ['clone', personalBare, seed], { stdio: 'ignore' });
+  spawnSync(REAL_GIT, ['-C', seed, 'config', 'user.name', 'seed'], { stdio: 'ignore' });
+  spawnSync(REAL_GIT, ['-C', seed, 'config', 'user.email', 'seed@local'], { stdio: 'ignore' });
+  writeFileSync(join(seed, 'env-profiles.json'), JSON.stringify({
+    version: 1,
+    profiles: {
+      'fwd-prof': {
+        vars: [
+          { key: 'FWD_USER', secret: false, required: true },
+          { key: 'FWD_TOKEN', secret: true, required: true },
+        ],
+      },
+    },
+  }));
+  spawnSync(REAL_GIT, ['-C', seed, 'add', '-A'], { stdio: 'ignore' });
+  spawnSync(REAL_GIT, ['-C', seed, 'commit', '-m', 'seed'], { stdio: 'ignore' });
+  spawnSync(REAL_GIT, ['-C', seed, 'push', '-u', 'origin', 'main'], { stdio: 'ignore' });
+
+  const upBare = join(root, 'up.git');
+  const upWork = join(root, 'up-work');
+  spawnSync(REAL_GIT, ['init', '--bare', '-b', 'main', upBare], { stdio: 'ignore' });
+  spawnSync(REAL_GIT, ['clone', upBare, upWork], { stdio: 'ignore' });
+  spawnSync(REAL_GIT, ['-C', upWork, 'config', 'user.name', 'up'], { stdio: 'ignore' });
+  spawnSync(REAL_GIT, ['-C', upWork, 'config', 'user.email', 'up@local'], { stdio: 'ignore' });
+  mkdirSync(join(upWork, 'skills', 'fwd-skill'), { recursive: true });
+  writeFileSync(join(upWork, 'skills', 'fwd-skill', 'SKILL.md'), '---\nname: fwd-skill\n---\n# v1\n');
+  spawnSync(REAL_GIT, ['-C', upWork, 'add', '-A'], { stdio: 'ignore' });
+  spawnSync(REAL_GIT, ['-C', upWork, 'commit', '-m', 'v1'], { stdio: 'ignore' });
+  spawnSync(REAL_GIT, ['-C', upWork, 'push', '-u', 'origin', 'main'], { stdio: 'ignore' });
+
+  const personalUrl = 'https://github.com/test-org/forwarded-sync.git';
+  const upstreamUrl = 'https://github.com/test-org/forwarded-upstream.git';
+  const gitLog = join(root, 'git.log');
+  const fakeGh = createFakeGh(join(root, 'gh-bin'), { authenticated: true });
+  const fakeGit = createFakeGit(join(root, 'git-bin'), {
+    remoteMap: {
+      [personalUrl]: personalBare,
+      [upstreamUrl]: upBare,
+    },
+    requireAuthFor: [personalUrl, upstreamUrl],
+    logFile: gitLog,
+  });
+
+  // Keep AGEAR_GIT_BIN, AGEAR_GH_BIN, GH_BIN, AGEAR_SECRETS_FILE unset in process.env!
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    AGEAR_GH_BIN: undefined,
+    GH_BIN: undefined,
+    AGEAR_GIT_BIN: undefined,
+    AGEAR_SECRETS_FILE: undefined,
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+
+  const secretsFile = join(root, 'injected-secrets.env');
+  await runCli(['env', 'set', 'FWD_TOKEN', '--stdin'], { secretsFile, stdinText: 'secret-val\n' });
+
+  // Inject env WITHOUT spreading process.env (and without PATH) to verify child env handling too
+  const injectedEnv = {
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: join(root, 'empty.gitconfig'),
+    AGEAR_GH_BIN: fakeGh,
+    AGEAR_GIT_BIN: fakeGit,
+    FWD_USER: 'alice',
+  };
+
+  const authCalls = [];
+  const checkGhAuth = info => {
+    authCalls.push(info);
+    return true;
+  };
+  const envSnapshot = { ...process.env };
+
+  // 1. `init` forwards env, checkGhAuth, and secretsFile (cloneRepo + inspectOnboarding)
+  const initOut = await runCli(['init', personalUrl], { env: injectedEnv, checkGhAuth, secretsFile });
+  assert.match(initOut, /Workspace cloned/);
+  assert.doesNotMatch(initOut, /agear env setup fwd-prof/);
+  assert.equal(authCalls.filter(c => c.targetUrl === personalUrl).length, 1);
+
+  // 2. `status` forwards env, checkGhAuth, and secretsFile (fetchRemote + inspectOnboarding)
+  writeFileSync(gitLog, '');
+  authCalls.length = 0;
+  const statusOut = await runCli(['status'], { env: injectedEnv, checkGhAuth, secretsFile });
+  assert.match(statusOut, /State:\s+local uncommitted changes/);
+  assert.doesNotMatch(statusOut, /could not fetch remote/);
+  assert.doesNotMatch(statusOut, /agear env setup fwd-prof/);
+  assert.equal(authCalls.filter(c => c.targetUrl === personalUrl).length, 1);
+  assert.ok(readJsonLines(gitLog).some(c => c.argv.includes('fetch') && c.argv[1] === `credential.helper=!${fakeGh} auth git-credential`));
+
+  // 3. `add` forwards env, checkGhAuth, and secretsFile into shallowClone and runApply -> inspectOnboarding
+  writeFileSync(gitLog, '');
+  authCalls.length = 0;
+  const addOut = await runCli(['add', 'test-org/forwarded-upstream'], { env: injectedEnv, checkGhAuth, secretsFile });
+  assert.match(addOut, /Added 1 skill\(s\)/);
+  assert.doesNotMatch(addOut, /agear env setup fwd-prof/);
+  assert.equal(authCalls.filter(c => c.targetUrl === upstreamUrl).length >= 1, true);
+
+  // 4. `sync` forwards env, checkGhAuth, and secretsFile into fetchRemote, pushBranch, and runApply
+  writeFileSync(gitLog, '');
+  authCalls.length = 0;
+  const syncOut = await runCli(['sync'], { env: injectedEnv, checkGhAuth, secretsFile });
+  assert.match(syncOut, /Pushed main to origin/);
+  assert.doesNotMatch(syncOut, /agear env setup fwd-prof/);
+  assert.equal(authCalls.filter(c => c.targetUrl === personalUrl).length, 2); // fetch + push
+  const syncGitCalls = readJsonLines(gitLog);
+  assert.ok(syncGitCalls.some(c => c.argv.includes('fetch') && c.argv[1] === `credential.helper=!${fakeGh} auth git-credential`));
+  assert.ok(syncGitCalls.some(c => c.argv.includes('push') && c.argv[1] === `credential.helper=!${fakeGh} auth git-credential`));
+
+  // 5. `update --sync` forwards env, checkGhAuth, and secretsFile all the way through runSync -> runApply
+  writeFileSync(join(upWork, 'skills', 'fwd-skill', 'SKILL.md'), '---\nname: fwd-skill\n---\n# v2\n');
+  spawnSync(REAL_GIT, ['-C', upWork, 'add', '-A'], { stdio: 'ignore' });
+  spawnSync(REAL_GIT, ['-C', upWork, 'commit', '-m', 'v2'], { stdio: 'ignore' });
+  spawnSync(REAL_GIT, ['-C', upWork, 'push'], { stdio: 'ignore' });
+
+  writeFileSync(gitLog, '');
+  authCalls.length = 0;
+  const updateOut = await runCli(['update', '--sync'], { env: injectedEnv, checkGhAuth, secretsFile });
+  assert.match(updateOut, /Updated \(1\)/);
+  assert.match(updateOut, /Pushed main to origin/);
+  assert.doesNotMatch(updateOut, /agear env setup fwd-prof/);
+  assert.ok(authCalls.some(c => c.targetUrl === upstreamUrl));
+  assert.ok(authCalls.some(c => c.targetUrl === personalUrl));
+
+  // Verify process.env was never mutated by any in-process runCli call
+  assert.deepEqual({ ...process.env }, envSnapshot);
+});
+
 
 
 

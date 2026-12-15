@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadApplied, loadConfig, SUPPORTED_HOSTS } from '../core/config.mjs';
 import { isGitRepo } from '../core/git.mjs';
-import { callout, icon, section, style } from '../core/ui.mjs';
+import { callout, icon, matchesQuery, section, style } from '../core/ui.mjs';
 import { loadUpstreams } from '../core/upstream.mjs';
 import { discoverHostExtensions } from '../hosts/common.mjs';
 import { HOST_PROJECTORS } from '../hosts/index.mjs';
@@ -53,11 +53,6 @@ function readExtensionMetadata(ext) {
     }
   }
   return { upstream, description };
-}
-
-function matchesQuery(needle, fields) {
-  if (!needle) return true;
-  return fields.some(f => typeof f === 'string' && f.toLowerCase().includes(needle));
 }
 
 function summarizeSkillStatus(statuses) {

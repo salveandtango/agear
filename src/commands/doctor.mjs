@@ -18,7 +18,7 @@ import {
   runGit,
 } from '../core/git.mjs';
 import { inspectOnboarding } from '../core/onboarding.mjs';
-import { callout, icon, section, style } from '../core/ui.mjs';
+import { callout, formatSampleList, icon, section, style } from '../core/ui.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { inspectProjects } from '../hosts/projects.mjs';
 import { auditLocalSkills, inspectSkills } from '../hosts/skills.mjs';
@@ -87,11 +87,6 @@ function formatDoctorText(checks, summary) {
   return lines.join('\n');
 }
 
-function sampleList(items, limit = 4) {
-  const head = items.slice(0, limit).join(', ');
-  return items.length > limit ? `${head} (+${items.length - limit} more)` : head;
-}
-
 function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized) {
   const activeTargets = new Set(cfg?.skillTargets ?? []);
   const unenabled = knownSkillTargets().filter(k => k.detected && !activeTargets.has(k.path));
@@ -118,10 +113,10 @@ function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized) {
   if (audit.untrackedSkills.length > 0 || audit.invalidEntries.length > 0) {
     const parts = [];
     if (audit.untrackedSkills.length > 0) {
-      parts.push(`${audit.untrackedSkills.length} untracked (${sampleList(audit.untrackedSkills.map(s => s.id))})`);
+      parts.push(`${audit.untrackedSkills.length} untracked (${formatSampleList(audit.untrackedSkills, 4, s => s.id)})`);
     }
     if (audit.invalidEntries.length > 0) {
-      parts.push(`${audit.invalidEntries.length} messy (${sampleList(audit.invalidEntries.map(e => `${e.name}:${e.reason}`))})`);
+      parts.push(`${audit.invalidEntries.length} messy (${formatSampleList(audit.invalidEntries, 4, e => `${e.name}:${e.reason}`)})`);
     }
     addCheck({
       id: 'skills.hygiene',
@@ -175,7 +170,7 @@ function addHostChecks(addCheck, cfg, ledger, repoInitialized) {
       id: 'hosts.extensions',
       title: 'Host extensions',
       status: 'fail',
-      detail: `${conflicts.length} unmanaged conflict(s): ${sampleList(conflicts.map(i => `${i.host}/${i.id}`))}`,
+      detail: `${conflicts.length} unmanaged conflict(s): ${formatSampleList(conflicts, 4, i => `${i.host}/${i.id}`)}`,
       fix: 'agear apply --dry-run',
     });
   } else if (pending.length > 0) {
@@ -183,7 +178,7 @@ function addHostChecks(addCheck, cfg, ledger, repoInitialized) {
       id: 'hosts.extensions',
       title: 'Host extensions',
       status: 'warn',
-      detail: `${pending.length} pending projection(s): ${sampleList(pending.map(i => `${i.host}/${i.id} (${i.status})`))}`,
+      detail: `${pending.length} pending projection(s): ${formatSampleList(pending, 4, i => `${i.host}/${i.id} (${i.status})`)}`,
       fix: 'agear apply',
     });
   } else {
@@ -213,7 +208,7 @@ function addSkillProjectionCheck(addCheck, cfg, ledger) {
       id: 'skills.projection',
       title: 'Skill projections',
       status: 'fail',
-      detail: `${conflicts.length} unmanaged conflict(s): ${sampleList(conflicts.map(c => c.id))}`,
+      detail: `${conflicts.length} unmanaged conflict(s): ${formatSampleList(conflicts, 4, c => c.id)}`,
       fix: 'agear apply --dry-run',
     });
   } else if (pending.length > 0) {
@@ -221,7 +216,7 @@ function addSkillProjectionCheck(addCheck, cfg, ledger) {
       id: 'skills.projection',
       title: 'Skill projections',
       status: 'warn',
-      detail: `${pending.length} pending skill projection(s): ${sampleList(pending.map(s => `${s.id} (${s.status})`))}`,
+      detail: `${pending.length} pending skill projection(s): ${formatSampleList(pending, 4, s => `${s.id} (${s.status})`)}`,
       fix: 'agear apply',
     });
   } else if (adoptable.length > 0) {
@@ -229,7 +224,7 @@ function addSkillProjectionCheck(addCheck, cfg, ledger) {
       id: 'skills.projection',
       title: 'Skill projections',
       status: 'warn',
-      detail: `${adoptable.length} adoptable local skill(s): ${sampleList(adoptable.map(s => s.id))}`,
+      detail: `${adoptable.length} adoptable local skill(s): ${formatSampleList(adoptable, 4, s => s.id)}`,
       fix: 'agear apply --adopt',
     });
   } else if (legacy.length > 0) {
@@ -237,7 +232,7 @@ function addSkillProjectionCheck(addCheck, cfg, ledger) {
       id: 'skills.projection',
       title: 'Skill projections',
       status: 'warn',
-      detail: `${legacy.length} legacy v1 symlink(s): ${sampleList(legacy.map(s => s.id))}`,
+      detail: `${legacy.length} legacy v1 symlink(s): ${formatSampleList(legacy, 4, s => s.id)}`,
       fix: 'agear apply --migrate-legacy',
     });
   } else {
@@ -256,66 +251,67 @@ function addProjectChecks(addCheck, cfg, ledger, onboarding) {
   const projectReports = inspectProjects(cfg.repoPath, cfg, ledger);
   const missingLocal = projectReports.filter(pr => pr.missingLocalDir);
   const missingRepo = projectReports.filter(pr => pr.missingInRepo);
-  const conflicts = projectReports.flatMap(pr =>
-    pr.items.filter(i => i.status === 'unmanaged-conflict').map(i => `${pr.name}/${i.id}`)
+  const collectItems = statuses => projectReports.flatMap(pr =>
+    pr.items.filter(i => statuses.includes(i.status)).map(i => `${pr.name}/${i.id}`)
   );
-  const localModified = projectReports.flatMap(pr =>
-    pr.items.filter(i => i.status === 'local-modified').map(i => `${pr.name}/${i.id}`)
-  );
-  const needsApply = projectReports.flatMap(pr =>
-    pr.items.filter(i => ['needs-copy', 'needs-update', 'stale-removed'].includes(i.status)).map(i => `${pr.name}/${i.id}`)
-  );
-  const needsAdopt = projectReports.flatMap(pr =>
-    pr.items.filter(i => ['adoptable', 'adoptable-symlink', 'legacy-dir-symlink'].includes(i.status)).map(i => `${pr.name}/${i.id}`)
-  );
+  const conflicts = collectItems(['unmanaged-conflict']);
+  const localModified = collectItems(['local-modified']);
+  const needsApply = collectItems(['needs-copy', 'needs-update', 'stale-removed']);
+  const needsAdopt = collectItems(['adoptable', 'adoptable-symlink', 'legacy-dir-symlink']);
 
+  const projectIssues = [];
   if (missingLocal.length > 0) {
-    addCheck({
-      id: 'projects.bound',
-      title: 'Bound projects',
-      status: 'fail',
-      detail: `Missing local directory for ${sampleList(missingLocal.map(p => `${p.name} (${p.localDir})`))}`,
+    projectIssues.push({
+      severity: 'fail',
+      detail: `Missing local directory for ${formatSampleList(missingLocal, 4, p => `${p.name} (${p.localDir})`)}`,
       fix: `agear project bind ${missingLocal[0].name} <local-dir>`,
     });
-  } else if (conflicts.length > 0) {
-    addCheck({
-      id: 'projects.bound',
-      title: 'Bound projects',
-      status: 'fail',
-      detail: `${conflicts.length} project conflict(s): ${sampleList(conflicts)}`,
+  }
+  if (conflicts.length > 0) {
+    projectIssues.push({
+      severity: 'fail',
+      detail: `${conflicts.length} project conflict(s): ${formatSampleList(conflicts, 4)}`,
       fix: 'agear apply --dry-run',
     });
-  } else if (localModified.length > 0) {
-    addCheck({
-      id: 'projects.bound',
-      title: 'Bound projects',
-      status: 'warn',
-      detail: `${localModified.length} unharvested local edit(s): ${sampleList(localModified)}`,
+  }
+  if (localModified.length > 0) {
+    projectIssues.push({
+      severity: 'warn',
+      detail: `${localModified.length} unharvested local edit(s): ${formatSampleList(localModified, 4)}`,
       fix: 'agear sync',
     });
-  } else if (needsApply.length > 0) {
-    addCheck({
-      id: 'projects.bound',
-      title: 'Bound projects',
-      status: 'warn',
-      detail: `${needsApply.length} pending projection(s): ${sampleList(needsApply)}`,
+  }
+  if (needsApply.length > 0) {
+    projectIssues.push({
+      severity: 'warn',
+      detail: `${needsApply.length} pending projection(s): ${formatSampleList(needsApply, 4)}`,
       fix: 'agear apply',
     });
-  } else if (needsAdopt.length > 0) {
-    addCheck({
-      id: 'projects.bound',
-      title: 'Bound projects',
-      status: 'warn',
-      detail: `${needsAdopt.length} adoptable item(s): ${sampleList(needsAdopt)}`,
+  }
+  if (needsAdopt.length > 0) {
+    projectIssues.push({
+      severity: 'warn',
+      detail: `${needsAdopt.length} adoptable item(s): ${formatSampleList(needsAdopt, 4)}`,
       fix: 'agear apply --adopt',
     });
-  } else if (missingRepo.length > 0) {
+  }
+  if (missingRepo.length > 0) {
+    projectIssues.push({
+      severity: 'warn',
+      detail: `Bound project(s) missing in repo: ${formatSampleList(missingRepo, 4, p => p.name)}`,
+      fix: `agear project unbind ${missingRepo[0].name}`,
+    });
+  }
+
+  if (projectIssues.length > 0) {
+    const status = projectIssues.some(i => i.severity === 'fail') ? 'fail' : 'warn';
+    const fixes = [...new Set(projectIssues.map(i => i.fix))];
     addCheck({
       id: 'projects.bound',
       title: 'Bound projects',
-      status: 'warn',
-      detail: `Bound project(s) missing in repo: ${sampleList(missingRepo.map(p => p.name))}`,
-      fix: `agear project unbind ${missingRepo[0].name}`,
+      status,
+      detail: projectIssues.map(i => i.detail).join('; '),
+      fix: fixes.join('; '),
     });
   } else {
     addCheck({
@@ -334,7 +330,7 @@ function addProjectChecks(addCheck, cfg, ledger, onboarding) {
       id: 'projects.unbound',
       title: 'Unbound repo projects',
       status: 'warn',
-      detail: `${unbound.length} repo project(s) not bound locally: ${sampleList(unbound.map(p => p.name))}`,
+      detail: `${unbound.length} repo project(s) not bound locally: ${formatSampleList(unbound, 4, p => p.name)}`,
       fix: unbound.length === 1
         ? `agear project bind ${unbound[0].name} <local-dir>`
         : 'agear project bind <name> <local-dir>',
@@ -433,6 +429,16 @@ function addRuntimeChecks(addCheck, opts) {
   return gitInstalled;
 }
 
+function remoteAuthFix(remoteUrl) {
+  if (isHttpsGitHubUrl(remoteUrl)) {
+    return 'gh auth login';
+  }
+  if (/^(?:ssh:\/\/|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:)/u.test(remoteUrl)) {
+    return 'Check SSH key configuration (ssh -T) or run `agear config set remote <git-url>`';
+  }
+  return 'Configure Git credentials for this HTTPS host or switch to an SSH remote (`agear config set remote <git-url>`)';
+}
+
 function addWorkspaceAndRemoteChecks(addCheck, cfg, opts) {
   const branch = currentBranch(cfg.repoPath);
   addCheck({
@@ -490,17 +496,12 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts) {
       });
     } catch (error) {
       const authErr = isGitAuthError(error.message, remoteUrl);
-      const sshHint = /^(?:ssh:\/\/|[A-Za-z0-9._-]+@)/u.test(remoteUrl)
-        ? 'Check SSH key configuration (ssh -T) or run `agear config set remote <git-url>`'
-        : 'gh auth login';
       addCheck({
         id: 'workspace.remote',
         title: 'Git remote',
         status: 'fail',
         detail: `Remote unreachable (${remoteUrl}): ${error.message.split('\n')[0]}`,
-        fix: authErr
-          ? (isHttpsGitHubUrl(remoteUrl) ? 'gh auth login' : sshHint)
-          : 'agear config set remote <git-url>',
+        fix: authErr ? remoteAuthFix(remoteUrl) : 'agear config set remote <git-url>',
       });
     }
   }
@@ -590,11 +591,16 @@ export function runDoctor(opts = {}) {
     addWorkspaceAndRemoteChecks(addCheck, cfg, opts);
 
     const ledger = loadApplied();
+    const onboardingOpts = {
+      env: opts.env,
+      secretsFile: opts.secretsFile,
+      checkGhAuth: opts.checkGhAuth,
+    };
     let onboarding;
     try {
-      onboarding = inspectOnboarding(cfg, cfg.repoPath, { env: opts.env, secretsFile: opts.secretsFile });
+      onboarding = inspectOnboarding(cfg, cfg.repoPath, onboardingOpts);
     } catch {
-      onboarding = inspectOnboarding(cfg, null, { env: opts.env, secretsFile: opts.secretsFile });
+      onboarding = inspectOnboarding(cfg, null, onboardingOpts);
     }
 
     addHostChecks(addCheck, cfg, ledger, true);

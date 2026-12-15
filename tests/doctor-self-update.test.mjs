@@ -73,7 +73,7 @@ process.exit(1);
   return binPath;
 }
 
-function createFakeGit(dir, { remoteMap = {}, logFile, requireAuthFor = [] } = {}) {
+function createFakeGit(dir, { remoteMap = {}, logFile, requireAuthFor = [], failWith = {} } = {}) {
   mkdirSync(dir, { recursive: true });
   const binPath = join(dir, 'git');
   const script = `#!/usr/bin/env node
@@ -84,6 +84,7 @@ const REAL_GIT = ${JSON.stringify(REAL_GIT)};
 const REMOTE_MAP = ${JSON.stringify(remoteMap)};
 const LOG_FILE = ${JSON.stringify(logFile || null)};
 const REQUIRE_AUTH_FOR = ${JSON.stringify(requireAuthFor)};
+const FAIL_WITH = ${JSON.stringify(failWith)};
 
 const argv = process.argv.slice(2);
 if (LOG_FILE) {
@@ -152,6 +153,13 @@ function checkAuth(targetUrl) {
 }
 
 const isNetworkCmd = ['clone', 'ls-remote', 'fetch', 'push', 'pull'].includes(subcmd);
+const failUrl = isNetworkCmd ? findTargetUrl(FAIL_WITH) : null;
+if (failUrl) {
+  const spec = FAIL_WITH[failUrl];
+  if (spec.stderr) process.stderr.write(spec.stderr);
+  if (spec.stdout) process.stdout.write(spec.stdout);
+  process.exit(spec.status ?? 128);
+}
 const mappedUrl = isNetworkCmd ? findTargetUrl(REMOTE_MAP) : null;
 if (mappedUrl) {
   if (!checkAuth(mappedUrl)) {
@@ -779,4 +787,125 @@ test('agear doctor flags host extension conflicts, bound project local-modified/
   const mergeCheck = mergeDiag.checks.find(c => c.id === 'workspace.merge');
   assert.equal(mergeCheck.status, 'fail');
   assert.match(mergeCheck.fix, /agear sync --continue/);
+});
+
+test('agear doctor recommends Git credentials or SSH instead of gh auth login for non-GitHub HTTPS auth failures', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-doctor-nongh-auth-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  const gitlabUrl = 'https://gitlab.com/team/agear-sync.git';
+  const sshUrl = 'git@gitlab.com:team/agear-sync.git';
+
+  const fakeGit = createFakeGit(join(root, 'git-bin'), {
+    failWith: {
+      [gitlabUrl]: {
+        status: 128,
+        stderr: `fatal: Authentication failed for '${gitlabUrl}'\n`,
+      },
+      [sshUrl]: {
+        status: 128,
+        stderr: 'git@gitlab.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n',
+      },
+    },
+  });
+
+  const env = baseMachineEnv(home, {
+    AGEAR_GH_BIN: '/nonexistent/gh',
+    AGEAR_GIT_BIN: fakeGit,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: join(root, 'empty.gitconfig'),
+  });
+  withIsolatedEnv(t, env);
+
+  await runCli(['init']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  spawnSync(REAL_GIT, ['-C', repo, 'remote', 'add', 'origin', gitlabUrl], { stdio: 'ignore' });
+
+  const gitlabDiag = JSON.parse(await runCli(['doctor', '--json'], { noExitCode: true }));
+  assert.equal(gitlabDiag.ok, false);
+  const remoteCheck = gitlabDiag.checks.find(c => c.id === 'workspace.remote');
+  assert.equal(remoteCheck.status, 'fail');
+  assert.doesNotMatch(remoteCheck.fix, /gh auth login/i);
+  assert.match(remoteCheck.fix, /credentials?/i);
+  assert.match(remoteCheck.fix, /SSH|agear config set remote/i);
+
+  const gitlabText = await runCli(['doctor'], { noExitCode: true });
+  assert.doesNotMatch(gitlabText, /gh auth login/i);
+  assert.match(gitlabText, /credentials?/i);
+
+  // SSH remote continues to recommend checking SSH keys
+  spawnSync(REAL_GIT, ['-C', repo, 'remote', 'set-url', 'origin', sshUrl], { stdio: 'ignore' });
+  const sshDiag = JSON.parse(await runCli(['doctor', '--json'], { noExitCode: true }));
+  const sshCheck = sshDiag.checks.find(c => c.id === 'workspace.remote');
+  assert.equal(sshCheck.status, 'fail');
+  assert.doesNotMatch(sshCheck.fix, /gh auth login/i);
+  assert.match(sshCheck.fix, /SSH key/i);
+});
+
+test('agear doctor reports all applicable bound-project issues across mixed severities while keeping highest status', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-doctor-multi-proj-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const alphaDir = join(root, 'alpha-local');
+  const betaDir = join(root, 'beta-local');
+  const gammaDir = join(root, 'gamma-local');
+  const deltaDir = join(root, 'delta-local');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(alphaDir, { recursive: true });
+  mkdirSync(betaDir, { recursive: true });
+  mkdirSync(gammaDir, { recursive: true });
+  mkdirSync(deltaDir, { recursive: true });
+
+  withIsolatedEnv(t, baseMachineEnv(home));
+  await runCli(['init']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+
+  mkdirSync(join(repo, 'projects', 'AlphaProj', 'files'), { recursive: true });
+  writeFileSync(join(repo, 'projects', 'AlphaProj', 'files', 'AGENTS.md'), '# Alpha\n');
+  mkdirSync(join(repo, 'projects', 'BetaProj', 'files'), { recursive: true });
+  writeFileSync(join(repo, 'projects', 'BetaProj', 'files', 'AGENTS.md'), '# Beta v1\n');
+
+  await runCli(['project', 'bind', 'AlphaProj', alphaDir]);
+  await runCli(['project', 'bind', 'BetaProj', betaDir]);
+  await runCli(['apply']);
+
+  // Create mixed fail + warn issues across four bound projects:
+  // 1) AlphaProj: missing local dir (fail)
+  rmSync(alphaDir, { recursive: true, force: true });
+  // 2) BetaProj: local-modified edit (warn)
+  writeFileSync(join(betaDir, 'AGENTS.md'), '# Beta local edit\n');
+  // 3) GammaProj: pending copy (warn)
+  mkdirSync(join(repo, 'projects', 'GammaProj', 'files'), { recursive: true });
+  writeFileSync(join(repo, 'projects', 'GammaProj', 'files', 'AGENTS.md'), '# Gamma\n');
+  await runCli(['project', 'bind', 'GammaProj', gammaDir]);
+  // 4) DeltaProj: bound locally but missing in repo (warn)
+  await runCli(['project', 'bind', 'DeltaProj', deltaDir]);
+
+  const diag = JSON.parse(await runCli(['doctor', '--no-fetch', '--json'], { noExitCode: true }));
+  assert.equal(diag.ok, false);
+  const projCheck = diag.checks.find(c => c.id === 'projects.bound');
+  assert.equal(projCheck.status, 'fail');
+  assert.match(projCheck.detail, /AlphaProj/);
+  assert.match(projCheck.detail, /BetaProj\/AGENTS\.md/);
+  assert.match(projCheck.detail, /GammaProj\/AGENTS\.md/);
+  assert.match(projCheck.detail, /DeltaProj/);
+  assert.match(projCheck.fix, /agear project bind AlphaProj/);
+  assert.match(projCheck.fix, /agear sync/);
+  assert.match(projCheck.fix, /agear apply/);
+  assert.match(projCheck.fix, /agear project unbind DeltaProj/);
+
+  // Also verify unmanaged-conflict (fail) + local-modified (warn) both surface together
+  mkdirSync(alphaDir, { recursive: true });
+  writeFileSync(join(repo, 'projects', 'AlphaProj', 'files', 'AGENTS.md'), '# Alpha repo edit\n');
+  writeFileSync(join(alphaDir, 'AGENTS.md'), '# Alpha conflicting local edit\n');
+  const conflictDiag = JSON.parse(await runCli(['doctor', '--no-fetch', '--json'], { noExitCode: true }));
+  const conflictProjCheck = conflictDiag.checks.find(c => c.id === 'projects.bound');
+  assert.equal(conflictProjCheck.status, 'fail');
+  assert.match(conflictProjCheck.detail, /AlphaProj\/AGENTS\.md/);
+  assert.match(conflictProjCheck.detail, /BetaProj\/AGENTS\.md/);
+  assert.match(conflictProjCheck.fix, /agear apply --dry-run/);
+  assert.match(conflictProjCheck.fix, /agear sync/);
 });

@@ -2,7 +2,7 @@ import { discoverRepoProjects } from '../hosts/projects.mjs';
 import { knownSkillTargets } from './config.mjs';
 import { buildEnvLookup, evaluateProfile, loadAllEnvProfiles } from './env.mjs';
 import { isGitRepo } from './git.mjs';
-import { icon, style } from './ui.mjs';
+import { formatSampleList, icon, style } from './ui.mjs';
 
 function isApplicableEnvScope(scope, boundProjects) {
   if (scope === 'global') return true;
@@ -74,11 +74,12 @@ export function formatOnboardingNotices(radar, { includeTargets = true, includeP
   }
 
   if (includeProjects && radar.unboundProjects.length > 0) {
-    const maxListed = 8;
-    const sample = radar.unboundProjects.slice(0, maxListed).map(p => style.bold(p.name)).join(style.dim(', '));
-    const more = radar.unboundProjects.length > maxListed ? style.dim(` (+${radar.unboundProjects.length - maxListed} more)`) : '';
+    const sample = formatSampleList(radar.unboundProjects, 8, p => style.bold(p.name), {
+      separator: style.dim(', '),
+      dimMore: true,
+    });
     lines.push(
-      `${icon.warn()} ${style.yellow(`Unbound repo project(s) (${radar.unboundProjects.length}):`)} ${sample}${more}`
+      `${icon.warn()} ${style.yellow(`Unbound repo project(s) (${radar.unboundProjects.length}):`)} ${sample}`
     );
     if (radar.unboundProjects.length === 1) {
       lines.push(

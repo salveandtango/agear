@@ -439,3 +439,70 @@ test('two-sided edits protect both repo and local bound-project copies across st
   assert.match(readFileSync(join(localProj, '.agents', 'skills', 'dual-skill', 'SKILL.md'), 'utf8'), /Agents edit/);
   assert.match(readFileSync(join(localProj, '.claude', 'skills', 'dual-skill', 'SKILL.md'), 'utf8'), /Claude edit/);
 });
+
+test('apply cleans up legacy external skills.json under custom AGEAR_REPO and Windows backslash paths without touching unrelated skills.json', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-custom-repo-skills-json-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const customRepo = join(root, 'my-custom-sync-store');
+  const localCustom = join(root, 'proj-custom');
+  const localCustomWin = join(root, 'proj-custom-win');
+  const localLegacyWin = join(root, 'proj-legacy-win');
+  const localUnrelated = join(root, 'proj-unrelated');
+
+  for (const dir of [home, localCustom, localCustomWin, localLegacyWin, localUnrelated]) {
+    mkdirSync(join(dir, '.agents'), { recursive: true });
+  }
+
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    AGEAR_REPO: customRepo,
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+
+  await runCli(['init']);
+  for (const [name, localDir] of [
+    ['CustomProj', localCustom],
+    ['CustomWinProj', localCustomWin],
+    ['LegacyWinProj', localLegacyWin],
+    ['UnrelatedProj', localUnrelated],
+  ]) {
+    mkdirSync(join(customRepo, 'projects', name, 'files'), { recursive: true });
+    writeFileSync(join(customRepo, 'projects', name, 'files', 'AGENTS.md'), `# ${name}\n`);
+    await runCli(['project', 'bind', name, localDir]);
+  }
+
+  writeFileSync(
+    join(localCustom, '.agents', 'skills.json'),
+    JSON.stringify({ entries: [{ path: join(customRepo, 'projects', 'CustomProj', 'skills', 's1') }] })
+  );
+  writeFileSync(
+    join(localCustomWin, '.agents', 'skills.json'),
+    JSON.stringify({ entries: [{ path: `${customRepo.replaceAll('/', '\\')}\\projects\\CustomWinProj\\skills\\s1` }] })
+  );
+  writeFileSync(
+    join(localLegacyWin, '.agents', 'skills.json'),
+    JSON.stringify({ entries: [{ path: 'C:\\Users\\dev\\.local\\state\\agear\\repo\\projects\\LegacyWinProj\\skills\\s1' }] })
+  );
+  writeFileSync(
+    join(localUnrelated, '.agents', 'skills.json'),
+    JSON.stringify({ entries: [{ path: '/some/unrelated/workspace/skills/s1' }] })
+  );
+
+  const dryOut = await runCli(['apply', '--dry-run']);
+  assert.match(dryOut, /remove-external-skills-json/);
+  assert.equal(existsSync(join(localCustom, '.agents', 'skills.json')), true);
+
+  await runCli(['apply']);
+  assert.equal(existsSync(join(localCustom, '.agents', 'skills.json')), false);
+  assert.equal(existsSync(join(localCustomWin, '.agents', 'skills.json')), false);
+  assert.equal(existsSync(join(localLegacyWin, '.agents', 'skills.json')), false);
+  assert.equal(existsSync(join(localUnrelated, '.agents', 'skills.json')), true);
+});
