@@ -7,8 +7,9 @@ export const ENV_KEY_RE = /^[A-Z][A-Z0-9_]*$/;
 export const SECRET_KEY_HEURISTIC_RE = /(TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PAT|PRIVATE_KEY|CREDENTIAL)/i;
 
 export function secretsEnvFile() {
-  if (process.env.AGENT_SYNC_SECRETS_FILE) {
-    return resolve(process.env.AGENT_SYNC_SECRETS_FILE);
+  const envFile = process.env.AGEAR_SECRETS_FILE || process.env.AGENT_SYNC_SECRETS_FILE;
+  if (envFile) {
+    return resolve(envFile);
   }
   return join(configDir(), 'secrets.env');
 }
@@ -62,7 +63,7 @@ export function writeEnvFile(filePath, entries) {
     // ignore on platforms without POSIX mode support
   }
   const lines = [
-    '# Managed by agent-sync env (local machine only — NEVER commit to Git)',
+    '# Managed by agear env (local machine only — NEVER commit to Git)',
     ...Object.keys(entries)
       .filter((k) => ENV_KEY_RE.test(k) && entries[k] !== undefined && entries[k] !== null)
       .sort()
@@ -89,7 +90,7 @@ export function setSecretVar(key, value, filePath = secretsEnvFile()) {
     throw new Error(`Invalid environment variable name "${key}". Expected uppercase identifier like MY_API_TOKEN.`);
   }
   if (typeof value !== 'string' || !value.length) {
-    throw new Error(`Refusing to save an empty value for "${key}". Use \`agent-sync env unset ${key}\` to remove it.`);
+    throw new Error(`Refusing to save an empty value for "${key}". Use \`agear env unset ${key}\` to remove it.`);
   }
   if (/[\r\n\0]/.test(value)) {
     throw new Error(`Value for "${key}" must be a single line without NUL or newline characters.`);
@@ -195,7 +196,7 @@ export function buildEnvLookup(options = {}) {
         return { present: true, source: 'env' };
       }
       if (primary[key] && String(primary[key]).trim().length > 0) {
-        return { present: true, source: 'agent-sync' };
+        return { present: true, source: 'agear' };
       }
       return { present: false, source: null };
     },
@@ -235,6 +236,6 @@ export function evaluateProfile(profile, lookup) {
     missingOptional: missingOptional.map((i) => i.key),
     missingSecrets: missingSecrets.map((i) => i.key),
     missingNonSecrets: missingNonSecrets.map((i) => i.key),
-    setupCommand: missingRequired.length ? `agent-sync env setup ${profile.id}` : null,
+    setupCommand: missingRequired.length ? `agear env setup ${profile.id}` : null,
   };
 }

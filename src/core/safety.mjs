@@ -13,7 +13,9 @@ export const SECRET_RULES = [
   { name: 'generic-secret', pattern: /(?:api[_-]?key|client[_-]?secret|access[_-]?token|auth[_-]?token|password)\s*[:=]\s*["'][^\s"'<>]{16,}["']/iu },
 ];
 
-export const ALLOW_MARKER = 'agent-sync:allow-secret';
+export const ALLOW_MARKER = 'agear:allow-secret';
+export const LEGACY_ALLOW_MARKER = 'agent-sync:allow-secret';
+const ALLOW_MARKERS = [ALLOW_MARKER, LEGACY_ALLOW_MARKER];
 
 export const IGNORED_DIR_NAMES = new Set(['.git', 'node_modules', '.DS_Store', '__pycache__', '.pytest_cache', '.mypy_cache']);
 
@@ -47,7 +49,7 @@ export function scanBufferForSecrets(relativePath, buf) {
   const lines = text.split(/\r?\n/u);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (line.includes(ALLOW_MARKER)) continue;
+    if (ALLOW_MARKERS.some(marker => line.includes(marker))) continue;
     for (const rule of SECRET_RULES) {
       if (rule.pattern.test(line)) {
         findings.push({ file: relativePath, line: i + 1, rule: rule.name });

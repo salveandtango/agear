@@ -11,17 +11,27 @@ function makeMachineEnv(home) {
     HOME: home,
     XDG_CONFIG_HOME: join(home, '.config'),
     XDG_STATE_HOME: join(home, '.local', 'state'),
+    AGEAR_REPO: undefined,
+    AGEAR_SKILLS_DIR: undefined,
+    AGEAR_SECRETS_FILE: undefined,
+    AGENT_SYNC_REPO: undefined,
+    AGENT_SYNC_SKILLS_DIR: undefined,
+    AGENT_SYNC_SECRETS_FILE: undefined,
     OMP_BIN: '/nonexistent/omp',
     PI_BIN: '/nonexistent/pi',
     DSH_BIN: '/nonexistent/dsh',
     CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
   };
 }
 
 async function asMachine(envOverrides, fn) {
   const keys = Object.keys(envOverrides);
   const prev = Object.fromEntries(keys.map(k => [k, process.env[k]]));
-  Object.assign(process.env, envOverrides);
+  for (const [k, v] of Object.entries(envOverrides)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
   try {
     return await fn();
   } finally {
@@ -33,7 +43,7 @@ async function asMachine(envOverrides, fn) {
 }
 
 test('E2E two-machine Git sync: editable push/pull, auto-merge, AI conflict resolution, secret block, and delete sync', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-sync-e2e-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-e2e-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const remote = join(root, 'remote.git');
@@ -50,7 +60,7 @@ test('E2E two-machine Git sync: editable push/pull, auto-merge, AI conflict reso
   await asMachine(envA, async () => {
     const initOut = await runCli(['init', remote]);
     assert.match(initOut, /Workspace/);
-    const skillDir = join(homeA, '.local', 'state', 'agent-sync', 'repo', 'skills', 'demo-skill');
+    const skillDir = join(homeA, '.local', 'state', 'agear', 'repo', 'skills', 'demo-skill');
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: demo-skill\n---\n# Demo\nLine A\nLine B\nLine C\nLine D\nLine E\n');
     const syncOut = await runCli(['sync']);
@@ -110,7 +120,7 @@ test('E2E two-machine Git sync: editable push/pull, auto-merge, AI conflict reso
     const logs = [];
     const mockAi = () => [
       'Combined both A and B edits on Line B.',
-      '<<<AGENT_SYNC_MERGED_START>>>',
+      '<<<AGEAR_MERGED_START>>>',
       '---',
       'name: demo-skill',
       '---',
@@ -121,7 +131,7 @@ test('E2E two-machine Git sync: editable push/pull, auto-merge, AI conflict reso
       'Line D',
       'Line E (from B)',
       '',
-      '<<<AGENT_SYNC_MERGED_END>>>',
+      '<<<AGEAR_MERGED_END>>>',
     ].join('\n');
 
     // First: reject proposal ('n') -> leaves conflict, then --abort restores cleanly
@@ -158,7 +168,7 @@ test('E2E two-machine Git sync: editable push/pull, auto-merge, AI conflict reso
 
   // 8. Delete propagation: A deletes skill -> sync -> B syncs -> B's symlink is pruned!
   await asMachine(envA, async () => {
-    rmSync(join(homeA, '.local', 'state', 'agent-sync', 'repo', 'skills', 'demo-skill'), { recursive: true, force: true });
+    rmSync(join(homeA, '.local', 'state', 'agear', 'repo', 'skills', 'demo-skill'), { recursive: true, force: true });
     const out = await runCli(['sync']);
     assert.match(out, /skill\/demo-skill: unlink/);
     assert.equal(existsSync(join(homeA, '.agents', 'skills', 'demo-skill')), false);

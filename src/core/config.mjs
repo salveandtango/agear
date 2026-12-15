@@ -24,18 +24,34 @@ export function userHome() {
   return process.env.HOME ? resolve(process.env.HOME) : homedir();
 }
 
-export function configDir() {
-  const base = process.env.XDG_CONFIG_HOME
+export function xdgConfigBase() {
+  return process.env.XDG_CONFIG_HOME
     ? resolve(process.env.XDG_CONFIG_HOME)
     : join(userHome(), '.config');
-  return join(base, 'agent-sync');
+}
+
+export function xdgStateBase() {
+  return process.env.XDG_STATE_HOME
+    ? resolve(process.env.XDG_STATE_HOME)
+    : join(userHome(), '.local', 'state');
+}
+
+function resolveBrandDir(base, markerFiles) {
+  const preferred = join(base, 'agear');
+  if (existsSync(preferred)) return preferred;
+  const legacy = join(base, 'agent-sync');
+  if (markerFiles.some(name => existsSync(join(legacy, name)))) {
+    return legacy;
+  }
+  return preferred;
+}
+
+export function configDir() {
+  return resolveBrandDir(xdgConfigBase(), ['v2-config.json', 'secrets.env']);
 }
 
 export function stateDir() {
-  const base = process.env.XDG_STATE_HOME
-    ? resolve(process.env.XDG_STATE_HOME)
-    : join(userHome(), '.local', 'state');
-  return join(base, 'agent-sync');
+  return resolveBrandDir(xdgStateBase(), ['repo', 'v2-applied.json']);
 }
 
 export function configFile() {
@@ -51,8 +67,9 @@ export function defaultRepoDir() {
 }
 
 export function skillsTargetDir() {
-  if (process.env.AGENT_SYNC_SKILLS_DIR) {
-    return resolve(process.env.AGENT_SYNC_SKILLS_DIR);
+  const envDir = process.env.AGEAR_SKILLS_DIR || process.env.AGENT_SYNC_SKILLS_DIR;
+  if (envDir) {
+    return resolve(envDir);
   }
   return join(userHome(), '.agents', 'skills');
 }
@@ -133,7 +150,7 @@ export function loadConfig() {
     try {
       stored = JSON.parse(readFileSync(file, 'utf8'));
     } catch (error) {
-      throw new Error(`Invalid agent-sync config at ${file}: ${error.message}`);
+      throw new Error(`Invalid agear config at ${file}: ${error.message}`);
     }
   }
   const merged = {
@@ -144,7 +161,7 @@ export function loadConfig() {
       ...(stored.ai && typeof stored.ai === 'object' ? stored.ai : {}),
     },
   };
-  const envRepo = process.env.AGENT_SYNC_REPO;
+  const envRepo = process.env.AGEAR_REPO || process.env.AGENT_SYNC_REPO;
   const repoPath = envRepo
     ? resolve(expandHome(envRepo))
     : merged.repoPath

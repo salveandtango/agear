@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 const major = Number(process.versions.node.split('.')[0]);
 if (major < 24) {
-  console.error(`agent-sync requires Node.js 24 or later (found ${process.versions.node}).`);
+  console.error(`agear requires Node.js 24 or later (found ${process.versions.node}).`);
   process.exit(1);
 }
 
@@ -13,6 +13,6 @@ try {
   if (output) console.log(output);
 } catch (error) {
   const msg = error instanceof Error ? error.message : String(error);
-  console.error(`${icon.err()} ${style.boldRed('agent-sync:')} ${msg}`);
+  console.error(`${icon.err()} ${style.boldRed('agear:')} ${msg}`);
   process.exitCode = 1;
 }

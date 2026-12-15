@@ -20,11 +20,11 @@ import { runSync } from './sync.mjs';
 export function runAddSkill(args, opts = {}) {
   const cfg = loadConfig();
   if (!isGitRepo(cfg.repoPath)) {
-    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agent-sync init\` first.`);
+    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`);
   }
   const [repoSpec] = args;
   if (!repoSpec) {
-    throw new Error('Usage: agent-sync add <owner/repo | git-url> [--subpath <dir>] [--name <id>] [--ref <branch>] [--no-apply]');
+    throw new Error('Usage: agear add <owner/repo | git-url> [--subpath <dir>] [--name <id>] [--ref <branch>] [--no-apply]');
   }
 
   const { source, url } = normalizeRepoSpec(repoSpec);
@@ -93,7 +93,7 @@ export function runAddSkill(args, opts = {}) {
       lines.push('', applied.text);
     }
     lines.push('', callout('Next steps', [
-      `Run ${style.cmd('agent-sync sync')} to push to your personal repo and share with other machines.`,
+      `Run ${style.cmd('agear sync')} to push to your personal repo and share with other machines.`,
     ], 'info'));
     return { text: lines.join('\n'), added, findings };
   } finally {
@@ -105,7 +105,7 @@ export function runAddSkill(args, opts = {}) {
 export async function runUpdateSkills(args, opts = {}) {
   const cfg = loadConfig();
   if (!isGitRepo(cfg.repoPath)) {
-    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agent-sync init\` first.`);
+    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`);
   }
   const upstreams = loadUpstreams(cfg.repoPath);
   const allEntries = Object.entries(upstreams.skills);
@@ -114,8 +114,8 @@ export async function runUpdateSkills(args, opts = {}) {
       text: [
         'No upstream GitHub skills are tracked yet in upstreams.json.',
         'Next:',
-        '  - Import existing GitHub sources from ~/.agents/.skill-lock.json: `agent-sync upstream import-lock`',
-        '  - Or add a GitHub skill directly: `agent-sync add <owner/repo>`',
+        '  - Import existing GitHub sources from ~/.agents/.skill-lock.json: `agear upstream import-lock`',
+        '  - Or add a GitHub skill directly: `agear add <owner/repo>`',
       ].join('\n'),
       updated: [],
       upToDate: [],
@@ -128,7 +128,7 @@ export async function runUpdateSkills(args, opts = {}) {
     selected = [];
     for (const id of args) {
       if (!Object.hasOwn(upstreams.skills, id)) {
-        throw new Error(`Skill "${id}" is not tracked in upstreams.json. Run \`agent-sync upstream list\` to see tracked skills.`);
+        throw new Error(`Skill "${id}" is not tracked in upstreams.json. Run \`agear upstream list\` to see tracked skills.`);
       }
       selected.push([id, upstreams.skills[id]]);
     }
@@ -242,7 +242,7 @@ export async function runUpdateSkills(args, opts = {}) {
           lines.push(`    ${icon.bullet()} ${style.bold(`skill/${item.id}`)} ${style.dim(`(${item.source}: ${item.from} -> ${item.to})`)}`);
         }
         lines.push('', callout('Next steps', [
-          `Run ${style.cmd('agent-sync update')} ${style.dim('(or')} ${style.cmd('agent-sync update <skill-id>')}${style.dim(')')} to pull upstream updates.`,
+          `Run ${style.cmd('agear update')} ${style.dim('(or')} ${style.cmd('agear update <skill-id>')}${style.dim(')')} to pull upstream updates.`,
         ], 'info'));
       } else {
         lines.push(`  ${style.ok('All tracked upstream skills are up to date.')}`);
@@ -282,7 +282,7 @@ export async function runUpdateSkills(args, opts = {}) {
         lines.push('', synced.text);
       } else {
         lines.push('', callout('Next steps', [
-          `Review changes with ${style.cmd(`git -C ${cfg.repoPath} diff`)}, then run ${style.cmd('agent-sync sync')} to push to all your machines.`,
+          `Review changes with ${style.cmd(`git -C ${cfg.repoPath} diff`)}, then run ${style.cmd('agear sync')} to push to all your machines.`,
         ], 'info'));
       }
     }
@@ -296,7 +296,7 @@ export async function runUpdateSkills(args, opts = {}) {
 export function runUpstream(args) {
   const cfg = loadConfig();
   if (!isGitRepo(cfg.repoPath)) {
-    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agent-sync init\` first.`);
+    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`);
   }
   const [sub = 'list', ...rest] = args;
 
@@ -305,7 +305,7 @@ export function runUpstream(args) {
     const entries = Object.entries(upstreams.skills);
     if (!entries.length) {
       return {
-        text: 'No upstream skills tracked yet.\nNext: `agent-sync upstream import-lock` or `agent-sync add <owner/repo>`.',
+        text: 'No upstream skills tracked yet.\nNext: `agear upstream import-lock` or `agear add <owner/repo>`.',
         entries: [],
       };
     }
@@ -315,7 +315,7 @@ export function runUpstream(args) {
         ? `  - ${id}: ${m.source} (archived snapshot)`
         : `  - ${id}: ${m.source} (subpath: ${m.subpath || '.'}, commit: ${m.commit ? m.commit.slice(0, 8) : 'unpinned'})`),
       '',
-      'Next: run `agent-sync update --check` to check GitHub for newer commits.',
+      'Next: run `agear update --check` to check GitHub for newer commits.',
     ];
     return { text: lines.join('\n'), entries };
   }
@@ -331,13 +331,13 @@ export function runUpstream(args) {
     if (skipped.length) {
       lines.push(`Skipped ${skipped.length} entry/entries (${skipped.slice(0, 5).map(s => `${s.id}: ${s.reason}`).join(', ')}${skipped.length > 5 ? ', ...' : ''}).`);
     }
-    lines.push('', 'Next: run `agent-sync update --check` to check for upstream GitHub updates, then `agent-sync sync`.');
+    lines.push('', 'Next: run `agear update --check` to check for upstream GitHub updates, then `agear sync`.');
     return { text: lines.join('\n'), imported, skipped };
   }
 
   if (sub === 'remove' || sub === 'untrack') {
     const id = rest[0];
-    if (!id) throw new Error('Usage: agent-sync upstream remove <skill-id>');
+    if (!id) throw new Error('Usage: agear upstream remove <skill-id>');
     const upstreams = loadUpstreams(cfg.repoPath);
     if (!Object.hasOwn(upstreams.skills, id)) {
       return { text: `Skill "${id}" is not tracked in upstreams.json.` };
@@ -347,5 +347,5 @@ export function runUpstream(args) {
     return { text: `Stopped tracking upstream for "${id}" (local skill files kept).` };
   }
 
-  throw new Error('Usage: agent-sync upstream [list | import-lock [lockfile] | remove <skill-id>]');
+  throw new Error('Usage: agear upstream [list | import-lock [lockfile] | remove <skill-id>]');
 }

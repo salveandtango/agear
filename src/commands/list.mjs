@@ -36,12 +36,12 @@ function summarizeSkillStatus(statuses) {
 export function runList(args, opts = {}) {
   const cfg = loadConfig();
   if (!isGitRepo(cfg.repoPath)) {
-    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agent-sync init\` first.`);
+    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`);
   }
 
   const [scope = 'all'] = args;
   if (!['all', 'skills', 'skill', 'extensions', 'extension'].includes(scope)) {
-    throw new Error('Usage: agent-sync list [skills | extensions] [--host <host>] [--json]');
+    throw new Error('Usage: agear list [skills | extensions] [--host <host>] [--json]');
   }
   const wantSkills = scope === 'all' || scope === 'skills' || scope === 'skill';
   const wantExtensions = scope === 'all' || scope === 'extensions' || scope === 'extension';
@@ -134,7 +134,7 @@ export function runList(args, opts = {}) {
   if (wantSkills) {
     lines.push(`Skills (${skillEntries.length}) · targets: ${cfg.skillTargets.join(', ')}`);
     if (!skillEntries.length) {
-      lines.push('  (none) — run `agent-sync import skills --link` or `agent-sync add <owner/repo>`');
+      lines.push('  (none) — run `agear import skills --link` or `agear add <owner/repo>`');
     } else {
       const nameWidth = Math.min(34, Math.max(12, ...skillEntries.map(s => s.id.length)));
       for (const s of skillEntries) {
@@ -150,7 +150,7 @@ export function runList(args, opts = {}) {
   if (wantExtensions) {
     lines.push(`Extensions (${extensionEntries.length})${opts.host ? ` · host: ${opts.host}` : ''}`);
     if (!extensionEntries.length) {
-      lines.push('  (none) — run `agent-sync import extension <host> <dir>`');
+      lines.push('  (none) — run `agear import extension <host> <dir>`');
     } else {
       for (const e of extensionEntries) {
         const srcTag = e.upstream ? `[${e.upstream}]` : '[local]';

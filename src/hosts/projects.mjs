@@ -182,13 +182,11 @@ function cleanupExternalSkillsJson(localDir, dryRun) {
   try {
     const data = JSON.parse(readFileSync(jsonPath, 'utf8'));
     if (!Array.isArray(data?.entries)) return null;
-    const hasExternalAgentSync = data.entries.some(e =>
-      typeof e?.path === 'string' && e.path.includes('/agent-sync/repo/projects/')
-    );
-    if (!hasExternalAgentSync) return null;
-    const remaining = data.entries.filter(e =>
-      !(typeof e?.path === 'string' && e.path.includes('/agent-sync/repo/projects/'))
-    );
+    const isExternalManagedPath = p =>
+      typeof p === 'string' && (p.includes('/agent-sync/repo/projects/') || p.includes('/agear/repo/projects/'));
+    const hasExternalManaged = data.entries.some(e => isExternalManagedPath(e?.path));
+    if (!hasExternalManaged) return null;
+    const remaining = data.entries.filter(e => !isExternalManagedPath(e?.path));
     if (!dryRun) {
       if (remaining.length === 0 && Object.keys(data).length === 1) {
         rmSync(jsonPath, { force: true });

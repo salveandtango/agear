@@ -113,9 +113,9 @@ export function runInit(opts = {}) {
       auditLines.push(
         `${style.yellow(`Found ${audit.untrackedSkills.length} local skill(s) not yet in the sync repo:`)} ${sample}${more}`,
         `${style.dim('You have two ways to organize them:')}`,
-        `  ${style.bold('A) Bulk import all valid skills:')} ${style.cmd('agent-sync import skills --link')}`,
+        `  ${style.bold('A) Bulk import all valid skills:')} ${style.cmd('agear import skills --link')}`,
         `  ${style.bold('B) Cherry-pick manually:')} copy only the skill folders you want into ${style.path(repoSkillsDir)}`,
-        `     ${style.dim('(each skill folder must contain a SKILL.md file), then run')} ${style.cmd('agent-sync sync')}`
+        `     ${style.dim('(each skill folder must contain a SKILL.md file), then run')} ${style.cmd('agear sync')}`
       );
     }
     if (audit.invalidEntries.length) {
@@ -124,7 +124,7 @@ export function runInit(opts = {}) {
       const more = audit.invalidEntries.length > 5 ? style.dim(` (+${audit.invalidEntries.length - 5} more)`) : '';
       auditLines.push(
         `${style.yellow(`Found ${audit.invalidEntries.length} non-skill / messy entry(s) in local skills dir:`)} ${sample}${more}`,
-        `${style.dim('agent-sync skips entries without SKILL.md, broken symlinks, or invalid folder names.')}`,
+        `${style.dim('agear skips entries without SKILL.md, broken symlinks, or invalid folder names.')}`,
         `${style.dim('Clean them up or move valid skills into')} ${style.path(repoSkillsDir)} ${style.dim('so they stay organized.')}`
       );
     }
@@ -133,15 +133,15 @@ export function runInit(opts = {}) {
 
   const nextLines = [];
   if (action === 'cloned') {
-    nextLines.push(`${style.bold('1.')} Link skills & register host extensions: ${style.cmd('agent-sync apply --adopt --migrate-legacy')}`);
-    nextLines.push(`${style.bold('2.')} Check sync & local directory health:   ${style.cmd('agent-sync status')}`);
+    nextLines.push(`${style.bold('1.')} Link skills & register host extensions: ${style.cmd('agear apply --adopt --migrate-legacy')}`);
+    nextLines.push(`${style.bold('2.')} Check sync & local directory health:   ${style.cmd('agear status')}`);
   } else {
-    nextLines.push(`${style.bold('1.')} Bring in your skills: ${style.cmd('agent-sync import skills --link')} ${style.dim(`(or place folders in ${repoSkillsDir})`)}`);
+    nextLines.push(`${style.bold('1.')} Bring in your skills: ${style.cmd('agear import skills --link')} ${style.dim(`(or place folders in ${repoSkillsDir})`)}`);
     if (!effectiveRemote) {
-      nextLines.push(`${style.bold('2.')} Connect a Git remote: ${style.cmd('agent-sync config set remote <git-url>')}`);
-      nextLines.push(`${style.bold('3.')} Sync & project locally: ${style.cmd('agent-sync sync')}`);
+      nextLines.push(`${style.bold('2.')} Connect a Git remote: ${style.cmd('agear config set remote <git-url>')}`);
+      nextLines.push(`${style.bold('3.')} Sync & project locally: ${style.cmd('agear sync')}`);
     } else {
-      nextLines.push(`${style.bold('2.')} Sync & project locally: ${style.cmd('agent-sync sync')}`);
+      nextLines.push(`${style.bold('2.')} Sync & project locally: ${style.cmd('agear sync')}`);
     }
   }
   lines.push('', callout('Next steps', nextLines, 'info'));

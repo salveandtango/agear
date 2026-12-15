@@ -6,8 +6,12 @@ import { createInterface } from 'node:readline/promises';
 import { formatUnifiedDiff } from '../core/diff.mjs';
 import { isBinaryBuffer } from '../core/safety.mjs';
 
-const START_MARKER = '<<<AGENT_SYNC_MERGED_START>>>';
-const END_MARKER = '<<<AGENT_SYNC_MERGED_END>>>';
+const START_MARKER = '<<<AGEAR_MERGED_START>>>';
+const END_MARKER = '<<<AGEAR_MERGED_END>>>';
+const MERGE_SENTINEL_PAIRS = [
+  [START_MARKER, END_MARKER],
+  ['<<<AGENT_SYNC_MERGED_START>>>', '<<<AGENT_SYNC_MERGED_END>>>'],
+];
 const CONFLICT_MARKER_RE = /^(?:<<<<<<<|=======|>>>>>>>)(?:\s|$)/mu;
 
 export const AI_PROVIDERS = ['omp', 'pi', 'codex'];
@@ -68,14 +72,21 @@ export function buildMergePrompt(stages) {
 
 export function extractMergedContent(rawOutput) {
   const text = String(rawOutput ?? '');
-  const startIdx = text.indexOf(START_MARKER);
-  const endIdx = text.lastIndexOf(END_MARKER);
+  let matched = null;
+  for (const [startMarker, endMarker] of MERGE_SENTINEL_PAIRS) {
+    const startIdx = text.indexOf(startMarker);
+    const endIdx = text.lastIndexOf(endMarker);
+    if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+      matched = { startMarker, startIdx, endIdx };
+      break;
+    }
+  }
   let merged;
   let rationale = '';
 
-  if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
-    rationale = text.slice(0, startIdx).trim();
-    merged = text.slice(startIdx + START_MARKER.length, endIdx);
+  if (matched) {
+    rationale = text.slice(0, matched.startIdx).trim();
+    merged = text.slice(matched.startIdx + matched.startMarker.length, matched.endIdx);
     // Strip the single leading newline immediately after START_MARKER, preserve trailing newline if present.
     if (merged.startsWith('\r\n')) merged = merged.slice(2);
     else if (merged.startsWith('\n')) merged = merged.slice(1);
@@ -129,7 +140,7 @@ export function invokeAiProvider(resolvedProvider, prompt, { timeout = 120_000 }
   }
 
   if (provider === 'codex') {
-    const tmpDir = mkdtempSync(join(tmpdir(), 'agent-sync-codex-merge-'));
+    const tmpDir = mkdtempSync(join(tmpdir(), 'agear-codex-merge-'));
     const outFile = join(tmpDir, 'merged.txt');
     try {
       const args = ['exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'read-only', '-o', outFile];

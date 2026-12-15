@@ -18,17 +18,17 @@ test('ui module emits ANSI styles when FORCE_COLOR=1 and stays plain when disabl
 
   process.env.FORCE_COLOR = '1';
   delete process.env.NO_COLOR;
-  const colored = style.title('agent-sync');
+  const colored = style.title('agear');
   assert.match(colored, /\x1b\[/);
-  assert.equal(stripAnsi(colored), 'agent-sync');
+  assert.equal(stripAnsi(colored), 'agear');
 
   process.env.FORCE_COLOR = '0';
-  const plain = style.title('agent-sync');
-  assert.equal(plain, 'agent-sync');
+  const plain = style.title('agear');
+  assert.equal(plain, 'agear');
 });
 
 test('init, status, import, and apply guide users clearly when local skills dir is messy', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-sync-onboard-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-onboard-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const home = join(root, 'home');
@@ -50,7 +50,9 @@ test('init, status, import, and apply guide users clearly when local skills dir 
   writeFileSync(join(skillsDir, 'README.txt'), 'stray file\n');
 
   const keys = [
-    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR',
+    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME',
+    'AGEAR_REPO', 'AGEAR_SKILLS_DIR', 'AGEAR_SECRETS_FILE',
+    'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR', 'AGENT_SYNC_SECRETS_FILE',
     'OMP_BIN', 'PI_BIN', 'DSH_BIN', 'CODEX_BIN', 'OPENCODE_BIN',
   ];
   const prev = Object.fromEntries(keys.map(k => [k, process.env[k]]));
@@ -64,8 +66,12 @@ test('init, status, import, and apply guide users clearly when local skills dir 
     CODEX_BIN: '/nonexistent/codex',
     OPENCODE_BIN: '/nonexistent/opencode',
   });
+  delete process.env.AGEAR_REPO;
+  delete process.env.AGEAR_SKILLS_DIR;
+  delete process.env.AGEAR_SECRETS_FILE;
   delete process.env.AGENT_SYNC_REPO;
   delete process.env.AGENT_SYNC_SKILLS_DIR;
+  delete process.env.AGENT_SYNC_SECRETS_FILE;
   t.after(() => {
     for (const [k, v] of Object.entries(prev)) {
       if (v === undefined) delete process.env[k];
@@ -80,7 +86,7 @@ test('init, status, import, and apply guide users clearly when local skills dir 
   assert.match(initOut, /random-folder \(missing-SKILL\.md\)/);
   assert.match(initOut, /dead-link \(broken-symlink\)/);
   assert.match(initOut, /README\.txt \(not-a-directory\)/);
-  assert.match(initOut, /agent-sync import skills --link/);
+  assert.match(initOut, /agear import skills --link/);
   assert.match(initOut, /repo\/skills/);
 
   // `status` also audits messy & untracked local skills
@@ -102,7 +108,7 @@ test('init, status, import, and apply guide users clearly when local skills dir 
 });
 
 test('status and apply surface project unmanaged-conflict with dry-run & AI prompt and ignore __pycache__', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-sync-proj-conflict-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-proj-conflict-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const home = join(root, 'home');
@@ -111,7 +117,9 @@ test('status and apply surface project unmanaged-conflict with dry-run & AI prom
   mkdirSync(projectDir, { recursive: true });
 
   const keys = [
-    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR',
+    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME',
+    'AGEAR_REPO', 'AGEAR_SKILLS_DIR', 'AGEAR_SECRETS_FILE',
+    'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR', 'AGENT_SYNC_SECRETS_FILE',
     'OMP_BIN', 'PI_BIN', 'DSH_BIN', 'CODEX_BIN', 'OPENCODE_BIN',
   ];
   const prev = Object.fromEntries(keys.map(k => [k, process.env[k]]));
@@ -125,8 +133,12 @@ test('status and apply surface project unmanaged-conflict with dry-run & AI prom
     CODEX_BIN: '/nonexistent/codex',
     OPENCODE_BIN: '/nonexistent/opencode',
   });
+  delete process.env.AGEAR_REPO;
+  delete process.env.AGEAR_SKILLS_DIR;
+  delete process.env.AGEAR_SECRETS_FILE;
   delete process.env.AGENT_SYNC_REPO;
   delete process.env.AGENT_SYNC_SKILLS_DIR;
+  delete process.env.AGENT_SYNC_SECRETS_FILE;
   t.after(() => {
     for (const [k, v] of Object.entries(prev)) {
       if (v === undefined) delete process.env[k];
@@ -135,7 +147,7 @@ test('status and apply surface project unmanaged-conflict with dry-run & AI prom
   });
 
   await runCli(['init']);
-  const repo = join(home, '.local', 'state', 'agent-sync', 'repo');
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
   const repoSkill = join(repo, 'projects', 'demo', 'skills', 'demo-skill');
   mkdirSync(repoSkill, { recursive: true });
   writeFileSync(join(repoSkill, 'SKILL.md'), '---\nname: demo-skill\n---\n# Repo version\n');
@@ -157,12 +169,12 @@ test('status and apply surface project unmanaged-conflict with dry-run & AI prom
   assert.match(conflictStatus, /unmanaged-conflict/);
   assert.match(conflictStatus, /skill\/demo-skill/);
   assert.doesNotMatch(conflictStatus, /Everything is synced and projected/);
-  assert.match(conflictStatus, /agent-sync apply --dry-run/);
-  assert.match(conflictStatus, /Help me inspect and resolve these agent-sync conflicts/);
+  assert.match(conflictStatus, /agear apply --dry-run/);
+  assert.match(conflictStatus, /Help me inspect and resolve these agear conflicts/);
 
   const conflictApply = await runCli(['apply', '--dry-run']);
   assert.match(conflictApply, /1 conflict\(s\) protected/);
-  assert.match(conflictApply, /Help me inspect and resolve these agent-sync conflicts/);
+  assert.match(conflictApply, /Help me inspect and resolve these agear conflicts/);
 });
 
 test('createProgress renders spinner frames and clears cleanly, and sync/apply emit progress steps', async t => {
@@ -181,13 +193,15 @@ test('createProgress renders spinner frames and clears cleanly, and sync/apply e
   assert.match(joined, /⠙.*Step 2/);
   assert.ok(joined.endsWith('\r\x1b[2K'));
 
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-sync-prog-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-prog-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, 'home');
   mkdirSync(home, { recursive: true });
 
   const keys = [
-    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR',
+    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME',
+    'AGEAR_REPO', 'AGEAR_SKILLS_DIR', 'AGEAR_SECRETS_FILE',
+    'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR', 'AGENT_SYNC_SECRETS_FILE',
     'OMP_BIN', 'PI_BIN', 'DSH_BIN', 'CODEX_BIN', 'OPENCODE_BIN',
   ];
   const prev = Object.fromEntries(keys.map(k => [k, process.env[k]]));
@@ -201,8 +215,12 @@ test('createProgress renders spinner frames and clears cleanly, and sync/apply e
     CODEX_BIN: '/nonexistent/codex',
     OPENCODE_BIN: '/nonexistent/opencode',
   });
+  delete process.env.AGEAR_REPO;
+  delete process.env.AGEAR_SKILLS_DIR;
+  delete process.env.AGEAR_SECRETS_FILE;
   delete process.env.AGENT_SYNC_REPO;
   delete process.env.AGENT_SYNC_SKILLS_DIR;
+  delete process.env.AGENT_SYNC_SECRETS_FILE;
   t.after(() => {
     for (const [k, v] of Object.entries(prev)) {
       if (v === undefined) delete process.env[k];

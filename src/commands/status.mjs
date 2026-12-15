@@ -37,7 +37,7 @@ export function runStatus(opts = {}) {
         `${icon.warn()} ${style.boldYellow(`Workspace is not initialized at ${cfg.repoPath}.`)}`,
         '',
         callout('Next steps', [
-          `Run ${style.cmd('agent-sync init <git-remote-url>')} to clone or create your sync workspace.`,
+          `Run ${style.cmd('agear init <git-remote-url>')} to clone or create your sync workspace.`,
         ], 'info'),
       ].join('\n'),
       initialized: false,
@@ -169,7 +169,7 @@ export function runStatus(opts = {}) {
       const sample = audit.untrackedSkills.slice(0, 5).map(s => style.bold(s.id)).join(style.dim(', '));
       const more = audit.untrackedSkills.length > 5 ? style.dim(` (+${audit.untrackedSkills.length - 5} more)`) : '';
       lines.push(`  ${icon.warn()} ${style.yellow(`Untracked local skills (${audit.untrackedSkills.length}):`)} ${sample}${more}`);
-      lines.push(`    ${style.dim('Import all via')} ${style.cmd('agent-sync import skills --link')}${style.dim(', or move selected folders into')} ${style.path(join(cfg.repoPath, 'skills'))}`);
+      lines.push(`    ${style.dim('Import all via')} ${style.cmd('agear import skills --link')}${style.dim(', or move selected folders into')} ${style.path(join(cfg.repoPath, 'skills'))}`);
     }
     if (audit.invalidEntries.length) {
       const sample = audit.invalidEntries.slice(0, 5).map(e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`).join(', ');
@@ -186,26 +186,26 @@ export function runStatus(opts = {}) {
 
   lines.push('');
   if (merging) {
-    lines.push(callout('Next', [`Run ${style.cmd('agent-sync sync --continue')} to resolve conflicts, or ${style.cmd('agent-sync sync --abort')} to cancel.`], 'warn'));
+    lines.push(callout('Next', [`Run ${style.cmd('agear sync --continue')} to resolve conflicts, or ${style.cmd('agear sync --abort')} to cancel.`], 'warn'));
   } else if (localDirty.length || syncCounts.ahead > 0 || syncCounts.behind > 0) {
-    lines.push(callout('Next', [`Run ${style.cmd('agent-sync sync')} to pull, merge, push, and apply changes.`], 'info'));
+    lines.push(callout('Next', [`Run ${style.cmd('agear sync')} to pull, merge, push, and apply changes.`], 'info'));
   } else if (skills.some(s => ['needs-link', 'stale-removed'].includes(s.status)) ||
       Object.values(hostReports).some(list => list.some(i => ['needs-install', 'needs-relink', 'needs-refresh', 'stale-removed'].includes(i.status))) ||
       projectNeedsApply) {
-    lines.push(callout('Next', [`Run ${style.cmd('agent-sync apply')} to project skills, extensions, and bound projects.`], 'info'));
+    lines.push(callout('Next', [`Run ${style.cmd('agear apply')} to project skills, extensions, and bound projects.`], 'info'));
   } else if (skills.some(s => s.status === 'adoptable') || projectNeedsAdopt) {
-    lines.push(callout('Next', [`Run ${style.cmd('agent-sync apply --adopt')} to link identical local files/directories to the repo.`], 'info'));
+    lines.push(callout('Next', [`Run ${style.cmd('agear apply --adopt')} to link identical local files/directories to the repo.`], 'info'));
   } else if (skills.some(s => s.status === 'legacy-managed')) {
-    lines.push(callout('Next', [`Run ${style.cmd('agent-sync apply --migrate-legacy')} to switch v1 skill symlinks to this Git workspace.`], 'info'));
+    lines.push(callout('Next', [`Run ${style.cmd('agear apply --migrate-legacy')} to switch v1 skill symlinks to this Git workspace.`], 'info'));
   } else if (skillHasConflict || projectHasConflict) {
     lines.push(callout('Next — resolve unmanaged conflict(s)', [
-      `${style.bold('1. Inspect the exact diff:')} ${style.cmd('agent-sync apply --dry-run')}`,
+      `${style.bold('1. Inspect the exact diff:')} ${style.cmd('agear apply --dry-run')}`,
       `${style.bold('2. Or copy this prompt to an AI assistant:')}`,
-      `   ${style.cyan('Help me inspect and resolve these agent-sync conflicts: run `agent-sync apply --dry-run`, explain the diffs, and suggest whether to keep local, keep repo, or merge before making any changes.')}`,
+      `   ${style.cyan('Help me inspect and resolve these agear conflicts: run `agear apply --dry-run`, explain the diffs, and suggest whether to keep local, keep repo, or merge before making any changes.')}`,
     ], 'warn'));
   } else if (audit.untrackedSkills.length) {
     lines.push(callout('Next', [
-      `Run ${style.cmd('agent-sync import skills --link')} to bring untracked local skills into Git sync, or organize them in ${style.path(join(cfg.repoPath, 'skills'))}.`,
+      `Run ${style.cmd('agear import skills --link')} to bring untracked local skills into Git sync, or organize them in ${style.path(join(cfg.repoPath, 'skills'))}.`,
     ], 'info'));
   } else {
     lines.push(`${icon.ok()} ${style.boldGreen('Everything is synced and projected.')}`);

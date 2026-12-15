@@ -6,8 +6,8 @@ import test from 'node:test';
 import { runCli } from '../src/cli.mjs';
 import { parseEnvFile } from '../src/core/env.mjs';
 
-test('agent-sync env list/check/setup/set/unset enforces secret safety and 0600 storage', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'agent-sync-env-test-'));
+test('agear env list/check/setup/set/unset enforces secret safety and 0600 storage', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'agear-env-test-'));
   const repoPath = join(root, 'repo');
   const secretsFile = join(root, 'config', 'secrets.env');
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -58,7 +58,7 @@ test('agent-sync env list/check/setup/set/unset enforces secret safety and 0600 
   };
 
   // 1) Help at all env levels
-  assert.match(await runCli(['env', '-h']), /agent-sync env <list\|check\|setup\|set\|unset>/);
+  assert.match(await runCli(['env', '-h']), /agear env <list\|check\|setup\|set\|unset>/);
   assert.match(await runCli(['env', 'setup', '-h']), /masked TTY input/);
   assert.match(await runCli(['env', 'set', '-h']), /--stdin/);
 
@@ -74,7 +74,7 @@ test('agent-sync env list/check/setup/set/unset enforces secret safety and 0600 
   const check = JSON.parse(checkRaw);
   assert.equal(check.ready, false);
   assert.deepEqual(check.missingSecrets, ['TEST_DEMO_DB_TOKEN']);
-  assert.equal(check.setupCommand, 'agent-sync env setup demo-db');
+  assert.equal(check.setupCommand, 'agear env setup demo-db');
   const envItem = check.items.find((i) => i.key === 'TEST_DEMO_ENV_TOKEN');
   assert.equal(envItem.present, true);
   assert.equal(envItem.source, 'env');

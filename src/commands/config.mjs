@@ -69,12 +69,12 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
       ...rows,
       '',
       'Examples:',
-      '  agent-sync config set skillTargets agents,claude        # use aliases',
-      '  agent-sync config set skillTargets +claude              # add Claude Code without losing existing targets',
-      '  agent-sync config set skillTargets -claude              # remove Claude Code',
-      '  agent-sync config set skillTargets all-detected         # enable all detected directories above',
-      '  agent-sync config set skillTargets /custom/skills       # custom path',
-      '  agent-sync config set skillTargets default              # reset to ~/.agents/skills only',
+      '  agear config set skillTargets agents,claude        # use aliases',
+      '  agear config set skillTargets +claude              # add Claude Code without losing existing targets',
+      '  agear config set skillTargets -claude              # remove Claude Code',
+      '  agear config set skillTargets all-detected         # enable all detected directories above',
+      '  agear config set skillTargets /custom/skills       # custom path',
+      '  agear config set skillTargets default              # reset to ~/.agents/skills only',
     ].join('\n');
   }
 
@@ -89,7 +89,7 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
       '  - Local: /absolute/path/to/bare-repo.git (must already exist)',
       '',
       'Example:',
-      '  agent-sync config set remote https://github.com/<user>/<repo>.git',
+      '  agear config set remote https://github.com/<user>/<repo>.git',
     ].join('\n');
   }
 
@@ -102,8 +102,8 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
       ...rows,
       '',
       'Examples:',
-      '  agent-sync config set hosts auto',
-      '  agent-sync config set hosts omp,pi,codex,opencode',
+      '  agear config set hosts auto',
+      '  agear config set hosts omp,pi,codex,opencode',
     ].join('\n');
   }
 
@@ -117,7 +117,7 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
       ...rows,
       '',
       'Example:',
-      '  agent-sync config set ai.provider omp',
+      '  agear config set ai.provider omp',
     ].join('\n');
   }
 
@@ -130,14 +130,14 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
       ...CONFIG_KEYS.map(k => `  - ${k.key.padEnd(14)} ${k.desc}`),
     ].join('\n');
   }
-  return `${info.key}: ${info.desc}\nUsage: agent-sync config set ${info.key} <value>`;
+  return `${info.key}: ${info.desc}\nUsage: agear config set ${info.key} <value>`;
 }
 
 export function formatConfigHelp(sub, key) {
   const cfg = loadConfig();
   if (!sub) {
     return [
-      'Usage: agent-sync config <subcommand> [args]',
+      'Usage: agear config <subcommand> [args]',
       '',
       'Subcommands:',
       '  list                  Show all current settings',
@@ -147,19 +147,19 @@ export function formatConfigHelp(sub, key) {
       'Keys:',
       ...CONFIG_KEYS.map(k => `  - ${k.key.padEnd(14)} ${k.desc}`),
       '',
-      'Tip: run `agent-sync config set <key> -h` to see detected options for any key.',
+      'Tip: run `agear config set <key> -h` to see detected options for any key.',
     ].join('\n');
   }
   if (sub === 'list') {
-    return 'Usage: agent-sync config list\nShow all configured workspace, host, skillTargets, and AI merge settings.';
+    return 'Usage: agear config list\nShow all configured workspace, host, skillTargets, and AI merge settings.';
   }
   if (sub === 'get') {
     if (key) {
       const info = CONFIG_KEYS.find(k => k.key === key);
-      if (info) return `Usage: agent-sync config get ${info.key}\n${info.desc}`;
+      if (info) return `Usage: agear config get ${info.key}\n${info.desc}`;
     }
     return [
-      'Usage: agent-sync config get <key>',
+      'Usage: agear config get <key>',
       '',
       'Available keys:',
       ...CONFIG_KEYS.map(k => `  - ${k.key.padEnd(14)} ${k.desc}`),
@@ -168,10 +168,10 @@ export function formatConfigHelp(sub, key) {
   if (sub === 'set') {
     if (key) return formatKeyGuide(key, cfg);
     return [
-      'Usage: agent-sync config set [key] [value]',
+      'Usage: agear config set [key] [value]',
       '',
       'Omit [value] in an interactive terminal to choose from detected options.',
-      'Pass `-h` after a key (e.g. `agent-sync config set skillTargets -h`) to inspect options without prompting.',
+      'Pass `-h` after a key (e.g. `agear config set skillTargets -h`) to inspect options without prompting.',
       '',
       'Available keys:',
       ...CONFIG_KEYS.map(k => `  - ${k.key.padEnd(14)} ${k.desc}`),
@@ -196,13 +196,13 @@ export async function runConfig(args, opts = {}) {
       `ai.model: ${cfg.ai.model ?? '(default)'}`,
       `ai.command: ${cfg.ai.command ?? '(none)'}`,
       '',
-      'Tip: run `agent-sync config set <key>` without a value to see detected options and examples.',
+      'Tip: run `agear config set <key>` without a value to see detected options and examples.',
     ];
     return { text: lines.join('\n'), config: cfg };
   }
 
   if (sub === 'get') {
-    if (!key) throw new Error('Usage: agent-sync config get <repo|remote|branch|hosts|skillTargets|ai.provider|ai.model|ai.command>');
+    if (!key) throw new Error('Usage: agear config get <repo|remote|branch|hosts|skillTargets|ai.provider|ai.model|ai.command>');
     const map = {
       repo: cfg.repoPath,
       remote: isGitRepo(cfg.repoPath) ? (getRemoteUrl(cfg.repoPath, cfg.remote) ?? '') : '',
@@ -221,7 +221,7 @@ export async function runConfig(args, opts = {}) {
     if (!key) {
       return {
         text: [
-          'Usage: agent-sync config set <key> [value]',
+          'Usage: agear config set <key> [value]',
           '',
           'Configurable keys (omit <value> for guided selection & detected options):',
           ...CONFIG_KEYS.map(k => `  - ${k.key.padEnd(14)} ${k.desc}`),
@@ -255,16 +255,16 @@ export async function runConfig(args, opts = {}) {
     let nextHint = '';
     if (key === 'repo') {
       next.repoPath = resolvePathArg(value);
-      nextHint = 'Next: run `agent-sync status` to inspect the selected workspace.';
+      nextHint = 'Next: run `agear status` to inspect the selected workspace.';
     } else if (key === 'remote') {
       const validated = validateGitRemoteUrl(value);
       if (isGitRepo(cfg.repoPath)) {
         setRemoteUrl(cfg.repoPath, cfg.remote || 'origin', validated);
       } else {
-        throw new Error(`Initialize workspace first (\`agent-sync init ${validated}\`) before setting remote URL.`);
+        throw new Error(`Initialize workspace first (\`agear init ${validated}\`) before setting remote URL.`);
       }
       return {
-        text: `Updated Git remote "${cfg.remote}" to ${validated}.\nNext: run \`agent-sync status\` or \`agent-sync sync\` to verify connectivity.`,
+        text: `Updated Git remote "${cfg.remote}" to ${validated}.\nNext: run \`agear status\` or \`agear sync\` to verify connectivity.`,
         config: cfg,
       };
     } else if (key === 'branch') {
@@ -284,10 +284,10 @@ export async function runConfig(args, opts = {}) {
         }
         next.hosts = list;
       }
-      nextHint = 'Next: run `agent-sync apply` to project extensions for the configured hosts.';
+      nextHint = 'Next: run `agear apply` to project extensions for the configured hosts.';
     } else if (key === 'skillTargets') {
       next.skillTargets = parseSkillTargetsValue(value, cfg.skillTargets);
-      nextHint = 'Next: run `agent-sync apply` to link shared skills into the updated target directories.';
+      nextHint = 'Next: run `agear apply` to link shared skills into the updated target directories.';
     } else if (key === 'ai.provider') {
       if (value !== 'auto' && !AI_PROVIDERS.includes(value)) {
         throw new Error(`Unsupported ai.provider "${value}". Use auto, ${AI_PROVIDERS.join(', ')}.`);
@@ -298,7 +298,7 @@ export async function runConfig(args, opts = {}) {
     } else if (key === 'ai.command') {
       next.ai.command = value === 'none' ? null : value;
     } else {
-      throw new Error(`Unknown config key: ${key}. Run \`agent-sync config set\` to list valid keys.`);
+      throw new Error(`Unknown config key: ${key}. Run \`agear config set\` to list valid keys.`);
     }
 
     const saved = saveConfig(next);
@@ -309,5 +309,5 @@ export async function runConfig(args, opts = {}) {
     };
   }
 
-  throw new Error('Usage: agent-sync config [list | get <key> | set [key] [value]]');
+  throw new Error('Usage: agear config [list | get <key> | set [key] [value]]');
 }

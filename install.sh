@@ -1,16 +1,26 @@
 #!/bin/sh
-# Unified one-line installer & upgrader for agent-sync
+# Unified one-line installer & upgrader for agear
 # Usage (private repo via GitHub CLI):
 #   gh api repos/progressive-2026/agent-sync/contents/install.sh -H "Accept: application/vnd.github.raw" | sh
 #
 # Optional env overrides:
-#   AGENT_SYNC_CLI_REPO  GitHub owner/repo (default: progressive-2026/agent-sync)
-#   AGENT_SYNC_CLI_DIR   Local checkout dir (default: ~/.local/share/agent-sync-cli)
+#   AGEAR_CLI_REPO  GitHub owner/repo (default: progressive-2026/agent-sync)
+#   AGEAR_CLI_DIR   Local checkout dir (default: ~/.local/share/agear-cli)
 
 set -eu
 
-REPO_SLUG="${AGENT_SYNC_CLI_REPO:-progressive-2026/agent-sync}"
-INSTALL_DIR="${AGENT_SYNC_CLI_DIR:-$HOME/.local/share/agent-sync-cli}"
+REPO_SLUG="${AGEAR_CLI_REPO:-${AGENT_SYNC_CLI_REPO:-progressive-2026/agent-sync}}"
+if [ -n "${AGEAR_CLI_DIR:-}" ]; then
+  INSTALL_DIR="$AGEAR_CLI_DIR"
+elif [ -n "${AGENT_SYNC_CLI_DIR:-}" ]; then
+  INSTALL_DIR="$AGENT_SYNC_CLI_DIR"
+elif [ -d "$HOME/.local/share/agear-cli/.git" ]; then
+  INSTALL_DIR="$HOME/.local/share/agear-cli"
+elif [ -d "$HOME/.local/share/agent-sync-cli/.git" ]; then
+  INSTALL_DIR="$HOME/.local/share/agent-sync-cli"
+else
+  INSTALL_DIR="$HOME/.local/share/agear-cli"
+fi
 
 # Color setup (respects NO_COLOR / FORCE_COLOR / TTY)
 USE_COLOR=0
@@ -38,7 +48,7 @@ err()  { printf '%s✗%s %s%s%s\n' "$C_RED" "$C_RESET" "$C_BOLD$C_RED" "$1" "$C_
 info() { printf '%s›%s %s\n' "$C_CYAN" "$C_RESET" "$1"; }
 cmd()  { printf '%s%s%s' "$C_BOLD$C_CYAN" "$1" "$C_RESET"; }
 
-printf '\n%s%sagent-sync installer%s %s— Git-backed sync for Agent Skills & Extensions%s\n\n' \
+printf '\n%s%sagear installer%s %s— Git-backed sync for Agent Skills & Extensions%s\n\n' \
   "$C_BOLD" "$C_CYAN" "$C_RESET" "$C_DIM" "$C_RESET"
 
 # 1. Check Node.js >= 24
@@ -102,15 +112,15 @@ fi
 # 4. Install globally via npm
 info "Installing global CLI..."
 npm install -g "$INSTALL_DIR" >/dev/null
-ok "Installed agent-sync globally"
+ok "Installed agear globally"
 
 # 5. Verify PATH
-if command -v agent-sync >/dev/null 2>&1; then
-  VER="$(agent-sync --version 2>/dev/null || echo 'agent-sync')"
-  ok "Verified on PATH: ${C_BOLD}${VER}${C_RESET} ${C_DIM}($(command -v agent-sync))${C_RESET}"
+if command -v agear >/dev/null 2>&1; then
+  VER="$(agear --version 2>/dev/null || echo 'agear')"
+  ok "Verified on PATH: ${C_BOLD}${VER}${C_RESET} ${C_DIM}($(command -v agear))${C_RESET}"
 else
   NPM_BIN="$(npm prefix -g)/bin"
-  warn "agent-sync was installed to ${NPM_BIN}, which is not on your current PATH."
+  warn "agear was installed to ${NPM_BIN}, which is not on your current PATH."
   printf '  %sAdd this to your shell profile (~/.zshrc or ~/.bashrc):%s\n' "$C_DIM" "$C_RESET"
   printf '  %s\n' "$(cmd "export PATH=\"${NPM_BIN}:\$PATH\"")"
 fi
@@ -119,12 +129,12 @@ fi
 printf '\n'
 printf '%s│%s %s%sNext steps%s\n' "$C_CYAN" "$C_RESET" "$C_BOLD" "$C_CYAN" "$C_RESET"
 printf '%s│%s %s1. Connect your skills sync repo:%s\n' "$C_CYAN" "$C_RESET" "$C_BOLD" "$C_RESET"
-printf '%s│%s    %s\n' "$C_CYAN" "$C_RESET" "$(cmd 'agent-sync init <your-skills-git-repo-url>')"
+printf '%s│%s    %s\n' "$C_CYAN" "$C_RESET" "$(cmd 'agear init <your-skills-git-repo-url>')"
 printf '%s│%s\n' "$C_CYAN" "$C_RESET"
 printf '%s│%s %s2. Sync or organize your skills:%s\n' "$C_CYAN" "$C_RESET" "$C_BOLD" "$C_RESET"
-printf '%s│%s    %s• New/other machine:%s  %s\n' "$C_CYAN" "$C_RESET" "$C_DIM" "$C_RESET" "$(cmd 'agent-sync apply --adopt --migrate-legacy')"
-printf '%s│%s    %s• First machine:%s      %s %s(or copy selected skills into ~/.local/state/agent-sync/repo/skills/)%s\n' \
-  "$C_CYAN" "$C_RESET" "$C_DIM" "$C_RESET" "$(cmd 'agent-sync import skills --link')" "$C_DIM" "$C_RESET"
+printf '%s│%s    %s• New/other machine:%s  %s\n' "$C_CYAN" "$C_RESET" "$C_DIM" "$C_RESET" "$(cmd 'agear apply --adopt --migrate-legacy')"
+printf '%s│%s    %s• First machine:%s      %s %s(or copy selected skills into ~/.local/state/agear/repo/skills/)%s\n' \
+  "$C_CYAN" "$C_RESET" "$C_DIM" "$C_RESET" "$(cmd 'agear import skills --link')" "$C_DIM" "$C_RESET"
 printf '%s│%s\n' "$C_CYAN" "$C_RESET"
 printf '%s│%s %s3. Check status & local skills health anytime:%s\n' "$C_CYAN" "$C_RESET" "$C_BOLD" "$C_RESET"
-printf '%s│%s    %s\n\n' "$C_CYAN" "$C_RESET" "$(cmd 'agent-sync status')"
+printf '%s│%s    %s\n\n' "$C_CYAN" "$C_RESET" "$(cmd 'agear status')"

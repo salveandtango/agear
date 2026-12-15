@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { skillsTargetDir, stateDir } from '../core/config.mjs';
+import { skillsTargetDir, stateDir, xdgStateBase } from '../core/config.mjs';
 import { formatDirectoryDiff } from '../core/diff.mjs';
 import { directoryHash, IGNORED_DIR_NAMES, isValidId } from '../core/safety.mjs';
 import { safeLstat, safeRealpath } from './common.mjs';
@@ -26,8 +26,12 @@ export function discoverRepoSkills(repoDir) {
 }
 
 function isLegacyCloudTarget(target) {
-  const legacyPrefix = join(stateDir(), 'cloud', 'versions', 'skill') + '/';
-  return typeof target === 'string' && target.startsWith(legacyPrefix);
+  if (typeof target !== 'string') return false;
+  const prefixes = [
+    join(xdgStateBase(), 'agent-sync', 'cloud', 'versions', 'skill') + '/',
+    join(stateDir(), 'cloud', 'versions', 'skill') + '/',
+  ];
+  return prefixes.some(prefix => target.startsWith(prefix));
 }
 
 function normalizeSkillLedger(rawSkills, defaultTarget) {
@@ -121,7 +125,7 @@ function replaceSymlinkAtomic(target, linkPath) {
     symlinkSync(target, linkPath);
     return;
   }
-  const tmp = join(dir, `.agent-sync-${randomBytes(8).toString('hex')}`);
+  const tmp = join(dir, `.agear-${randomBytes(8).toString('hex')}`);
   try {
     symlinkSync(target, tmp);
     renameSync(tmp, linkPath);
@@ -140,7 +144,7 @@ function adoptDirectoryAsSymlink(target, dirPath, expectedHash) {
     throw new Error(`Directory changed before adoption; refusing to overwrite: ${dirPath}`);
   }
   const parent = dirname(dirPath);
-  const backup = join(parent, `.agent-sync-adopt-${randomBytes(8).toString('hex')}`);
+  const backup = join(parent, `.agear-adopt-${randomBytes(8).toString('hex')}`);
   renameSync(dirPath, backup);
   try {
     symlinkSync(target, dirPath);

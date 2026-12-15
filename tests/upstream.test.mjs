@@ -8,8 +8,10 @@ import { runGit } from '../src/core/git.mjs';
 
 function withIsolatedEnv(t, overrides) {
   const keys = [
-    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR',
-    'OMP_BIN', 'PI_BIN', 'DSH_BIN', 'CODEX_BIN',
+    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME',
+    'AGEAR_REPO', 'AGEAR_SKILLS_DIR', 'AGEAR_SECRETS_FILE',
+    'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR', 'AGENT_SYNC_SECRETS_FILE',
+    'OMP_BIN', 'PI_BIN', 'DSH_BIN', 'CODEX_BIN', 'OPENCODE_BIN',
   ];
   const prev = Object.fromEntries(keys.map(k => [k, process.env[k]]));
   for (const k of keys) {
@@ -35,7 +37,7 @@ function makeUpstreamRepo(root, name) {
 }
 
 test('add, update --check, update (with exclude preservation), and upstream import-lock work end-to-end', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-sync-upstream-test-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-upstream-test-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const home = join(root, 'home');
@@ -48,6 +50,7 @@ test('add, update --check, update (with exclude preservation), and upstream impo
     PI_BIN: '/nonexistent/pi',
     DSH_BIN: '/nonexistent/dsh',
     CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
   });
 
   // Create a multi-skill upstream Git repo (like mattpocock/skills)
@@ -70,7 +73,7 @@ test('add, update --check, update (with exclude preservation), and upstream impo
   const addOut = await runCli(['add', up.bare, '--name', 'alpha', '--exclude', 'assets']);
   assert.match(addOut, /Added 1 skill\(s\)/);
   assert.match(addOut, /skill\/alpha/);
-  const repo = join(home, '.local', 'state', 'agent-sync', 'repo');
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
   assert.equal(existsSync(join(repo, 'skills', 'alpha', 'assets')), false);
   assert.match(readFileSync(join(home, '.agents', 'skills', 'alpha', 'SKILL.md'), 'utf8'), /Alpha v1/);
 

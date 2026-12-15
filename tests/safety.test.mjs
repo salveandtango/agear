@@ -48,11 +48,11 @@ test('unified diff formats hunks clearly', () => {
 test('AI output extractor parses sentinels and rejects unresolved conflict markers', () => {
   const raw = [
     'Kept both bullet points from local and remote.',
-    '<<<AGENT_SYNC_MERGED_START>>>',
+    '<<<AGEAR_MERGED_START>>>',
     '# Skill',
     '- local item',
     '- remote item',
-    '<<<AGENT_SYNC_MERGED_END>>>',
+    '<<<AGEAR_MERGED_END>>>',
   ].join('\n');
 
   const parsed = extractMergedContent(raw);
@@ -60,13 +60,13 @@ test('AI output extractor parses sentinels and rejects unresolved conflict marke
   assert.equal(parsed.merged, '# Skill\n- local item\n- remote item\n');
 
   const broken = [
-    '<<<AGENT_SYNC_MERGED_START>>>',
+    '<<<AGEAR_MERGED_START>>>',
     '<<<<<<< HEAD',
     'foo',
     '=======',
     'bar',
     '>>>>>>> origin/main',
-    '<<<AGENT_SYNC_MERGED_END>>>',
+    '<<<AGEAR_MERGED_END>>>',
   ].join('\n');
   assert.throws(() => extractMergedContent(broken), /unresolved Git conflict markers/i);
 });
@@ -82,13 +82,13 @@ test('validateGitRemoteUrl accepts valid HTTPS/SSH URLs and rejects typos like "
 });
 
 test('-h and help work at every command hierarchy level (L0, L1, L2, L3)', async () => {
-  assert.match(await runCli(['-h']), /Usage:\s+agent-sync <command>/);
+  assert.match(await runCli(['-h']), /Usage:\s+agear <command>/);
   assert.match(await runCli(['import', '-h']), /Subcommands:/);
   assert.match(await runCli(['import', 'skills', '-h']), /--link/);
   assert.match(await runCli(['import', 'extension', '-h']), /omp\|pi\|dsh-tui\|codex\|opencode/);
   assert.match(await runCli(['upstream', '-h']), /import-lock/);
   assert.match(await runCli(['upstream', 'import-lock', '-h']), /\.skill-lock\.json/);
-  assert.match(await runCli(['config', '-h']), /agent-sync config <subcommand>/);
+  assert.match(await runCli(['config', '-h']), /agear config <subcommand>/);
   assert.match(await runCli(['config', 'set', '-h']), /Pass `-h` after a key/);
   assert.match(await runCli(['config', 'set', 'skillTargets', '-h']), /Well-known & detected Agent Skill directories/);
   assert.match(await runCli(['help', 'config', 'set', 'remote']), /Supported Git remote formats/);

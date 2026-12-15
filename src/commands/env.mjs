@@ -24,7 +24,7 @@ async function defaultPromptVisible(promptText) {
 
 async function defaultPromptSecret(promptText) {
   if (!process.stdin.isTTY) {
-    throw new Error('Interactive masked input requires a TTY. Run `agent-sync env setup <profile>` in your terminal, or use `agent-sync env set <KEY> --stdin`.');
+    throw new Error('Interactive masked input requires a TTY. Run `agear env setup <profile>` in your terminal, or use `agear env set <KEY> --stdin`.');
   }
   return new Promise((resolvePromise, rejectPromise) => {
     const stdin = process.stdin;
@@ -83,7 +83,7 @@ function readStdinValue(overrideStdin) {
     return overrideStdin.replace(/\r?\n$/, '');
   }
   if (process.stdin.isTTY) {
-    throw new Error('`--stdin` requires piped stdin (e.g. `printf \'%s\' ... | agent-sync env set KEY --stdin`).');
+    throw new Error('`--stdin` requires piped stdin (e.g. `printf \'%s\' ... | agear env set KEY --stdin`).');
   }
   return readFileSync(0, 'utf8').replace(/\r?\n$/, '');
 }
@@ -112,7 +112,7 @@ function formatCheckText(report) {
       lines.push(`  Terminal masked wizard (recommended): ${report.setupCommand}`);
     }
     if (report.missingNonSecrets.length > 0) {
-      lines.push(`  Non-secret config (can set directly): ${report.missingNonSecrets.map((k) => `agent-sync env set ${k} <value>`).join(' && ')}`);
+      lines.push(`  Non-secret config (can set directly): ${report.missingNonSecrets.map((k) => `agear env set ${k} <value>`).join(' && ')}`);
     }
   }
   return lines.join('\n');
@@ -146,8 +146,8 @@ export async function runEnv(args = [], options = {}) {
       lines.push(`  ${r.profile.padEnd(20)} ${badge.padEnd(16)} [${r.scope}]${desc}`);
     }
     lines.push('');
-    lines.push('Inspect one profile: agent-sync env check <profile> [--json]');
-    lines.push('Configure missing:   agent-sync env setup <profile>');
+    lines.push('Inspect one profile: agear env check <profile> [--json]');
+    lines.push('Configure missing:   agear env setup <profile>');
     return { text: lines.join('\n'), data: reports };
   }
 
@@ -181,7 +181,7 @@ export async function runEnv(args = [], options = {}) {
     const profileId = args[1];
     if (!profileId) {
       const available = [...profiles.keys()].join(', ') || '(none)';
-      throw new Error(`Usage: agent-sync env setup <profile> [--all]\nAvailable profiles: ${available}`);
+      throw new Error(`Usage: agear env setup <profile> [--all]\nAvailable profiles: ${available}`);
     }
     const profile = profiles.get(profileId);
     if (!profile) {
@@ -231,7 +231,7 @@ export async function runEnv(args = [], options = {}) {
   if (sub === 'set') {
     const key = args[1];
     if (!key) {
-      throw new Error('Usage: agent-sync env set <KEY> <VALUE> (non-secret) or agent-sync env set <KEY> --stdin (secret)');
+      throw new Error('Usage: agear env set <KEY> <VALUE> (non-secret) or agear env set <KEY> --stdin (secret)');
     }
     if (!ENV_KEY_RE.test(key)) {
       throw new Error(`Invalid environment variable name "${key}". Expected uppercase identifier like MY_API_TOKEN.`);
@@ -248,12 +248,12 @@ export async function runEnv(args = [], options = {}) {
         const matchingProfile = [...profiles.values()].find((p) => p.vars.some((v) => v.key === key))?.id || '<profile>';
         throw new Error(
           `Refusing to accept secret "${key}" on command-line argv (avoids shell history / ps leaks). ` +
-          `Run \`agent-sync env setup ${matchingProfile}\` in your terminal, or pipe via \`agent-sync env set ${key} --stdin\`.`
+          `Run \`agear env setup ${matchingProfile}\` in your terminal, or pipe via \`agear env set ${key} --stdin\`.`
         );
       }
       value = args.slice(2).join(' ');
       if (!value) {
-        throw new Error(`Missing value for "${key}". Usage: agent-sync env set ${key} <value>`);
+        throw new Error(`Missing value for "${key}". Usage: agear env set ${key} <value>`);
       }
     }
     const targetFile = setSecretVar(key, value, options.secretsFile || secretsEnvFile());
@@ -266,7 +266,7 @@ export async function runEnv(args = [], options = {}) {
   if (sub === 'unset' || sub === 'rm') {
     const key = args[1];
     if (!key) {
-      throw new Error('Usage: agent-sync env unset <KEY>');
+      throw new Error('Usage: agear env unset <KEY>');
     }
     const { filePath, existed } = unsetSecretVar(key, options.secretsFile || secretsEnvFile());
     return {

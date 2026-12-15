@@ -138,7 +138,7 @@ export function apply(repoDir, ledger, { dryRun = false, prune = true } = {}) {
       }
     } else if (item.status === 'unmanaged-conflict') {
       const marketsText = item.otherMarkets?.join(', ') || 'another marketplace';
-      const detail = `    installed in Codex marketplace: ${marketsText} (repo expects: ${CODEX_MARKETPLACE})\n    to switch: codex plugin remove ${item.id}@${item.otherMarkets?.[0] ?? '<marketplace>'} --disable remote_plugin && agent-sync apply`;
+      const detail = `    installed in Codex marketplace: ${marketsText} (repo expects: ${CODEX_MARKETPLACE})\n    to switch: codex plugin remove ${item.id}@${item.otherMarkets?.[0] ?? '<marketplace>'} --disable remote_plugin && agear apply`;
       actions.push({ host: HOST, id: item.id, action: 'conflict', path: item.path, hint: 'Existing unmanaged Codex plugin not overwritten', diff: detail });
     } else if (item.status === 'stale-removed') {
       if (prune) {

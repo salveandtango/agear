@@ -96,8 +96,8 @@ export function setRemoteUrl(dir, remote, url) {
 export function ensureGitIdentity(dir) {
   const name = runGit(['config', 'user.name'], { cwd: dir, allowFailure: true }).stdout.trim();
   const email = runGit(['config', 'user.email'], { cwd: dir, allowFailure: true }).stdout.trim();
-  if (!name) runGit(['config', 'user.name', 'agent-sync'], { cwd: dir });
-  if (!email) runGit(['config', 'user.email', 'agent-sync@local'], { cwd: dir });
+  if (!name) runGit(['config', 'user.name', 'agear'], { cwd: dir });
+  if (!email) runGit(['config', 'user.email', 'agear@local'], { cwd: dir });
 }
 
 export function currentBranch(dir) {

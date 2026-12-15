@@ -6,7 +6,7 @@ import { discoverRepoProjects } from '../hosts/projects.mjs';
 export function runProject(args) {
   const cfg = loadConfig();
   if (!isGitRepo(cfg.repoPath)) {
-    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agent-sync init\` first.`);
+    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`);
   }
   const [sub = 'list', name, dirArg] = args;
 
@@ -16,7 +16,7 @@ export function runProject(args) {
     const names = [...new Set([...repoProjects.map(p => p.name), ...Object.keys(bindings)])].sort();
     if (!names.length) {
       return {
-        text: 'No project-scoped entries in <repo>/projects/ yet.\nPlace project skills under <repo>/projects/<name>/skills/, then run `agent-sync project bind <name> <local-dir>`.',
+        text: 'No project-scoped entries in <repo>/projects/ yet.\nPlace project skills under <repo>/projects/<name>/skills/, then run `agear project bind <name> <local-dir>`.',
         projects: [],
       };
     }
@@ -30,13 +30,13 @@ export function runProject(args) {
         : 'missing in repo';
       lines.push(`  - ${n}: ${bound ? `bound -> ${bound}` : '(unbound on this machine)'} (${counts})`);
     }
-    lines.push('', 'Next: `agent-sync project bind <name> <local-dir>` then `agent-sync apply --adopt`.');
+    lines.push('', 'Next: `agear project bind <name> <local-dir>` then `agear apply --adopt`.');
     return { text: lines.join('\n'), projects: names };
   }
 
   if (sub === 'bind') {
     if (!name || !dirArg) {
-      throw new Error('Usage: agent-sync project bind <project-name> <local-directory>');
+      throw new Error('Usage: agear project bind <project-name> <local-directory>');
     }
     const localDir = resolvePathArg(dirArg);
     if (!existsSync(localDir) || !lstatSync(localDir).isDirectory()) {
@@ -50,13 +50,13 @@ export function runProject(args) {
     });
     const warn = existsInRepo ? '' : `\nNote: projects/${name}/ does not exist in the repo yet.`;
     return {
-      text: `Bound project "${name}" -> ${localDir}.${warn}\nNext: run \`agent-sync apply --adopt\` to project skills, extensions, files, and .agents/skills.json.`,
+      text: `Bound project "${name}" -> ${localDir}.${warn}\nNext: run \`agear apply --adopt\` to project skills, extensions, files, and .agents/skills.json.`,
       config: next,
     };
   }
 
   if (sub === 'unbind') {
-    if (!name) throw new Error('Usage: agent-sync project unbind <project-name>');
+    if (!name) throw new Error('Usage: agear project unbind <project-name>');
     const nextProjects = { ...(cfg.projects ?? {}) };
     if (!Object.hasOwn(nextProjects, name)) {
       return { text: `Project "${name}" is not bound on this machine.`, config: cfg };
@@ -66,5 +66,5 @@ export function runProject(args) {
     return { text: `Unbound project "${name}" on this machine (local files left untouched).`, config: next };
   }
 
-  throw new Error('Usage: agent-sync project [list | bind <name> <local-dir> | unbind <name>]');
+  throw new Error('Usage: agear project [list | bind <name> <local-dir> | unbind <name>]');
 }

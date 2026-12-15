@@ -1,5 +1,5 @@
 {
-  "name": "agent-sync",
+  "name": "agear",
   "version": "2.0.0",
   "description": "Git-backed multi-machine sync and declarative host projector for Agent Skills and Extensions (OMP, Pi, DSH-TUI, Codex)",
   "type": "module",
@@ -7,7 +7,8 @@
     "node": ">=24.0.0"
   },
   "bin": {
-    "agent-sync": "./bin/agent-sync.mjs"
+    "agear": "./bin/agear.mjs",
+    "agent-sync": "./bin/agear.mjs"
   },
   "files": [
     "bin/",

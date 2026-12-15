@@ -7,7 +7,9 @@ import { runCli } from '../src/cli.mjs';
 
 function withIsolatedEnv(t, overrides) {
   const keys = [
-    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR',
+    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME',
+    'AGEAR_REPO', 'AGEAR_SKILLS_DIR', 'AGEAR_SECRETS_FILE',
+    'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR', 'AGENT_SYNC_SECRETS_FILE',
     'OMP_BIN', 'PI_BIN', 'DSH_BIN', 'CODEX_BIN', 'OPENCODE_BIN',
   ];
   const prev = Object.fromEntries(keys.map(k => [k, process.env[k]]));
@@ -24,7 +26,7 @@ function withIsolatedEnv(t, overrides) {
 }
 
 test('project bind/apply converts legacy symlinks into in-workspace managed copies (agy-compatible), updates, and prunes', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-sync-project-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-project-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const home = join(root, 'home');
@@ -55,7 +57,7 @@ test('project bind/apply converts legacy symlinks into in-workspace managed copi
   });
 
   await runCli(['init']);
-  const repo = join(home, '.local', 'state', 'agent-sync', 'repo');
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
 
   const repoProj = join(repo, 'projects', 'DemoProj');
   mkdirSync(join(repoProj, 'skills', 'proj-skill-a'), { recursive: true });

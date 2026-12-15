@@ -73,7 +73,7 @@ async function resolveAllConflicts(repoDir, cfg, opts) {
 export async function runSync(opts = {}) {
   const cfg = loadConfig();
   if (!isGitRepo(cfg.repoPath)) {
-    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agent-sync init\` first.`);
+    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`);
   }
 
   const repoDir = cfg.repoPath;
@@ -96,7 +96,7 @@ export async function runSync(opts = {}) {
 
     if (opts.continueMerge) {
       if (!mergeInProgress(repoDir)) {
-        return { text: 'No merge is currently in progress. Run `agent-sync sync` normally.', status: 'noop' };
+        return { text: 'No merge is currently in progress. Run `agear sync` normally.', status: 'noop' };
       }
       const remainingBefore = conflictFiles(repoDir);
       if (remainingBefore.length > 0) {
@@ -107,7 +107,7 @@ export async function runSync(opts = {}) {
         }
         if (skipped.length) {
           logLines.push(`Still unresolved (${skipped.length}): ${skipped.map(s => s.file).join(', ')}`);
-          logLines.push('Next: edit the remaining file(s) or re-run `agent-sync sync --continue`, or `agent-sync sync --abort`.');
+          logLines.push('Next: edit the remaining file(s) or re-run `agear sync --continue`, or `agear sync --abort`.');
           return { text: logLines.join('\n'), status: 'conflicts', skipped };
         }
       }
@@ -118,7 +118,7 @@ export async function runSync(opts = {}) {
       logLines.push('Completed merge commit.');
     } else {
       if (mergeInProgress(repoDir)) {
-        throw new Error('A merge is already in progress. Run `agent-sync sync --continue` or `agent-sync sync --abort`.');
+        throw new Error('A merge is already in progress. Run `agear sync --continue` or `agear sync --abort`.');
       }
 
       // 1. Scan & commit local edits
@@ -161,7 +161,7 @@ export async function runSync(opts = {}) {
               if (skipped.length) {
                 logLines.push(`${icon.err()} ${style.boldRed(`Unresolved conflicts remain (${skipped.length}):`)} ${skipped.map(s => s.file).join(', ')}`);
                 logLines.push('', callout('Next steps', [
-                  `Edit remaining file(s) and run ${style.cmd('agent-sync sync --continue')}, or cancel with ${style.cmd('agent-sync sync --abort')}.`,
+                  `Edit remaining file(s) and run ${style.cmd('agear sync --continue')}, or cancel with ${style.cmd('agear sync --abort')}.`,
                 ], 'warn'));
                 return { text: logLines.join('\n'), status: 'conflicts', skipped };
               }
@@ -184,7 +184,7 @@ export async function runSync(opts = {}) {
         logLines.push(`${icon.ok()} ${style.green(`Pushed ${branch} to ${remoteName}.`)}`);
       }
     } else if (!remoteUrl) {
-      logLines.push(`${icon.warn()} ${style.yellow('No Git remote configured (local commit only).')} Set one with ${style.cmd('agent-sync config set remote <git-url>')}`);
+      logLines.push(`${icon.warn()} ${style.yellow('No Git remote configured (local commit only).')} Set one with ${style.cmd('agear config set remote <git-url>')}`);
     }
 
     if (!logLines.length) {

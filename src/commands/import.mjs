@@ -26,7 +26,7 @@ function copyExtensionDir(srcDir, dstDir) {
 export function runImport(args, opts = {}) {
   const cfg = loadConfig();
   if (!isGitRepo(cfg.repoPath)) {
-    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agent-sync init\` first.`);
+    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`);
   }
   const [kind, ...rest] = args;
 
@@ -67,8 +67,8 @@ export function runImport(args, opts = {}) {
     }
     lines.push('', callout('Next steps', [
       opts.link
-        ? `Run ${style.cmd('agent-sync status')} to review, then ${style.cmd('agent-sync sync')} to commit and push.`
-        : `Run ${style.cmd('agent-sync status')} to review, then ${style.cmd('agent-sync sync --adopt')} ${style.dim('(or')} ${style.cmd('agent-sync apply --adopt')}${style.dim(')')} to switch ~/.agents/skills to this Git repo.`,
+        ? `Run ${style.cmd('agear status')} to review, then ${style.cmd('agear sync')} to commit and push.`
+        : `Run ${style.cmd('agear status')} to review, then ${style.cmd('agear sync --adopt')} ${style.dim('(or')} ${style.cmd('agear apply --adopt')}${style.dim(')')} to switch ~/.agents/skills to this Git repo.`,
     ], 'info'));
     return { text: lines.join('\n'), imported, skipped, ignored, findings };
   }
@@ -76,7 +76,7 @@ export function runImport(args, opts = {}) {
   if (kind === 'extension' || kind === 'extensions') {
     const [host, sourceArg] = rest;
     if (!host || !SUPPORTED_HOSTS.includes(host) || !sourceArg) {
-      throw new Error(`Usage: agent-sync import extension <${SUPPORTED_HOSTS.join('|')}> <directory> [--overwrite]`);
+      throw new Error(`Usage: agear import extension <${SUPPORTED_HOSTS.join('|')}> <directory> [--overwrite]`);
     }
     const sourceDir = realpathSync(resolvePathArg(sourceArg));
     if (!lstatSync(sourceDir).isDirectory()) {
@@ -113,9 +113,9 @@ export function runImport(args, opts = {}) {
       lines.push('', `Warning: ${findings.length} potential secret match(es) detected:`);
       lines.push(formatSecretFindings(findings));
     }
-    lines.push('', 'Next: run `agent-sync sync` to commit, push, and register this extension.');
+    lines.push('', 'Next: run `agear sync` to commit, push, and register this extension.');
     return { text: lines.join('\n'), id, host, dest, findings };
   }
 
-  throw new Error('Usage: agent-sync import skills [directory] [--overwrite] | agent-sync import extension <omp|pi|dsh-tui|codex> <directory> [--overwrite]');
+  throw new Error('Usage: agear import skills [directory] [--overwrite] | agear import extension <omp|pi|dsh-tui|codex> <directory> [--overwrite]');
 }

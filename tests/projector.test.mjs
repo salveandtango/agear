@@ -7,7 +7,9 @@ import { runCli } from '../src/cli.mjs';
 
 function withIsolatedEnv(t, overrides) {
   const keys = [
-    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR',
+    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME',
+    'AGEAR_REPO', 'AGEAR_SKILLS_DIR', 'AGEAR_SECRETS_FILE',
+    'AGENT_SYNC_REPO', 'AGENT_SYNC_SKILLS_DIR', 'AGENT_SYNC_SECRETS_FILE',
     'PI_CODING_AGENT_DIR', 'DSH_HOME', 'CODEX_HOME', 'OPENCODE_CONFIG_DIR',
     'OMP_BIN', 'PI_BIN', 'DSH_BIN', 'CODEX_BIN', 'OPENCODE_BIN',
   ];
@@ -32,7 +34,7 @@ function writeFakeCli(binDir, name, scriptBody) {
 }
 
 test('skills projector links, protects unmanaged dirs, migrates legacy v1 symlinks, imports, and prunes', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-sync-skills-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-skills-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const home = join(root, 'home');
@@ -60,7 +62,7 @@ test('skills projector links, protects unmanaged dirs, migrates legacy v1 symlin
   });
 
   await runCli(['init']);
-  const repo = join(home, '.local', 'state', 'agent-sync', 'repo');
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
 
   // Import skills dereferences the legacy symlink and preserves executable bit
   const importOut = await runCli(['import', 'skills']);
@@ -112,7 +114,7 @@ test('skills projector links, protects unmanaged dirs, migrates legacy v1 symlin
 });
 
 test('all four host extension projectors (OMP, Pi, DSH-TUI, Codex) install, refresh/update, and uninstall', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-sync-hosts-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-hosts-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const home = join(root, 'home');
@@ -250,7 +252,7 @@ test('all four host extension projectors (OMP, Pi, DSH-TUI, Codex) install, refr
   });
 
   await runCli(['init']);
-  const repo = join(home, '.local', 'state', 'agent-sync', 'repo');
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
 
   // Create one extension for each host inside repo/extensions/<host>/
   const ompExt = join(repo, 'extensions', 'omp', 'demo-omp');
@@ -307,7 +309,7 @@ test('all four host extension projectors (OMP, Pi, DSH-TUI, Codex) install, refr
 });
 
 test('multi-target skillTargets (Claude + Agents), OMP agent-dir extension, and OpenCode projector work end-to-end', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-sync-multi-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-multi-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, 'home');
   const binDir = join(root, 'bin');
@@ -333,7 +335,7 @@ test('multi-target skillTargets (Claude + Agents), OMP agent-dir extension, and 
   const claudeSkills = join(home, '.claude', 'skills');
   await runCli(['config', 'set', 'skillTargets', `${agentsSkills},${claudeSkills}`]);
 
-  const repo = join(home, '.local', 'state', 'agent-sync', 'repo');
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
   mkdirSync(join(repo, 'skills', 'shared-one'), { recursive: true });
   writeFileSync(join(repo, 'skills', 'shared-one', 'SKILL.md'), '---\nname: shared-one\n---\n# Shared\n');
 
@@ -383,7 +385,7 @@ test('multi-target skillTargets (Claude + Agents), OMP agent-dir extension, and 
 });
 
 test('config set provides guided detection, preset aliases, +alias/-alias, and rejects bad remote URL', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-sync-cfg-guide-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-cfg-guide-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, 'home');
   mkdirSync(join(home, '.claude'), { recursive: true });

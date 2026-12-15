@@ -19,10 +19,10 @@ export const VERSION = pkg.version;
 export function renderMainHelp() {
   const row = (cmd, desc) => `  ${style.cmd(cmd.padEnd(28))} ${style.dim(desc)}`;
   return [
-    `${style.title(`agent-sync ${VERSION}`)} ${style.dim('— Git-backed multi-machine sync for Agent Skills & Extensions')}`,
+    `${style.title(`agear ${VERSION}`)} ${style.dim('— Git-backed multi-machine sync for Agent Skills & Extensions')}`,
     '',
     `${section('Usage:')}`,
-    `  ${style.cmd('agent-sync')} ${style.cyan('<command>')} ${style.dim('[options]')}`,
+    `  ${style.cmd('agear')} ${style.cyan('<command>')} ${style.dim('[options]')}`,
     '',
     section('Setup & Sync:'),
     row('init [remote-url]', 'Initialize or clone the local sync Git workspace'),
@@ -45,7 +45,7 @@ export function renderMainHelp() {
     '',
     section('Common options:'),
     row('--version, -v', 'Show CLI version'),
-    row('--help, -h', 'Show help (works on any subcommand, e.g. `agent-sync apply -h`)'),
+    row('--help, -h', 'Show help (works on any subcommand, e.g. `agear apply -h`)'),
     '',
     section('How it works:'),
     `  ${style.dim('GitHub Upstreams --(')}${style.cmd('update')}${style.dim(')-->')} ${style.bold('Local Sync Repo')} ${style.dim('<--(')}${style.cmd('sync')}${style.dim(')--> Your Git Remote')}`,
@@ -56,15 +56,15 @@ export function renderMainHelp() {
     '',
     callout('Quick start', [
       `${style.bold('1. First machine')}  ${style.dim('(organize or import existing skills)')}`,
-      `   ${style.cmd('agent-sync init <your-git-repo-url>')}`,
-      `   ${style.cmd('agent-sync import skills --link')}  ${style.dim('# or manually copy useful skills into <repo>/skills/')}`,
-      `   ${style.cmd('agent-sync sync')}`,
+      `   ${style.cmd('agear init <your-git-repo-url>')}`,
+      `   ${style.cmd('agear import skills --link')}  ${style.dim('# or manually copy useful skills into <repo>/skills/')}`,
+      `   ${style.cmd('agear sync')}`,
       '',
       `${style.bold('2. Other machines')} ${style.dim('(clone & project onto local hosts)')}`,
-      `   ${style.cmd('agent-sync init <your-git-repo-url>')}`,
-      `   ${style.cmd('agent-sync apply --adopt --migrate-legacy')}`,
+      `   ${style.cmd('agear init <your-git-repo-url>')}`,
+      `   ${style.cmd('agear apply --adopt --migrate-legacy')}`,
       '',
-      `${style.bold('3. Daily workflow')} ${style.dim('— edit skills/extensions directly, then run')} ${style.cmd('agent-sync sync')}`,
+      `${style.bold('3. Daily workflow')} ${style.dim('— edit skills/extensions directly, then run')} ${style.cmd('agear sync')}`,
     ], 'info'),
   ].join('\n');
 }
@@ -72,7 +72,7 @@ export function renderMainHelp() {
 export const MAIN_HELP = renderMainHelp();
 
 const SUBCOMMAND_HELP = {
-  init: `Usage: agent-sync init [remote-url] [options]
+  init: `Usage: agear init [remote-url] [options]
 
 Initialize a new sync workspace or clone an existing one from a Git remote.
 
@@ -81,15 +81,15 @@ Options:
   --branch <name>           Branch name (default: main)
   -h, --help                Show this help`,
 
-  import: `Usage: agent-sync import <skills|extension> [args] [options]
+  import: `Usage: agear import <skills|extension> [args] [options]
 
 Subcommands:
   skills [source-dir]       Copy local skills (default ~/.agents/skills) into the repo
   extension <host> <dir>    Copy a local host extension (omp|pi|dsh-tui|codex|opencode) into the repo
 
-Run \`agent-sync import <subcommand> -h\` for subcommand details.`,
+Run \`agear import <subcommand> -h\` for subcommand details.`,
 
-  'import skills': `Usage: agent-sync import skills [source-dir] [options]
+  'import skills': `Usage: agear import skills [source-dir] [options]
 
 Copy existing local skills into <repo>/skills/ (dereferencing symlinks and skipping node_modules/.git).
 
@@ -98,7 +98,7 @@ Options:
   --link                    Immediately link/adopt imported skills back to configured skillTargets
   -h, --help                Show this help`,
 
-  'import extension': `Usage: agent-sync import extension <omp|pi|dsh-tui|codex|opencode> <source-dir> [options]
+  'import extension': `Usage: agear import extension <omp|pi|dsh-tui|codex|opencode> <source-dir> [options]
 
 Copy a local extension directory into <repo>/extensions/<host>/<id>.
 
@@ -106,7 +106,7 @@ Options:
   --overwrite               Replace existing extension of the same ID in the repo
   -h, --help                Show this help`,
 
-  add: `Usage: agent-sync add <owner/repo | git-url> [options]
+  add: `Usage: agear add <owner/repo | git-url> [options]
 
 Install skill(s) from a GitHub/Git repo and record upstream tracking in upstreams.json.
 
@@ -118,7 +118,7 @@ Options:
   --no-apply                Do not immediately project links after adding
   -h, --help                Show this help`,
 
-  update: `Usage: agent-sync update [skill-id...] [options]
+  update: `Usage: agear update [skill-id...] [options]
 
 Check or pull latest upstream GitHub updates for tracked skills in upstreams.json.
 
@@ -128,7 +128,7 @@ Options:
   --host <host>             Limit apply step to a single host (with --sync)
   -h, --help                Show this help`,
 
-  upstream: `Usage: agent-sync upstream <list|import-lock|remove> [args]
+  upstream: `Usage: agear upstream <list|import-lock|remove> [args]
 
 Manage tracked upstream GitHub skill sources in <repo>/upstreams.json.
 
@@ -137,18 +137,18 @@ Subcommands:
   import-lock [path]        Import GitHub sources from ~/.agents/.skill-lock.json
   remove <skill-id>         Stop tracking upstream updates for a skill (keeps local files)
 
-Run \`agent-sync upstream <subcommand> -h\` for subcommand details.`,
+Run \`agear upstream <subcommand> -h\` for subcommand details.`,
 
-  'upstream list': `Usage: agent-sync upstream list
+  'upstream list': `Usage: agear upstream list
 List all tracked GitHub skill sources recorded in <repo>/upstreams.json.`,
 
-  'upstream import-lock': `Usage: agent-sync upstream import-lock [lockfile-path]
+  'upstream import-lock': `Usage: agear upstream import-lock [lockfile-path]
 Import GitHub skill sources from a standard .skill-lock.json (default: ~/.agents/.skill-lock.json).`,
 
-  'upstream remove': `Usage: agent-sync upstream remove <skill-id>
+  'upstream remove': `Usage: agear upstream remove <skill-id>
 Remove upstream tracking for <skill-id> from upstreams.json without deleting the skill files.`,
 
-  list: `Usage: agent-sync list [skills | extensions] [options]
+  list: `Usage: agear list [skills | extensions] [options]
 
 List managed Skills and/or Extensions in the sync workspace along with their local projection and upstream status.
 
@@ -161,13 +161,13 @@ Options:
   --json                    Output structured JSON
   -h, --help                Show this help`,
 
-  'list skills': `Usage: agent-sync list skills [--json]
+  'list skills': `Usage: agear list skills [--json]
 List all Skills in <repo>/skills/ with projection status across skillTargets and upstream GitHub source.`,
 
-  'list extensions': `Usage: agent-sync list extensions [--host <omp|pi|dsh-tui|codex|opencode>] [--json]
+  'list extensions': `Usage: agear list extensions [--host <omp|pi|dsh-tui|codex|opencode>] [--json]
 List all Extensions in <repo>/extensions/<host>/ with version and local registration status.`,
 
-  project: `Usage: agent-sync project <list | bind | unbind> [args]
+  project: `Usage: agear project <list | bind | unbind> [args]
 
 Manage project-scoped skills, OMP extensions, and root files stored under <repo>/projects/<name>/.
 
@@ -176,21 +176,21 @@ Subcommands:
   bind <name> <local-dir>   Bind <repo>/projects/<name> to a local project directory on this machine
   unbind <name>             Remove the local binding for <name> (leaves files untouched)
 
-Run \`agent-sync project <subcommand> -h\` for details.`,
+Run \`agear project <subcommand> -h\` for details.`,
 
-  'project list': `Usage: agent-sync project list
+  'project list': `Usage: agear project list
 List all projects under <repo>/projects/ and show where each is bound on this machine.`,
 
-  'project bind': `Usage: agent-sync project bind <name> <local-dir>
-Bind <repo>/projects/<name> to <local-dir>. Then run \`agent-sync apply --adopt\` to project in-workspace managed copies:
+  'project bind': `Usage: agear project bind <name> <local-dir>
+Bind <repo>/projects/<name> to <local-dir>. Then run \`agear apply --adopt\` to project in-workspace managed copies:
   - projects/<name>/skills/*          -> <local-dir>/.agents/skills/* (in-workspace copies so agy/OMP/Pi/DSH/Codex all see them)
   - projects/<name>/extensions/omp/*  -> <local-dir>/.omp/extensions/*
   - projects/<name>/files/**          -> <local-dir>/**`,
 
-  'project unbind': `Usage: agent-sync project unbind <name>
+  'project unbind': `Usage: agear project unbind <name>
 Remove the local binding for <name> from v2-config.json (does not delete local files).`,
 
-  status: `Usage: agent-sync status [options]
+  status: `Usage: agear status [options]
 
 Show local vs remote Git sync state and local host projection state.
 
@@ -199,7 +199,7 @@ Options:
   --host <host>             Inspect only one host (omp|pi|dsh-tui|codex|opencode)
   -h, --help                Show this help`,
 
-  sync: `Usage: agent-sync sync [options]
+  sync: `Usage: agear sync [options]
 
 Scan secrets, commit local edits, pull/merge remote changes (AI-assisted on conflicts), push, and apply.
 
@@ -217,7 +217,7 @@ Options:
   --abort                   Abort an in-progress merge
   -h, --help                Show this help`,
 
-  apply: `Usage: agent-sync apply [options]
+  apply: `Usage: agear apply [options]
 
 Project repo skills & extensions onto this machine's configured targets and installed hosts.
 
@@ -229,10 +229,10 @@ Options:
   --no-prune                Keep previously projected skills/extensions even if removed from repo
   -h, --help                Show this help`,
 
-  env: `Usage: agent-sync env <list|check|setup|set|unset> [args] [options]
+  env: `Usage: agear env <list|check|setup|set|unset> [args] [options]
 
 Manage local-only credentials and environment variables declared by global or project env-profiles.json.
-Values are stored in ~/.config/agent-sync/secrets.env (mode 0600) and are NEVER committed to Git.
+Values are stored in ~/.config/agear/secrets.env (mode 0600) and are NEVER committed to Git.
 
 Subcommands:
   list [--json]             List all declared env profiles and readiness counts
@@ -241,25 +241,25 @@ Subcommands:
   set <KEY> [VAL] [--stdin] Save one variable locally (secrets require --stdin; argv rejected)
   unset <KEY>               Remove one variable from local secrets.env
 
-Run \`agent-sync env <subcommand> -h\` for subcommand details.`,
+Run \`agear env <subcommand> -h\` for subcommand details.`,
 
-  'env list': `Usage: agent-sync env list [--json]
+  'env list': `Usage: agear env list [--json]
 List all global and project env profiles with configured/missing variable counts.`,
 
-  'env check': `Usage: agent-sync env check [profile] [--json]
-Check whether required variables exist in process.env or ~/.config/agent-sync/secrets.env.
+  'env check': `Usage: agear env check [profile] [--json]
+Check whether required variables exist in process.env or ~/.config/agear/secrets.env.
 Exits 0 when ready, 1 when required variables are missing. Never prints secret values.`,
 
-  'env setup': `Usage: agent-sync env setup <profile> [--all]
+  'env setup': `Usage: agear env setup <profile> [--all]
 Interactive terminal prompt for missing variables in <profile> (pass --all to re-enter existing ones).
 Secret variables use masked TTY input and never appear in terminal scrollback or LLM context.`,
 
-  'env set': `Usage: agent-sync env set <KEY> <VALUE>        # non-secret config only
-       printf '%s' ... | agent-sync env set <KEY> --stdin   # required for secrets
-Save one variable to ~/.config/agent-sync/secrets.env (mode 0600).`,
+  'env set': `Usage: agear env set <KEY> <VALUE>        # non-secret config only
+       printf '%s' ... | agear env set <KEY> --stdin   # required for secrets
+Save one variable to ~/.config/agear/secrets.env (mode 0600).`,
 
-  'env unset': `Usage: agent-sync env unset <KEY>
-Remove <KEY> from ~/.config/agent-sync/secrets.env.`,
+  'env unset': `Usage: agear env unset <KEY>
+Remove <KEY> from ~/.config/agear/secrets.env.`,
 };
 
 const HELP_ALIASES = {
@@ -373,7 +373,7 @@ export async function runCli(argv, deps = {}) {
   const [command, ...rest] = positionals;
 
   if (flags.version && !command) {
-    return `agent-sync ${VERSION}`;
+    return `agear ${VERSION}`;
   }
   if (!command || command === 'help') {
     return resolveHelp(command === 'help' ? rest : []);
@@ -451,6 +451,6 @@ export async function runCli(argv, deps = {}) {
     case 'config':
       return (await runConfig(rest, deps)).text;
     default:
-      throw new Error(`Unknown command "${command}". Run \`agent-sync --help\` for usage.`);
+      throw new Error(`Unknown command "${command}". Run \`agear --help\` for usage.`);
   }
 }

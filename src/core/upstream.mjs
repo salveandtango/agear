@@ -76,7 +76,7 @@ export function resolveRemoteHead(url, ref = null) {
 }
 
 export function shallowClone(url, ref = null) {
-  const dir = mkdtempSync(join(tmpdir(), 'agent-sync-upstream-'));
+  const dir = mkdtempSync(join(tmpdir(), 'agear-upstream-'));
   const args = ['clone', '--depth', '1'];
   if (ref) args.push('--branch', ref);
   args.push(url, dir);

@@ -9,7 +9,7 @@ import { applySkills, auditLocalSkills } from '../hosts/skills.mjs';
 export function runApply(opts = {}) {
   const cfg = loadConfig();
   if (!isGitRepo(cfg.repoPath)) {
-    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agent-sync init\` first.`);
+    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`);
   }
   const dryRun = Boolean(opts.dryRun);
   const migrateLegacy = Boolean(opts.migrateLegacy);
@@ -108,10 +108,10 @@ export function runApply(opts = {}) {
   const totalConflicts = skillConflicts.length + projectConflicts.length;
 
   if (hasSkippedAdoptable) {
-    tips.push(`${style.yellow('Identical local skill/project entries were skipped:')} run ${style.cmd('agent-sync apply --adopt')} to adopt them.`);
+    tips.push(`${style.yellow('Identical local skill/project entries were skipped:')} run ${style.cmd('agear apply --adopt')} to adopt them.`);
   }
   if (hasSkippedLegacy) {
-    tips.push(`${style.yellow('Legacy v1 symlinks were skipped:')} run ${style.cmd('agent-sync apply --migrate-legacy')} to switch them to this Git repo.`);
+    tips.push(`${style.yellow('Legacy v1 symlinks were skipped:')} run ${style.cmd('agear apply --migrate-legacy')} to switch them to this Git repo.`);
   }
   if (totalConflicts > 0) {
     const conflictNames = [
@@ -120,10 +120,10 @@ export function runApply(opts = {}) {
     ].map(n => style.bold(n)).join(', ');
     tips.push(
       `${style.boldRed(`${totalConflicts} conflict(s) protected (not overwritten):`)} ${conflictNames}`,
-      `  ${style.dim('• Keep local version:')} copy changes back into ${style.path(cfg.repoPath)} (or ${style.cmd('agent-sync import skills --overwrite --link')} for global skills)`,
-      `  ${style.dim('• Keep repo version:')} remove the conflicting local file/folder and re-run ${style.cmd('agent-sync apply')}`,
+      `  ${style.dim('• Keep local version:')} copy changes back into ${style.path(cfg.repoPath)} (or ${style.cmd('agear import skills --overwrite --link')} for global skills)`,
+      `  ${style.dim('• Keep repo version:')} remove the conflicting local file/folder and re-run ${style.cmd('agear apply')}`,
       `  ${style.dim('• Ask an AI assistant (copy & paste):')}`,
-      `    ${style.cyan('Help me inspect and resolve these agent-sync conflicts: run `agent-sync apply --dry-run`, explain the diffs, and suggest whether to keep local, keep repo, or merge before making any changes.')}`
+      `    ${style.cyan('Help me inspect and resolve these agear conflicts: run `agear apply --dry-run`, explain the diffs, and suggest whether to keep local, keep repo, or merge before making any changes.')}`
     );
   }
 
@@ -132,7 +132,7 @@ export function runApply(opts = {}) {
     const more = audit.untrackedSkills.length > 4 ? style.dim(` (+${audit.untrackedSkills.length - 4} more)`) : '';
     tips.push(
       `${style.yellow(`${audit.untrackedSkills.length} untracked local skill(s) found:`)} ${sample}${more}`,
-      `  ${style.dim('Import all:')} ${style.cmd('agent-sync import skills --link')}  ${style.dim('|  Or copy selected ones into')} ${style.path(join(cfg.repoPath, 'skills'))}`
+      `  ${style.dim('Import all:')} ${style.cmd('agear import skills --link')}  ${style.dim('|  Or copy selected ones into')} ${style.path(join(cfg.repoPath, 'skills'))}`
     );
   }
   if (audit.invalidEntries.length) {
