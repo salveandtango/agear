@@ -711,3 +711,17 @@ export function listTrackedFiles(dir) {
   const res = runGit(['ls-files', '-z'], { cwd: dir });
   return res.stdout.split('\0').filter(Boolean);
 }
+
+/** Read raw bytes of a Git object (e.g. `HEAD:path/to/file`), returning null if absent. */
+export function readGitBlob(dir, spec, { env } = {}) {
+  const childEnv = buildGitChildEnv(env);
+  const gitBin = resolveGitBin(childEnv);
+  const res = spawnSync(gitBin, ['show', spec], {
+    cwd: dir,
+    encoding: null,
+    maxBuffer: 32 * 1024 * 1024,
+    env: childEnv,
+  });
+  if (res.error || res.status !== 0) return null;
+  return res.stdout;
+}

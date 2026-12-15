@@ -1,15 +1,14 @@
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { IGNORED_DIR_NAMES, isBinaryBuffer } from './safety.mjs';
+import { isColorEnabled } from './ui.mjs';
 
 /**
  * Pure-JS unified diff generator for readable previews of AI merge proposals and local edits.
  */
 
-const useColor = () => Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
-
 function colorize(line, code) {
-  return useColor() ? `\x1b[${code}m${line}\x1b[0m` : line;
+  return isColorEnabled() ? `\x1b[${code}m${line}\x1b[0m` : line;
 }
 
 function lcsOps(a, b) {
@@ -52,10 +51,21 @@ function lcsOps(a, b) {
   return ops;
 }
 
+function toDiffLines(text) {
+  if (!text.length) return [];
+  const lines = text.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+}
+
 export function formatUnifiedDiff(oldText, newText, { oldLabel = 'before', newLabel = 'after', context = 3 } = {}) {
   if (oldText === newText) return '(no changes)';
-  const a = oldText.length ? oldText.split('\n') : [];
-  const b = newText.length ? newText.split('\n') : [];
+  let a = toDiffLines(oldText);
+  let b = toDiffLines(newText);
+  if (a.length === b.length && a.every((line, idx) => line === b[idx])) {
+    a = oldText.length ? oldText.split('\n') : [];
+    b = newText.length ? newText.split('\n') : [];
+  }
   const ops = lcsOps(a, b);
 
   // Find changed indices and group into hunks with context lines.

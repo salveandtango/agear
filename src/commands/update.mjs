@@ -363,7 +363,7 @@ export async function runUpdateSkills(args, opts = {}) {
         lines.push('', synced.text);
       } else {
         lines.push('', callout('Next steps', [
-          `Review changes with ${style.cmd(`git -C ${cfg.repoPath} diff`)}, then run ${style.cmd('agear sync')} to push to all your machines.`,
+          `Review changes with ${style.cmd('agear diff')}, then run ${style.cmd('agear sync')} to push to all your machines.`,
         ], 'info'));
       }
     }

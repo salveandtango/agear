@@ -359,6 +359,8 @@ test('all CLI help screens and onboarding outputs use agear without stale agent-
     ['project', 'bind', '-h'],
     ['project', 'unbind', '-h'],
     ['status', '-h'],
+    ['diff', '-h'],
+    ['path', '-h'],
     ['sync', '-h'],
     ['apply', '-h'],
     ['env', '-h'],
@@ -395,6 +397,7 @@ test('all CLI help screens and onboarding outputs use agear without stale agent-
   assert.doesNotMatch(st, /agent-sync/);
 
   await assert.rejects(() => runCli(['apply']), /Run `agear init` first/);
+  await assert.rejects(() => runCli(['diff']), /Run `agear init` first/);
   await assert.rejects(() => runCli(['sync']), /Run `agear init` first/);
   await assert.rejects(() => runCli(['list']), /Run `agear init` first/);
   await assert.rejects(() => runCli(['project', 'list']), /Run `agear init` first/);

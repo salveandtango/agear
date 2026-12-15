@@ -4,6 +4,7 @@ import { formatConfigHelp, runConfig } from './commands/config.mjs';
 import { runEnv } from './commands/env.mjs';
 import { runImport } from './commands/import.mjs';
 import { runInit } from './commands/init.mjs';
+import { runDiff, runPath } from './commands/inspect.mjs';
 import { runList } from './commands/list.mjs';
 import { runProject } from './commands/project.mjs';
 import { runRemove } from './commands/remove.mjs';
@@ -28,6 +29,8 @@ export function renderMainHelp() {
     section('Setup & Sync:'),
     row('init [remote-url]', 'Initialize or clone the local sync Git workspace'),
     row('status', 'Show Git sync state, host projections & local skills audit'),
+    row('diff [filter]', 'Show colored diffs for workspace & bound-project edits'),
+    row('path', 'Print the resolved sync workspace directory path'),
     row('sync', 'Scan secrets, commit, pull/merge (AI conflicts), push & apply'),
     row('apply', 'Project repo skills & extensions onto this machine'),
     '',
@@ -244,6 +247,27 @@ Show local vs remote Git sync state and local host projection state.
 Options:
   --no-fetch                Skip \`git fetch\` (offline check)
   --host <host>             Inspect only one host (omp|pi|dsh-tui|codex|opencode)
+  -h, --help                Show this help`,
+
+  diff: `Usage: agear diff [filter] [options]
+
+Show colored unified diffs for uncommitted sync workspace changes (edits, added,
+and deleted files) as well as unharvested local-modified or conflicting items in
+bound projects.
+
+Pass [filter] to match file paths, unit names (e.g. skill/foo, project/App), or IDs.
+
+Options:
+  -h, --help                Show this help`,
+
+  path: `Usage: agear path [options]
+
+Print the resolved local sync workspace directory path cleanly (with no ANSI
+codes or extra text), suitable for shell substitution:
+  cd "$(agear path)"
+  code "$(agear path)"
+
+Options:
   -h, --help                Show this help`,
 
   sync: `Usage: agear sync [options]
@@ -494,6 +518,10 @@ export async function runCli(argv, deps = {}) {
         env: deps.env,
         secretsFile: deps.secretsFile,
       }).text;
+    case 'diff':
+      return runDiff(rest).text;
+    case 'path':
+      return runPath().text;
     case 'apply':
       return runApply({
         dryRun: flags.dryRun,
