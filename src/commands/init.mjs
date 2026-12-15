@@ -11,6 +11,7 @@ import {
   isGitRepo,
   setRemoteUrl,
 } from '../core/git.mjs';
+import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
 import { callout, icon, kv, style } from '../core/ui.mjs';
 import { auditLocalSkills } from '../hosts/skills.mjs';
 
@@ -98,6 +99,8 @@ export function runInit(opts = {}) {
   });
   const effectiveRemote = getRemoteUrl(repoPath, saved.remote);
   const audit = auditLocalSkills(repoPath, saved.skillTargets);
+  const onboarding = inspectOnboarding(saved, repoPath, { env: opts.env, secretsFile: opts.secretsFile });
+  const onboardingLines = formatOnboardingNotices(onboarding);
   const repoSkillsDir = join(saved.repoPath, 'skills');
 
   const lines = [
@@ -131,6 +134,10 @@ export function runInit(opts = {}) {
     lines.push('', callout('Local skills directory notice', auditLines, 'warn'));
   }
 
+  if (onboardingLines.length) {
+    lines.push('', callout('Onboarding radar', onboardingLines, 'warn'));
+  }
+
   const nextLines = [];
   if (action === 'cloned') {
     nextLines.push(`${style.bold('1.')} Link skills & register host extensions: ${style.cmd('agear apply --adopt --migrate-legacy')}`);
@@ -145,5 +152,5 @@ export function runInit(opts = {}) {
     }
   }
   lines.push('', callout('Next steps', nextLines, 'info'));
-  return { text: lines.join('\n'), config: saved, action, audit };
+  return { text: lines.join('\n'), config: saved, action, audit, onboarding };
 }

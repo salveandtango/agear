@@ -388,7 +388,13 @@ export async function runCli(argv, deps = {}) {
 
   switch (command) {
     case 'init':
-      return runInit({ remoteUrl: rest[0], path: flags.path, branch: flags.branch }).text;
+      return runInit({
+        remoteUrl: rest[0],
+        path: flags.path,
+        branch: flags.branch,
+        env: deps.env,
+        secretsFile: deps.secretsFile,
+      }).text;
     case 'import':
       return runImport(rest, { overwrite: flags.overwrite, link: flags.link }).text;
     case 'add':
@@ -423,7 +429,12 @@ export async function runCli(argv, deps = {}) {
         ...deps,
       })).text;
     case 'status':
-      return runStatus({ noFetch: flags.noFetch, host: flags.host }).text;
+      return runStatus({
+        noFetch: flags.noFetch,
+        host: flags.host,
+        env: deps.env,
+        secretsFile: deps.secretsFile,
+      }).text;
     case 'apply':
       return runApply({
         dryRun: flags.dryRun,

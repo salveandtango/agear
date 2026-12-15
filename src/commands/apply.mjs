@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { loadApplied, loadConfig, saveApplied } from '../core/config.mjs';
 import { isGitRepo } from '../core/git.mjs';
+import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
 import { callout, createProgress, formatActionTag, icon, style } from '../core/ui.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { applyProjects } from '../hosts/projects.mjs';
@@ -26,6 +27,7 @@ export function runApply(opts = {}) {
   const reloadHints = [];
   let projectResult;
   let audit;
+  let onboarding;
 
   try {
     progress.update(`Projecting skills across ${cfg.skillTargets.length} target dir(s)...`);
@@ -67,6 +69,7 @@ export function runApply(opts = {}) {
 
     progress.update('Auditing local skills directories...');
     audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets);
+    onboarding = inspectOnboarding(cfg, cfg.repoPath, { env: opts.env, secretsFile: opts.secretsFile });
   } finally {
     if (ownsProgress) progress.stop();
   }
@@ -152,6 +155,11 @@ export function runApply(opts = {}) {
     );
   }
 
+  const onboardingLines = formatOnboardingNotices(onboarding);
+  if (onboardingLines.length) {
+    tips.push(...onboardingLines);
+  }
+
   if (tips.length) {
     lines.push('', callout('Tips & Next steps', tips, totalConflicts ? 'warn' : 'info'));
   }
@@ -163,5 +171,6 @@ export function runApply(opts = {}) {
     projectActions: projectResult.actions,
     reloadHints,
     audit,
+    onboarding,
   };
 }

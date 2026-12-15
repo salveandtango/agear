@@ -12,6 +12,7 @@ import {
   mergeInProgress,
   remoteRefExists,
 } from '../core/git.mjs';
+import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
 import { callout, icon, kv, section, style } from '../core/ui.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { inspectProjects } from '../hosts/projects.mjs';
@@ -76,6 +77,8 @@ export function runStatus(opts = {}) {
     hostReports[host] = HOST_PROJECTORS[host].inspect(cfg.repoPath, ledger);
   }
   const projectReports = inspectProjects(cfg.repoPath, cfg, ledger);
+  const onboarding = inspectOnboarding(cfg, cfg.repoPath, { env: opts.env, secretsFile: opts.secretsFile });
+  const onboardingLines = formatOnboardingNotices(onboarding);
 
   const lines = [
     `${kv('Workspace:', style.path(cfg.repoPath))}`,
@@ -179,6 +182,10 @@ export function runStatus(opts = {}) {
     }
   }
 
+  if (onboardingLines.length) {
+    lines.push('', section('Onboarding radar:'), ...onboardingLines.map(l => `  ${l}`));
+  }
+
   const projectNeedsApply = projectReports.some(pr => pr.items.some(i => ['needs-copy', 'needs-update', 'stale-removed'].includes(i.status)));
   const projectNeedsAdopt = projectReports.some(pr => pr.items.some(i => ['adoptable', 'adoptable-symlink', 'legacy-dir-symlink'].includes(i.status)));
   const projectHasLocalEdits = projectReports.some(pr => pr.items.some(i => i.status === 'local-modified'));
@@ -228,5 +235,6 @@ export function runStatus(opts = {}) {
     hostReports,
     projectReports,
     audit,
+    onboarding,
   };
 }

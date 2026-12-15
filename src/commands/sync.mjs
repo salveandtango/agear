@@ -212,6 +212,8 @@ export async function runSync(opts = {}) {
         host: opts.host,
         noPrune: Boolean(opts.noPrune),
         progress,
+        env: opts.env,
+        secretsFile: opts.secretsFile,
       });
       logLines.push('', applyResult.text);
     }
