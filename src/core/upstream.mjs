@@ -65,9 +65,9 @@ export function normalizeSubpath(skillPath) {
   return cleaned;
 }
 
-export function resolveRemoteHead(url, ref = null) {
+export function resolveRemoteHead(url, ref = null, opts = {}) {
   const targetRef = ref || 'HEAD';
-  const res = runGit(['ls-remote', url, targetRef], { timeout: 30_000 });
+  const res = runGit(['ls-remote', url, targetRef], { timeout: 30_000, ...opts });
   const firstLine = res.stdout.split('\n').map(l => l.trim()).find(Boolean);
   if (!firstLine) {
     throw new Error(`Could not resolve ref "${targetRef}" on ${url}`);
@@ -75,14 +75,14 @@ export function resolveRemoteHead(url, ref = null) {
   return firstLine.split(/\s+/u)[0];
 }
 
-export function shallowClone(url, ref = null) {
+export function shallowClone(url, ref = null, opts = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'agear-upstream-'));
   const args = ['clone', '--depth', '1'];
   if (ref) args.push('--branch', ref);
   args.push(url, dir);
   try {
-    runGit(args, { timeout: 120_000 });
-    const commit = runGit(['rev-parse', 'HEAD'], { cwd: dir }).stdout.trim();
+    runGit(args, { timeout: 120_000, ...opts });
+    const commit = runGit(['rev-parse', 'HEAD'], { cwd: dir, env: opts.env }).stdout.trim();
     return { dir, commit, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
   } catch (error) {
     rmSync(dir, { recursive: true, force: true });

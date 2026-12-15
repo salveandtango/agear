@@ -29,24 +29,298 @@ export function validateGitRemoteUrl(url) {
   );
 }
 
-export function runGit(args, { cwd, allowFailure = false, input, timeout = 60_000 } = {}) {
-  const result = spawnSync('git', args, {
+const GIT_GLOBAL_VALUE_FLAGS = new Set([
+  '-C',
+  '-c',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--super-prefix',
+  '--config-env',
+]);
+
+const GIT_NETWORK_SUBCOMMANDS = new Set(['clone', 'fetch', 'pull', 'push', 'ls-remote']);
+
+const SUBCOMMAND_VALUE_FLAGS = {
+  clone: new Set([
+    '-b', '--branch', '-o', '--origin', '-u', '--upload-pack',
+    '--reference', '--reference-if-able', '--depth', '--shallow-since',
+    '--shallow-exclude', '--separate-git-dir', '-c', '--config',
+    '--template', '-j', '--jobs', '--filter', '--server-option', '--bundle-uri',
+  ]),
+  'ls-remote': new Set(['--upload-pack', '--exec', '-o', '--server-option', '--sort']),
+  fetch: new Set([
+    '--depth', '--deepen', '--shallow-since', '--shallow-exclude',
+    '--refmap', '-j', '--jobs', '--upload-pack', '-o', '--server-option',
+    '--negotiation-tip', '--filter', '--recurse-submodules-default',
+  ]),
+  pull: new Set([
+    '-s', '--strategy', '-X', '--strategy-option', '--depth', '--deepen',
+    '--shallow-since', '--shallow-exclude', '--upload-pack', '-o',
+    '--server-option', '--cleanup',
+  ]),
+  push: new Set([
+    '--repo', '--receive-pack', '--exec', '-o', '--push-option',
+    '--signed', '--force-with-lease', '--force-if-includes',
+  ]),
+};
+
+/** Resolve the git executable, supporting `AGEAR_GIT_BIN` for deterministic testing. */
+export function resolveGitBin(env = process.env) {
+  return env.AGEAR_GIT_BIN || 'git';
+}
+
+/** Resolve the GitHub CLI executable (`AGEAR_GH_BIN` > `GH_BIN` > `gh`). */
+export function resolveGhBin(env = process.env) {
+  return env.AGEAR_GH_BIN || env.GH_BIN || 'gh';
+}
+
+/** Return true when `url` is an HTTPS `github.com` remote without an embedded password. */
+export function isHttpsGitHubUrl(url) {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!/^https:\/\//iu.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'https:'
+      && parsed.hostname.toLowerCase() === 'github.com'
+      && (!parsed.port || parsed.port === '443')
+      && !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Format a Git `credential.helper` value invoking `<gh> auth git-credential`, quoting paths when needed. */
+export function formatGhCredentialHelper(ghBin = resolveGhBin()) {
+  if (/^[A-Za-z0-9_./-]+$/u.test(ghBin)) {
+    return `!${ghBin} auth git-credential`;
+  }
+  const quoted = `'${ghBin.replaceAll("'", "'\\''")}'`;
+  return `!${quoted} auth git-credential`;
+}
+
+/** Check whether `gh` is installed and has an active authenticated session. */
+export function isGhAuthenticated({ ghBin, env = process.env } = {}) {
+  const bin = ghBin || resolveGhBin(env);
+  const res = spawnSync(bin, ['auth', 'status'], {
+    input: '',
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: {
+      ...env,
+      GH_PROMPT_DISABLED: env.GH_PROMPT_DISABLED ?? '1',
+    },
+  });
+  return !res.error && res.status === 0;
+}
+
+function parseGitCommand(args) {
+  let hasCredentialHelper = false;
+  let cwdOverride = null;
+  let i = 0;
+
+  while (i < args.length) {
+    const arg = args[i];
+    if (arg === '--') {
+      i += 1;
+      break;
+    }
+    if (GIT_GLOBAL_VALUE_FLAGS.has(arg)) {
+      const val = args[i + 1];
+      if (arg === '-c' && typeof val === 'string' && /^credential(?:\.[^=]+)?\.helper=/iu.test(val)) {
+        hasCredentialHelper = true;
+      }
+      if (arg === '-C' && typeof val === 'string') {
+        cwdOverride = val;
+      }
+      i += 2;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      if (arg.startsWith('-c') && /^credential(?:\.[^=]+)?\.helper=/iu.test(arg.slice(2))) {
+        hasCredentialHelper = true;
+      } else if (arg.startsWith('-C') && arg.length > 2) {
+        cwdOverride = arg.slice(2);
+      }
+      i += 1;
+      continue;
+    }
+    break;
+  }
+
+  const subcommand = args[i] ?? null;
+  const subArgs = subcommand ? args.slice(i + 1) : [];
+  return { subcommand, subArgs, hasCredentialHelper, cwdOverride };
+}
+
+function extractSubcommandPositionals(subcommand, subArgs) {
+  const valueFlags = SUBCOMMAND_VALUE_FLAGS[subcommand] ?? new Set();
+  const positionals = [];
+  let repoOverride = null;
+  let endOfFlags = false;
+
+  for (let i = 0; i < subArgs.length; i++) {
+    const arg = subArgs[i];
+    if (!endOfFlags && arg === '--') {
+      endOfFlags = true;
+      continue;
+    }
+    if (!endOfFlags && arg.startsWith('-')) {
+      if (subcommand === 'push' && arg.startsWith('--repo=')) {
+        repoOverride = arg.slice('--repo='.length);
+      } else if (valueFlags.has(arg) && i + 1 < subArgs.length) {
+        if (subcommand === 'push' && arg === '--repo') {
+          repoOverride = subArgs[i + 1];
+        }
+        i += 1;
+      }
+      continue;
+    }
+    positionals.push(arg);
+  }
+  return { positionals, repoOverride };
+}
+
+function looksLikeExplicitTarget(value) {
+  return (
+    typeof value === 'string'
+    && (
+      value.includes('://')
+      || /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:/u.test(value)
+      || value.startsWith('/')
+      || value.startsWith('./')
+      || value.startsWith('../')
+    )
+  );
+}
+
+const GIT_AUTH_REMEDIATION_HINT = 'Run `gh auth login` (for HTTPS) or configure an SSH key.';
+
+const EXPLICIT_AUTH_ERROR_PATTERNS = [
+  /Authentication failed/i,
+  /could not read Username/i,
+  /could not read Password/i,
+  /terminal prompts disabled/i,
+  /Permission denied\s*\([^)]*publickey/i,
+  /Invalid username or (?:password|token)/i,
+  /Password authentication is not supported/i,
+  /returned error:\s*(?:401|403)\b/i,
+  /Write access to repository not granted/i,
+  /Logon failed/i,
+];
+
+const CONTEXTUAL_AUTH_ERROR_PATTERNS = [
+  /Repository not found/i,
+  /Could not read from remote repository/i,
+  /Please make sure you have the correct access rights/i,
+  /Permission denied/i,
+];
+
+function isRemoteTransportUrl(url) {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return (
+    /^https?:\/\//iu.test(trimmed)
+    || /^ssh:\/\//iu.test(trimmed)
+    || /^git:\/\//iu.test(trimmed)
+    || /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:/u.test(trimmed)
+  );
+}
+
+const NON_AUTH_ERROR_PATTERNS = [
+  /does not appear to be a git repository/i,
+  /Could not resolve host/i,
+  /Failed to connect/i,
+  /Connection refused/i,
+  /Connection timed out/i,
+  /Connection closed/i,
+  /Operation timed out/i,
+  /Network is unreachable/i,
+  /SSL certificate problem/i,
+];
+
+/** Return true when a failed Git network stderr/stdout indicates an authentication or permission failure. */
+export function isGitAuthError(detail, targetUrl = null) {
+  if (!detail) return false;
+  if (NON_AUTH_ERROR_PATTERNS.some(re => re.test(detail))) return false;
+  if (EXPLICIT_AUTH_ERROR_PATTERNS.some(re => re.test(detail))) {
+    return true;
+  }
+  const hasRemoteContext = (
+    isRemoteTransportUrl(targetUrl)
+    || /(?:https?|ssh):\/\/|git@|remote:\s*Repository not found|ERROR:\s*Repository not found/iu.test(detail)
+  );
+  return hasRemoteContext && CONTEXTUAL_AUTH_ERROR_PATTERNS.some(re => re.test(detail));
+}
+
+function resolveNetworkTargetUrl(args, { cwd, env }) {
+  const { subcommand, subArgs, hasCredentialHelper, cwdOverride } = parseGitCommand(args);
+  if (!subcommand || !GIT_NETWORK_SUBCOMMANDS.has(subcommand)) {
+    return { isNetwork: false, hasCredentialHelper, targetUrl: null };
+  }
+
+  const { positionals, repoOverride } = extractSubcommandPositionals(subcommand, subArgs);
+  const first = repoOverride ?? positionals[0] ?? null;
+  const effectiveCwd = cwdOverride || cwd;
+
+  if (subcommand === 'clone') {
+    return { isNetwork: true, hasCredentialHelper, targetUrl: first };
+  }
+
+  if (first && looksLikeExplicitTarget(first)) {
+    return { isNetwork: true, hasCredentialHelper, targetUrl: first };
+  }
+
+  if (effectiveCwd) {
+    const remoteName = first || 'origin';
+    const remoteUrl = getRemoteUrl(effectiveCwd, remoteName, { env });
+    return { isNetwork: true, hasCredentialHelper, targetUrl: remoteUrl };
+  }
+
+  return { isNetwork: true, hasCredentialHelper, targetUrl: first };
+}
+
+export function runGit(args, { cwd, allowFailure = false, input, timeout = 60_000, env, checkGhAuth } = {}) {
+  const childEnv = {
+    ...process.env,
+    ...env,
+    GIT_TERMINAL_PROMPT: env?.GIT_TERMINAL_PROMPT ?? process.env.GIT_TERMINAL_PROMPT ?? '0',
+  };
+  const gitBin = resolveGitBin(childEnv);
+  const ghBin = resolveGhBin(childEnv);
+
+  const { isNetwork, hasCredentialHelper, targetUrl } = resolveNetworkTargetUrl(args, { cwd, env: childEnv });
+  let effectiveArgs = args;
+  if (isNetwork && !hasCredentialHelper && isHttpsGitHubUrl(targetUrl)) {
+    const authed = typeof checkGhAuth === 'function'
+      ? Boolean(checkGhAuth({ ghBin, env: childEnv, targetUrl }))
+      : isGhAuthenticated({ ghBin, env: childEnv });
+    if (authed) {
+      effectiveArgs = ['-c', `credential.helper=${formatGhCredentialHelper(ghBin)}`, ...args];
+    }
+  }
+
+  const result = spawnSync(gitBin, effectiveArgs, {
     cwd,
     input,
     encoding: 'utf8',
     timeout,
     maxBuffer: 32 * 1024 * 1024,
-    env: {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: process.env.GIT_TERMINAL_PROMPT ?? '0',
-    },
+    env: childEnv,
   });
   if (result.error) {
     throw new Error(`git failed to start: ${result.error.message}`);
   }
   if (!allowFailure && result.status !== 0) {
+    const combined = `${result.stderr ?? ''}\n${result.stdout ?? ''}`.trim();
     const detail = (result.stderr || result.stdout || '').trim();
-    throw new Error(`git ${args.join(' ')} failed (exit ${result.status})${detail ? `: ${detail}` : ''}`);
+    const hint = isNetwork && isGitAuthError(combined, targetUrl)
+      ? `\nHint: ${GIT_AUTH_REMEDIATION_HINT}`
+      : '';
+    throw new Error(`git ${args.join(' ')} failed (exit ${result.status})${detail ? `: ${detail}` : ''}${hint}`);
   }
   return {
     status: result.status,
@@ -55,9 +329,9 @@ export function runGit(args, { cwd, allowFailure = false, input, timeout = 60_00
   };
 }
 
-export function checkGitInstalled() {
+export function checkGitInstalled(env = process.env) {
   try {
-    execFileSync('git', ['--version'], { stdio: 'ignore' });
+    execFileSync(resolveGitBin(env), ['--version'], { stdio: 'ignore', env });
     return true;
   } catch {
     return false;
@@ -74,13 +348,13 @@ export function initRepo(dir, branch = 'main') {
   runGit(['init', '-b', branch, dir]);
 }
 
-export function cloneRepo(url, dir) {
+export function cloneRepo(url, dir, opts = {}) {
   validateGitRemoteUrl(url);
-  runGit(['clone', url, dir], { timeout: 120_000 });
+  runGit(['clone', url, dir], { timeout: 120_000, ...opts });
 }
 
-export function getRemoteUrl(dir, remote = 'origin') {
-  const res = runGit(['remote', 'get-url', remote], { cwd: dir, allowFailure: true });
+export function getRemoteUrl(dir, remote = 'origin', { env } = {}) {
+  const res = runGit(['remote', 'get-url', remote], { cwd: dir, allowFailure: true, env });
   return res.status === 0 ? res.stdout.trim() : null;
 }
 
@@ -149,8 +423,8 @@ export function dirtyPaths(dir) {
   ])].sort();
 }
 
-export function fetchRemote(dir, remote = 'origin') {
-  return runGit(['fetch', '--prune', remote], { cwd: dir, timeout: 120_000 });
+export function fetchRemote(dir, remote = 'origin', opts = {}) {
+  return runGit(['fetch', '--prune', remote], { cwd: dir, timeout: 120_000, ...opts });
 }
 
 export function remoteRefExists(dir, remote, branch) {
@@ -243,8 +517,8 @@ export function readConflictStages(dir, file) {
   };
 }
 
-export function pushBranch(dir, remote = 'origin', branch = 'main') {
-  runGit(['push', '-u', remote, branch], { cwd: dir, timeout: 120_000 });
+export function pushBranch(dir, remote = 'origin', branch = 'main', opts = {}) {
+  runGit(['push', '-u', remote, branch], { cwd: dir, timeout: 120_000, ...opts });
 }
 
 export function listTrackedFiles(dir) {
