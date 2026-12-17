@@ -1,0 +1,248 @@
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  configFile,
+  deriveTargetsFromTools,
+  knownAiTools,
+  loadConfig,
+  resolvePathArg,
+  saveConfig,
+  skillsTargetDir,
+  SUPPORTED_HOSTS,
+} from '../core/config.mjs';
+import { AgearError, EXIT_CODES } from '../core/errors.mjs';
+import {
+  cloneRepo,
+  currentBranch,
+  ensureGitIdentity,
+  getRemoteUrl,
+  hasHead,
+  initRepo,
+  isGhAuthenticated,
+  isGhInstalled,
+  isGitAuthError,
+  isGitRepo,
+  isHttpsGitHubUrl,
+  redactGitCredentials,
+  runGhAuthLogin,
+  setRemoteUrl,
+  validateGitRemoteUrl,
+} from '../core/git.mjs';
+import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
+import { callout, formatSampleList, icon, kv, style } from '../core/ui.mjs';
+import { auditLocalSkills } from '../hosts/skills.mjs';
+import { runApply } from './apply.mjs';
+const DEFAULT_GITIGNORE = `# OS & editor noise
+.DS_Store
+Thumbs.db
+*.swp
+
+# Dependencies & build caches
+node_modules/
+
+# Local secrets & runtime state (never commit)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite
+*.sqlite3
+device.json
+credentials.json
+
+# Auto-generated Codex local marketplace manifest
+extensions/codex/.agents/plugins/marketplace.json
+`;
+
+export function scaffoldWorkspace(repoDir) {
+  mkdirSync(join(repoDir, 'skills'), { recursive: true });
+  for (const host of SUPPORTED_HOSTS) {
+    mkdirSync(join(repoDir, 'extensions', host), { recursive: true });
+  }
+  const gitignorePath = join(repoDir, '.gitignore');
+  if (!existsSync(gitignorePath)) {
+    writeFileSync(gitignorePath, DEFAULT_GITIGNORE, 'utf8');
+  }
+  const manifestPath = join(repoDir, 'sync.json');
+  if (!existsSync(manifestPath)) {
+    const manifest = {
+      version: 2,
+      layout: {
+        skills: 'skills',
+        extensions: 'extensions',
+      },
+    };
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  }
+}
+
+export function runInit(opts = {}) {
+  const isFreshConfig = !existsSync(configFile());
+  const cfg = loadConfig();
+  const repoPath = opts.path ? resolvePathArg(opts.path) : cfg.repoPath;
+  const branch = opts.branch || cfg.branch || 'main';
+  const remoteUrl = opts.remoteUrl ? validateGitRemoteUrl(opts.remoteUrl) : null;
+  let action;
+
+  if (remoteUrl && existsSync(repoPath) && !isGitRepo(repoPath)) {
+    const leftovers = readdirSync(repoPath);
+    if (leftovers.length > 0) {
+      throw new AgearError(
+        `Cannot clone into "${repoPath}": directory already exists and is not a Git repository.`,
+        { exitCode: EXIT_CODES.ERROR, code: 'TARGET_NOT_EMPTY' },
+      );
+    }
+    rmSync(repoPath, { recursive: true, force: true });
+  }
+
+  if (remoteUrl && !existsSync(repoPath)) {
+    mkdirSync(join(repoPath, '..'), { recursive: true });
+    const cloneFn = opts.cloneRepo ?? cloneRepo;
+    try {
+      cloneFn(remoteUrl, repoPath, { env: opts.env, checkGhAuth: opts.checkGhAuth, branch: opts.branch });
+    } catch (err) {
+      const canAutoAuth = opts.autoAuth !== false
+        && opts.checkGhAuth !== false
+        && isHttpsGitHubUrl(remoteUrl)
+        && isGitAuthError(err?.message || String(err), remoteUrl)
+        && (opts.isTTY ?? (Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY)));
+      const ghInstalled = canAutoAuth && (opts.isGhInstalled ?? isGhInstalled)({ env: opts.env });
+      const ghAuthed = ghInstalled && (opts.isGhAuthenticated ?? isGhAuthenticated)({ env: opts.env });
+      if (ghInstalled && !ghAuthed && (opts.runGhAuthLogin ?? runGhAuthLogin)({ env: opts.env })) {
+        cloneFn(remoteUrl, repoPath, { env: opts.env, checkGhAuth: opts.checkGhAuth, branch: opts.branch });
+      } else {
+        throw err;
+      }
+    }
+    scaffoldWorkspace(repoPath);
+    ensureGitIdentity(repoPath);
+    action = hasHead(repoPath) ? 'cloned' : 'cloned-empty';
+  } else if (isGitRepo(repoPath)) {
+    scaffoldWorkspace(repoPath);
+    if (remoteUrl) {
+      setRemoteUrl(repoPath, cfg.remote || 'origin', remoteUrl);
+    }
+    action = 'reused';
+  } else {
+    mkdirSync(repoPath, { recursive: true });
+    initRepo(repoPath, branch);
+    scaffoldWorkspace(repoPath);
+    ensureGitIdentity(repoPath);
+    if (remoteUrl) {
+      setRemoteUrl(repoPath, cfg.remote || 'origin', remoteUrl);
+    }
+    action = 'initialized';
+  }
+
+  const detectedBranch = currentBranch(repoPath) || branch;
+  let nextTools = cfg.tools;
+  let nextSkillTargets = cfg.skillTargets;
+  let nextHosts = cfg.hosts;
+  const hasEnvSkillsOverride = Boolean(process.env.AGEAR_SKILLS_DIR);
+  if (isFreshConfig && !opts.preserveDefaultTools && !hasEnvSkillsOverride) {
+    const detected = knownAiTools().filter(tool => tool.detected).map(tool => tool.id);
+    if (detected.length > 0) {
+      const derived = deriveTargetsFromTools(detected);
+      const defaultAgentsDir = skillsTargetDir();
+      const mergedTargets = derived.skillTargets.includes(defaultAgentsDir)
+        ? derived.skillTargets
+        : [defaultAgentsDir, ...derived.skillTargets];
+      nextTools = derived.tools;
+      nextSkillTargets = mergedTargets;
+      nextHosts = derived.hosts;
+    }
+  }
+
+  const saved = saveConfig({
+    ...cfg,
+    repoPath,
+    branch: detectedBranch,
+    tools: nextTools,
+    skillTargets: nextSkillTargets,
+    hosts: nextHosts,
+  });
+  const effectiveRemote = getRemoteUrl(repoPath, saved.remote, { env: opts.env });
+  const safeEffectiveRemote = effectiveRemote ? redactGitCredentials(effectiveRemote) : null;
+
+  let applyResult = null;
+  if (action === 'cloned' && !opts.noApply) {
+    applyResult = runApply({
+      env: opts.env,
+      secretsFile: opts.secretsFile,
+      checkGhAuth: opts.checkGhAuth,
+    });
+  }
+
+  const audit = auditLocalSkills(repoPath, saved.skillTargets);
+  const onboarding = inspectOnboarding(saved, repoPath, {
+    env: opts.env,
+    secretsFile: opts.secretsFile,
+    checkGhAuth: opts.checkGhAuth,
+  });
+  const onboardingLines = formatOnboardingNotices(onboarding);
+  const repoSkillsDir = join(saved.repoPath, 'skills');
+
+  const lines = [
+    `${icon.ok()} ${style.bold(`Workspace ${action}:`)} ${style.path(saved.repoPath)}`,
+    `  ${kv('Branch:', style.bold(saved.branch))}  ${style.dim('·')}  ${kv(`Remote (${saved.remote}):`, safeEffectiveRemote ? style.cyan(safeEffectiveRemote) : style.yellow('(not set)'))}`,
+  ];
+  if (applyResult?.text) {
+    lines.push('', applyResult.text);
+  }
+  if (audit.untrackedSkills.length || audit.invalidEntries.length) {
+    const auditLines = [];
+    if (audit.untrackedSkills.length) {
+      const sample = formatSampleList(audit.untrackedSkills, 5, s => style.bold(s.id), {
+        separator: style.dim(', '),
+        dimMore: true,
+      });
+      auditLines.push(
+        `${style.yellow(`Found ${audit.untrackedSkills.length} local skill(s) not yet in the sync repo:`)} ${sample}`,
+        `  ${style.dim('The next')} ${style.cmd('agear sync')} ${style.dim('adopts them automatically (copies into the repo and links them back).')}`,
+        `  ${style.dim('Keep any of them local-only with')} ${style.cmd('agear ignore <id>')} ${style.dim('first.')}`
+      );
+    }
+    if (audit.invalidEntries.length) {
+      if (auditLines.length) auditLines.push('');
+      const sample = formatSampleList(
+        audit.invalidEntries,
+        5,
+        e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`,
+        { dimMore: true },
+      );
+      auditLines.push(
+        `${style.yellow(`Found ${audit.invalidEntries.length} non-skill / messy entry(s) in local skills dir:`)} ${sample}`,
+        `${style.dim('agear skips entries without SKILL.md, broken symlinks, or invalid folder names.')}`,
+        `${style.dim('Clean them up or move valid skills into')} ${style.path(repoSkillsDir)} ${style.dim('so they stay organized.')}`
+      );
+    }
+    lines.push('', callout('Local skills directory notice', auditLines, 'warn'));
+  }
+
+  if (onboardingLines.length) {
+    lines.push('', callout('Onboarding radar', onboardingLines, 'warn'));
+  }
+
+  const nextLines = [];
+  if (action === 'cloned') {
+    if (opts.noApply) {
+      nextLines.push(`${style.bold('1.')} Link skills & register host extensions: ${style.cmd('agear sync')}`);
+      nextLines.push(`${style.bold('2.')} Check workspace & AI tools health:     ${style.cmd('agear status')}`);
+    } else {
+      nextLines.push(`${style.bold('1.')} Check workspace & AI tools health: ${style.cmd('agear status')}`);
+      nextLines.push(`${style.bold('2.')} Daily workflow — edit or add skills, then run ${style.cmd('agear sync')}`);
+    }
+  } else {
+    nextLines.push(`${style.bold('1.')} Your skills are adopted on sync: ${style.cmd('agear status')} ${style.dim('previews what')} ${style.cmd('agear sync')} ${style.dim(`will adopt (or place folders in ${repoSkillsDir})`)}`);
+    if (!effectiveRemote) {
+      nextLines.push(`${style.bold('2.')} Connect a Git remote: ${style.cmd('agear config set remote <git-url>')}`);
+      nextLines.push(`${style.bold('3.')} Sync & apply locally: ${style.cmd('agear sync')}`);
+    } else {
+      nextLines.push(`${style.bold('2.')} Sync & apply locally: ${style.cmd('agear sync')}`);
+    }
+  }
+  lines.push('', callout('Next steps', nextLines, 'info'));
+  return { text: lines.join('\n'), config: saved, action, audit, onboarding, applyResult };
+}

@@ -1,0 +1,45 @@
+{
+  "name": "agear",
+  "version": "0.1.0",
+  "description": "Git-backed multi-machine sync and declarative host projector for Agent Skills & Extensions (Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, OpenClaw)",
+  "license": "MIT",
+  "keywords": [
+    "ai",
+    "agent",
+    "skills",
+    "sync",
+    "dotfiles",
+    "claude-code",
+    "codex",
+    "cursor",
+    "opencode",
+    "openclaw",
+    "omp",
+    "cli"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "agear": "./bin/agear.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "skills/",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/progressive-2026/agear.git"
+  },
+  "homepage": "https://github.com/progressive-2026/agear#readme",
+  "bugs": {
+    "url": "https://github.com/progressive-2026/agear/issues"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}

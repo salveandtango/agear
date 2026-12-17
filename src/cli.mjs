@@ -1,0 +1,1034 @@
+import { readFileSync } from 'node:fs';
+import { runApply } from './commands/apply.mjs';
+import { formatConfigHelp, runConfig } from './commands/config.mjs';
+import { runDoctor } from './commands/doctor.mjs';
+import { runEnv } from './commands/env.mjs';
+import { runIgnore } from './commands/ignore.mjs';
+import { runImport } from './commands/import.mjs';
+import { runInit } from './commands/init.mjs';
+import { runDiff, runPath } from './commands/inspect.mjs';
+import { runList, runSearch } from './commands/list.mjs';
+import { runProject } from './commands/project.mjs';
+import { runRemove } from './commands/remove.mjs';
+import { runResolve } from './commands/resolve.mjs';
+import { runRun } from './commands/run.mjs';
+import { runSelfUpdate } from './commands/self-update.mjs';
+import { runStatus } from './commands/status.mjs';
+import { runSync } from './commands/sync.mjs';
+import { runAddSkill, runUpdateSkills, runUpstream } from './commands/update.mjs';
+import { AgearError, EXIT_CODES, jsonEnvelope } from './core/errors.mjs';
+import { checkGitInstalled } from './core/git.mjs';
+import { callout, renderAsciiBrandLines, section, stripAnsi, style } from './core/ui.mjs';
+import { runTui } from './tui/index.mjs';
+import { runOnboardWizard } from './tui/onboard.mjs';
+
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+
+export const VERSION = pkg.version;
+
+export function renderMainHelp() {
+  const row = (cmd, desc) => `  ${style.cmd(cmd.padEnd(28))} ${style.dim(desc)}`;
+  const columns = process.stdout?.columns || 100;
+  return [
+    ...renderAsciiBrandLines([
+      style.dim(`agear ${VERSION}  ·  Git-backed multi-machine sync for AI tool Skills & Extensions`),
+      style.dim('Skills · Extensions · Bound Projects · Local Secrets'),
+    ], { indent: '  ', columns }),
+    '',
+    `${section('Usage:')}`,
+    `  ${style.cmd('agear')} ${style.cyan('<command>')} ${style.dim('[options]')}`,
+    `  ${style.cmd('agear')}                        ${style.dim('Launch the interactive TUI dashboard (in a TTY)')}`,
+    '',
+    section('Core Commands:'),
+    row('sync', 'Adopt new skills, confirm deletions, commit, pull/merge, push & apply'),
+    row('add <url|cmd|path|agear>', 'Universal add: GitHub URL, npx skills add, local skill, or project'),
+    row('remove <id...>', 'Cleanly remove skill(s), project skill(s), or extension(s) (alias: rm)'),
+    row('list [scope] [query]', 'List or search skills, extensions & project skills (also: search / find)'),
+    row('status', 'Show Git sync state, AI tools health, new/deleted skills & updates'),
+    row('project [add|list|...]', 'Declare a project with one path (`project add .`) and manage its skills'),
+    row('env [list|add|setup|set]', 'Declare & store local-only skill secrets (never committed to Git)'),
+    row('run --skill <id> -- <cmd>', 'Run a command with skill secrets injected (prompts on TTY if missing)'),
+    '',
+    section('Advanced & Maintenance:'),
+    row('init [owner/repo|url]', 'Clone/init workspace, auto-detect AI tools & apply in one command'),
+    row('onboard (alias: setup)', '2-step interactive setup for sync repo, GitHub login & AI tools'),
+    row('config [list|get|set]', 'Configure AI tools (`config set tools`), remote, branch & ignores'),
+    row('diff [filter]', 'Show unified diffs for uncommitted workspace & project edits'),
+    row('resolve [<id> <choice>]', 'Inspect or resolve Git merge and local conflicts'),
+    row('update [skill-id...]', 'Check or pull upstream GitHub updates (`--check`, `--sync`, `-j`)'),
+    row('ignore [id...|--list]', 'Never auto-adopt specific local skills on this machine (unignore to undo)'),
+    row('doctor [--no-fetch]', 'Run health diagnostics across runtime, Git/gh, AI tools & secrets'),
+    row('apply / import / upstream', 'Low-level offline apply, manual dir import & upstream lock tools'),
+    row('path / upgrade / tui', 'Print repo path, upgrade CLI (alias: self-update), or open TUI'),
+    '',
+    section('Common options:'),
+    row('-j, --json', 'Output structured JSON (schema_version: 1)'),
+    row('--version, -v', 'Show CLI version'),
+    row('--help, -h', 'Show help (works on any subcommand, e.g. `agear add -h`)'),
+    '',
+    callout('Quick start', [
+      `${style.bold('0. Interactive TUI')}  ${style.dim('(easiest way to manage daily)')}`,
+      `   ${style.cmd('agear')}                       ${style.dim('# open interactive status dashboard')}`,
+      '',
+      `${style.bold('1. First machine')}  ${style.dim('(auto-detects AI tools; sync adopts local skills)')}`,
+      `   ${style.cmd('agear init <owner/repo>')}`,
+      `   ${style.cmd('agear sync')}`,
+      '',
+      `${style.bold('2. Other machines')} ${style.dim('(clone, detect AI tools & apply in one command)')}`,
+      `   ${style.cmd('agear init <owner/repo>')}`,
+      `${style.bold('3. Daily workflow')} ${style.dim('— paste any skill or project with')} ${style.cmd('agear add <url|path>')}${style.dim(', then run')} ${style.cmd('agear sync')}`,
+    ], 'info'),
+  ].join('\n');
+}
+
+export const MAIN_HELP = renderMainHelp();
+
+const SUBCOMMAND_HELP = {
+  tui: `Usage: agear tui
+
+Launch the interactive TUI control center (same as running \`agear\` with no arguments in a TTY).
+Provides a live status dashboard, smart recommended next action, searchable skill/extension browser,
+guided onboarding/reconfiguration wizard, and preview-before-confirm safety for all modifying actions.`,
+
+  onboard: `Usage: agear onboard (alias: agear setup)
+
+Run the streamlined 2-step setup and reconfiguration flow (safe to re-run anytime):
+  1. Connect or update your Git sync repository (accepts owner/repo shorthand, prompts inline \`gh auth login\` if needed)
+  2. Confirm detected AI tools on this machine and apply projections in one pass`,
+
+  init: `Usage: agear init [owner/repo|remote-url] [options]
+
+Initialize a new sync workspace or clone an existing one from a Git remote.
+Accepts GitHub \`owner/repo\` shorthand (expands to https://github.com/owner/repo.git) or any Git URL.
+On a fresh machine, automatically enables detected AI tools and applies skills/extensions after cloning.
+
+Options:
+  --path <dir>              Custom local Git workspace directory
+  -b, --branch <name>       Branch name (default: main)
+  --no-apply                Skip automatic local apply after cloning
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  import: `Usage: agear import <skills|extension> [args] [options]
+
+Subcommands:
+  skills [source-dir]       Copy local skills (default ~/.agents/skills) into the repo
+  extension <host> <dir>    Copy a local host extension (omp|pi|dsh-tui|codex|opencode) into the repo
+
+Run \`agear import <subcommand> -h\` for subcommand details.`,
+
+  'import skills': `Usage: agear import skills [source-dir] [options]
+
+Advanced: copy existing local skills from any directory into <repo>/skills/ (or
+<repo>/projects/<name>/skills/ with --project). Skills inside configured skillTargets and bound
+project skill dirs are adopted automatically by \`agear sync\`, so this is only needed for other dirs.
+GitHub sources found in ~/.agents/.skill-lock.json (npx skills) are recorded in upstreams.json.
+
+Options:
+  --project <name>          Import into <repo>/projects/<name>/skills/ instead of global skills/
+  --overwrite               Replace existing skills of the same name in the repo
+  --link                    Immediately link/project imported skills back to configured targets
+  -h, --help                Show this help`,
+
+  'import extension': `Usage: agear import extension <omp|pi|dsh-tui|codex|opencode> <source-dir> [options]
+
+Copy a local extension directory into <repo>/extensions/<host>/<id>.
+
+Options:
+  --overwrite               Replace existing extension of the same ID in the repo
+  -h, --help                Show this help`,
+
+  add: `Usage: agear add <url | owner/repo | "npx skills add ..." | local-path | agear> [options]
+
+Universal add: paste a GitHub repo or folder URL, an \`npx skills add ...\` command, a local skill
+directory, a folder of skills, a local project directory, or \`agear\` for the bundled companion skill.
+
+Examples:
+  agear add owner/repo                                        # GitHub repo
+  agear add https://github.com/o/r/tree/main/skills/foo       # GitHub folder URL (auto ref + subpath)
+  agear add "npx skills add owner/repo --skill foo -g"        # pasted npx skills command
+  agear add ./my-skill                                        # local skill folder
+  agear add ./my-app                                          # declare local project
+  agear add owner/repo --project my-app                       # install GitHub skill into a project
+  agear add agear                                             # bundled agear companion skill
+
+Options:
+  --project <name>          Install skill(s) into a specific project instead of global skills
+  --subpath <dir>           Subdirectory inside the upstream repo containing SKILL.md
+  --name <skill-id>         Override local skill ID (or select one skill from a multi-skill repo)
+  --ref <branch|tag>        Pin to a specific upstream branch or tag
+  --exclude <a,b>           Top-level directories/files to skip when copying (e.g. assets,_archive)
+  --no-apply                Do not immediately apply links/copies after adding
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  update: `Usage: agear update [skill-id...] [options]
+
+Check or pull latest upstream GitHub updates for tracked skills in upstreams.json.
+Locally customized skills are skipped safely unless --force is passed (or pin merged edits with \`agear upstream pin\`).
+
+Options:
+  --check                   Check GitHub for newer upstream commits without modifying files
+  --sync                    Automatically commit, push, and apply after updating skills
+  -f, --force               Overwrite local customizations in tracked upstream skills (alias: --overwrite)
+  --host <host>             Limit apply step to a single host (with --sync)
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  upstream: `Usage: agear upstream <list|import-lock|pin|remove> [args]
+
+Manage tracked upstream GitHub skill sources in <repo>/upstreams.json.
+
+Subcommands:
+  list                      List all tracked upstream skills and pinned commits
+  import-lock [path]        Import GitHub sources from ~/.agents/.skill-lock.json
+  pin <skill-id> [commit]   Record current local customizations as merged at upstream commit
+  remove <skill-id>         Stop tracking upstream updates for a skill (keeps local files)
+
+Run \`agear upstream <subcommand> -h\` for subcommand details.`,
+
+  'upstream list': `Usage: agear upstream list
+List all tracked GitHub skill sources recorded in <repo>/upstreams.json.`,
+
+  'upstream import-lock': `Usage: agear upstream import-lock [lockfile-path]
+Import GitHub skill sources from a standard .skill-lock.json (default: ~/.agents/.skill-lock.json).`,
+
+  'upstream pin': `Usage: agear upstream pin <skill-id> [commit]
+Record the current local skill files as merged at [commit] (default: latest remote HEAD),
+updating treeHash and commit in upstreams.json.`,
+
+  'upstream remove': `Usage: agear upstream remove <skill-id>
+Remove upstream tracking for <skill-id> from upstreams.json without deleting the skill files.`,
+
+  remove: `Usage: agear remove [skill] <skill-id...> [options]
+       agear remove extension <host>/<id...> | <host> <id> [options]
+       agear remove project <project> | <project>/<skill-id...> | <project> <skill-id> [options]
+       agear remove env <profile...> [options]
+       agear remove skill/<id> extension/<host>/<id> project/<proj>[/<id>] env/<profile> [options]
+
+Alias: rm
+
+Cleanly remove a managed skill, host extension, project skill, or env profile (plus whole projects & batches)
+from the sync workspace, upstreams.json, local host projections / secrets.env, and applied ledger, then run \`agear sync\`.
+Batch removals validate all targets before deleting any item.
+
+Subcommands:
+  skill <skill-id...>          Remove skill(s) from <repo>/skills/ and unlink targets
+  extension <host>/<id...>     Remove extension(s) from <repo>/extensions/<host>/ and uninstall locally
+  project <proj>[/<skill...>]  Remove a whole project or project skill(s) from <repo>/projects/<proj>/
+  env <profile...>             Remove env profile(s) from env-profiles.json and unset exclusive secrets
+
+Options:
+  --project <name>             Scope skill removal to project <name>
+  --dry-run                    Preview what would be removed without modifying files or hosts
+  -f, --force                  Force deleting shared env profile(s) even when active skills reference them
+  -j, --json                   Output structured JSON (schema_version: 1)
+  -h, --help                   Show this help
+
+Run \`agear remove <skill|extension|project|env> -h\` for details.`,
+
+  'remove skill': `Usage: agear remove [skill] <skill-id> [--dry-run]
+
+Alias: agear rm [skill] <skill-id>
+
+Remove <repo>/skills/<skill-id>, delete any matching entry in upstreams.json,
+unlink managed symlinks across configured skillTargets (protecting unmanaged
+local files/directories), and update the applied ledger.
+
+Options:
+  --dry-run                 Preview actions without deleting files or updating state
+  -h, --help                Show this help`,
+
+  'remove extension': `Usage: agear remove extension <omp|pi|dsh-tui|codex|opencode>/<id> [--dry-run]
+       agear remove extension <omp|pi|dsh-tui|codex|opencode> <id> [--dry-run]
+
+Alias: agear rm extension ...
+
+Remove <repo>/extensions/<host>/<id>, clean any matching upstreams.json entry,
+uninstall/unlink from the local host if available, and update the applied ledger.
+
+Options:
+  --dry-run                 Preview actions without modifying files or hosts
+  -h, --help                Show this help`,
+
+  'remove project': `Usage: agear remove project <project> [--dry-run]
+       agear remove project <project>/<skill-id> [--dry-run]
+       agear remove project <project> <skill-id> [--dry-run]
+       agear remove --project <project> <skill-id> [--dry-run]
+
+Alias: agear rm project ...
+
+Remove a whole project (<repo>/projects/<project> and its binding/upstreams) or a single project skill
+(<repo>/projects/<project>/skills/<skill-id>), deleting unmodified managed copies cleanly while protecting local edits.
+
+Options:
+  --dry-run                 Preview actions without deleting files or updating state
+  -h, --help                Show this help`,
+
+  list: `Usage: agear list [skills | extensions | projects] [query] [options]
+
+List managed Skills and/or Extensions (plus Project Skills) in the sync workspace along with projection status.
+Pass [query] to filter case-insensitively by ID, project name, description, host, or upstream source.
+
+Subcommands:
+  skills [query]            List only global Skills (with target projection state and upstream source)
+  extensions [query]        List only host Extensions (omp, pi, dsh-tui, codex, opencode)
+  projects [query]          List only Project Skills under <repo>/projects/*/skills/
+
+Options:
+  --host <host>             Filter extensions to one host (omp|pi|dsh-tui|codex|opencode)
+  --project <name>          Filter project skills to a single project
+  --issues                  Show only entries not in a clean synced state
+  --json                    Output structured JSON
+  -h, --help                Show this help`,
+
+  'list skills': `Usage: agear list skills [query] [--issues] [--json]
+List all Skills in <repo>/skills/ with projection status across skillTargets and upstream GitHub source.`,
+
+  'list extensions': `Usage: agear list extensions [query] [--host <omp|pi|dsh-tui|codex|opencode>] [--issues] [--json]
+List all Extensions in <repo>/extensions/<host>/ with version and local registration status.`,
+
+  'list projects': `Usage: agear list projects [query] [--project <name>] [--issues] [--json]
+List all Project Skills under <repo>/projects/*/skills/ with bound projection status.`,
+
+  search: `Usage: agear search [skills | extensions | projects] <query> [options]
+
+Alias: find
+
+Search managed global Skills, host Extensions, and Project Skills across ID, description,
+host, project name, and upstream source (supports multiple space-separated keywords).
+
+Examples:
+  agear search git                    # match across skills, extensions, and projects
+  agear search extensions "omp git"   # match extensions where all tokens appear
+  agear search projects my-app -j     # JSON results scoped to project skills
+
+Options:
+  --host <host>             Filter extensions to one host (omp|pi|dsh-tui|codex|opencode)
+  --project <name>          Filter project skills to a single project
+  --issues                  Show only entries not in a clean synced state
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  ignore: `Usage: agear ignore <skill-id | project/<name>/<skill-id>...> [-j]
+       agear ignore --list [-j]
+       agear unignore <entry...> [-j]
+
+Keep local skills out of agear on this machine. Ignored skills are never adopted by \`agear sync\`
+and are no longer reported as untracked by status, doctor, or the TUI. Local files are left untouched.
+A bare <skill-id> matches that id in every managed dir (global targets and all bound projects);
+project/<name>/<skill-id> matches one project only.
+
+Stored as \`ignoredSkills\` in the machine-local config (v2-config.json), never committed to Git.
+Also available as \`agear config get|set ignoredSkills\`.
+
+Options:
+  --list                    Show the current ignore list
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  unignore: `Usage: agear unignore <skill-id | project/<name>/<skill-id>...> [-j]
+
+Remove entries from this machine's ignore list. The next \`agear sync\` adopts them again
+if they are still inside a managed skill directory.`,
+
+  project: `Usage: agear project <list | add | bind | targets | import | rename | unbind | remove> [args]
+
+Configure local project folders, per-project skill subdirectories, and project-scoped assets under <repo>/projects/<name>/.
+
+Subcommands:
+  list                          List projects in the repo and their local bindings & untracked counts
+  add <path>                    Declare a project from one path (root, skill dir, or skill) and import its skills
+  bind <name> <local-dir>       Bind <repo>/projects/<name> to a local project directory on this machine
+  targets <name> [dirs]         View or set project skill subdirectories (agents, claude, opencode, cursor, or relative paths)
+  import <name> [source-dir]    Import local skills from a project's skill dirs into <repo>/projects/<name>/skills/
+  rename <old> <new>            Rename a project (repo folder, local binding, upstreams, and ledger)
+  unbind <name>                 Remove the local binding for <name> (leaves local files untouched)
+  remove <name>                 Remove a project from repo, upstreams.json, binding, and unmodified local copies
+
+Run \`agear project <subcommand> -h\` for details.`,
+
+  'project rename': `Usage: agear project rename <old-name> <new-name>
+Rename <repo>/projects/<old-name> and this machine's binding, skill dirs, ignore entries, and ledger.
+Run \`agear sync\` afterwards to commit the rename.`,
+
+  'project list': `Usage: agear project list
+List all projects under <repo>/projects/ and show local bindings, custom skill dirs, and untracked skill counts.`,
+
+  'project add': `Usage: agear project add <path> [options]
+       agear project add .
+
+Declare a project from one pasted path. No questions are asked:
+  - Project root: name = folder name; existing .agents/.claude/.opencode/.cursor skill dirs are detected
+    (none -> default .agents/skills).
+  - Skill directory inside a project (e.g. <root>/.claude/skills or <root>/docs/ai-skills) or a single
+    skill folder: the root is inferred (parent of .<tool>/skills, an already-bound project, or the nearest
+    folder containing .git) and that directory is registered as a skill dir.
+  - Already-bound project: the new skill dir is added and skills are re-imported (safe to re-run).
+Then existing skills are imported into <repo>/projects/<name>/skills/ and mirrored across the skill dirs.
+New skills added later are adopted automatically by \`agear sync\`.
+
+Options:
+  --name <name>             Project name in <repo>/projects/ (default: root folder name)
+  --targets <dirs>          Override skill dirs: presets (agents,claude,opencode,cursor), relative subdirs,
+                            or +dir/-dir relative to the inferred list (alias: --skill-dirs)
+  --no-import               Bind only without importing existing local skills
+  --overwrite               Overwrite existing skills of the same name in <repo>/projects/<name>/skills/
+  --no-apply                Skip mirroring imported skills back to configured project skill dirs
+  -h, --help                Show this help`,
+
+  'project bind': `Usage: agear project bind <name> <local-dir> [options]
+Bind <repo>/projects/<name> to <local-dir>. Then run \`agear apply --adopt\` to project in-workspace managed copies:
+  - projects/<name>/skills/*          -> configured project skill dirs (default .agents/skills + conditional .claude/skills)
+  - projects/<name>/extensions/omp/*  -> <local-dir>/.omp/extensions/*
+  - projects/<name>/files/**          -> <local-dir>/**
+
+Options:
+  --skill-dirs <dirs>       Comma-separated presets (agents,claude,opencode,cursor) or relative subdirs
+  --import                  Immediately import existing local skills from the bound project
+  --overwrite               Overwrite existing repo skills when importing
+  --no-apply                Skip projecting immediately after --import
+  -h, --help                Show this help`,
+
+  'project targets': `Usage: agear project targets <name> [agents,claude,opencode | +dir/-dir | <rel-dir> | auto]
+Inspect or customize which subdirectories inside a bound project receive project skills (must remain inside project root).`,
+
+  'project import': `Usage: agear project import <name> [source-dir] [--overwrite] [--no-apply]
+Scan a bound project's skill subdirectories (or [source-dir]) and import valid skills into <repo>/projects/<name>/skills/.`,
+
+  'project unbind': `Usage: agear project unbind <name>
+Remove the local binding for <name> from v2-config.json (does not delete local files).`,
+
+  'project remove': `Usage: agear project remove <name> [--dry-run] [-j]
+Remove <repo>/projects/<name>, clean project upstreams, unbind this machine, and delete unmodified managed copies.`,
+
+  status: `Usage: agear status [options]
+
+Show local vs remote Git sync state, current project context, dangling env checks, local projections,
+and the new local skills the next \`agear sync\` would adopt (read-only preview).
+
+Options:
+  --no-fetch                Skip \`git fetch\` (offline check)
+  --host <host>             Inspect only one host (omp|pi|dsh-tui|codex|opencode)
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  diff: `Usage: agear diff [filter] [options]
+
+Show colored unified diffs for uncommitted sync workspace changes (edits, added,
+and deleted files) as well as unharvested local-modified or conflicting items in
+bound projects.
+
+Pass [filter] to match file paths, unit names (e.g. skill/foo, project/App), or IDs.
+
+Options:
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  path: `Usage: agear path [options]
+
+Print the resolved local sync workspace directory path cleanly (with no ANSI
+codes or extra text), suitable for shell substitution:
+  cd "$(agear path)"
+  code "$(agear path)"
+
+Options:
+  -h, --help                Show this help`,
+
+  sync: `Usage: agear sync [options]
+
+Adopt new local skills, scan secrets, commit local edits, pull/merge remote changes, push, and apply.
+New skill folders (with SKILL.md) dropped into any configured skillTargets dir or a bound project's
+skill dirs are copied into the repo and replaced by managed links/copies automatically. Same-id copies
+that differ are reported and skipped; ids already in the repo are never overwritten. Preview with
+\`agear status\`; hide skills with \`agear ignore <id>\`.
+If a merge is in progress, re-running \`agear sync\` auto-stages files without conflict markers
+and finishes the sync (or pauses with unresolved conflict details).
+
+Options:
+  -m, --message <msg>       Custom commit message
+  --no-push                 Commit and merge locally without pushing
+  --no-apply                Skip local apply after syncing
+  --no-adopt-new            Do not adopt new local skills found in managed dirs
+  --delete-removed          Remove previously applied skills that were deleted locally from repo
+  --restore-removed         Restore locally deleted skills from repo instead of removing them
+  --with-updates            Also pull available upstream skill updates before committing
+  --abort                   Abort an in-progress merge
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  resolve: `Usage: agear resolve [<id> [local | repo | <file> | -]] [options]
+
+List, inspect, or resolve Git merge conflicts and unmanaged local projection conflicts.
+Automatically checks resolved content for leftover Git conflict markers and secret leaks.
+
+Examples:
+  agear resolve                                     # list all active conflicts
+  agear resolve git:skills/foo/SKILL.md             # inspect diff & 3-way stages
+  agear resolve git:skills/foo/SKILL.md local       # keep local version (or \`ours\`)
+  agear resolve git:skills/foo/SKILL.md repo        # use repo/remote version (or \`theirs\`)
+  agear resolve git:skills/foo/SKILL.md merged.md   # apply resolved file (or \`-\` for stdin)
+
+Options:
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  apply: `Usage: agear apply [options]
+
+Project repo skills & extensions onto this machine's configured targets and installed hosts.
+
+Options:
+  --dry-run                 Preview actions without modifying local files or host registrations
+  --host <host>             Limit extension projection to one host (omp|pi|dsh-tui|codex|opencode)
+  --adopt                   Replace identical local skill directories with repo symlinks
+  --no-prune                Keep previously projected skills/extensions even if removed from repo
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  'remove env': `Usage: agear remove env <profile...> [--dry-run] [--force] [-j]
+
+Alias: agear rm env ...
+
+Remove declared env profile(s) from env-profiles.json (or prune removed skills on shared profiles
+unless --force is passed) and unset exclusive keys from ~/.config/agear/secrets.env.
+
+Options:
+  --dry-run                 Preview actions without modifying env-profiles.json or secrets.env
+  -f, --force               Delete shared profile(s) completely instead of pruning removed skills
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  env: `Usage: agear env [list|add|check|setup|set|unset|remove] [args] [options]
+
+Manage local-only secrets and environment variables for skills (declared in SKILL.md \`env:\`
+frontmatter or env-profiles.json). Values live in ~/.config/agear/secrets.env (mode 0600), NEVER in Git.
+
+Subcommands:
+  list [-j]                             List all declared skill/env profiles and readiness counts
+  add <skill> <KEY...> [--project <p>]  Declare required env vars for a skill (append ? for optional)
+  check [profile] [--skill <id>] [-j]   Check required variables (never prints values)
+  setup <skill|profile> [--all]         Interactive masked TTY setup for missing variables
+  set <KEY> [--stdin]                   Save one variable (masked TTY input, or --stdin for scripts)
+  unset <KEY>                           Remove one variable from local secrets.env
+  remove <profile...> [--dry-run]       Remove env profile(s) and unset exclusive secrets
+
+Run \`agear env <subcommand> -h\` for subcommand details.`,
+
+  'env add': `Usage: agear env add <skill-id> <KEY1> ['KEY2?'...] [--project <name>] [-p <profile>]
+Declare required (or optional with quoted trailing '?' e.g. 'API_KEY?') environment variables for a skill.
+Profile name defaults to the skill ID unless -p <profile> is given to share across skills.`,
+
+  'env list': `Usage: agear env list [-j|--json]
+List all global and project env profiles with linked skills and readiness counts.`,
+
+  'env check': `Usage: agear env check [profile] [--skill <skill-id>] [-j|--json]
+Check whether required variables exist in secrets.env or process.env.
+Exits 0 when ready, 2 when required variables are missing. Never prints secret values.`,
+
+  'env setup': `Usage: agear env setup <profile> [--all]
+Interactive terminal prompt for missing variables in <profile> (pass --all to re-enter existing ones).
+Uses masked TTY input so values never appear in terminal scrollback or LLM context.`,
+
+  'env set': `Usage: agear env set <KEY>                  # masked TTY input (human owner terminal)
+       printf '%s' ... | agear env set <KEY> --stdin   # CI / scripts only
+Save one variable to ~/.config/agear/secrets.env (mode 0600). Positional values on argv are always rejected.`,
+
+  'env unset': `Usage: agear env unset <KEY>
+Remove <KEY> from ~/.config/agear/secrets.env.`,
+
+  'env remove': `Usage: agear env remove <profile...> [--dry-run] [--force] [-j]
+Remove declared env profile(s) from env-profiles.json (or prune removed skills on shared profiles
+unless --force is passed) and unset any exclusive keys from ~/.config/agear/secrets.env.`,
+
+  run: `Usage: agear run -p <profile> [-p <profile2> ...] -- <cmd...>
+       agear run --skill <skill-id> -- <cmd...>
+
+Execute a command with explicit environment variables merged from SecretStore (~/.config/agear/secrets.env)
+and env-profiles.json, keeping skill scripts 100% decoupled from agear.
+
+Rules:
+  - \`-p/--profile\` and \`--skill\` are mutually exclusive (never guessed from cwd or command)
+  - \`--skill\` fails fast if 0 or >1 profiles declare that skill
+  - Multiple \`-p\` profiles fail fast on duplicate key collisions (no silent override)
+  - Store values override parent env; required keys present only in parent env inherit with a stderr warning
+  - Missing required keys fail fast before starting the command; optional keys leave parent env untouched
+  - Child stdout, stderr, TTY, signals, and exit code pass through transparently (agear diagnostics stay on stderr)
+
+Options:
+  -p, --profile <name>      Explicit env profile to inject (repeatable)
+  --skill <skill-id>        Explicit skill ID matching a single env profile
+  -h, --help                Show this help`,
+
+  doctor: `Usage: agear doctor [options]
+
+Run one-shot health diagnostics across Node.js, Git/gh remote connectivity,
+detected host CLIs, skillTargets, local skills hygiene, bound projects, and env credentials.
+
+Options:
+  --no-fetch                Skip remote Git connectivity checks (offline mode)
+  --json                    Output structured diagnostic JSON
+  -h, --help                Show this help`,
+
+  'self-update': `Usage: agear self-update (alias: agear upgrade) [options]
+
+Check for and install the latest version of the agear CLI itself
+(via \`npm install -g agear@latest\` for npm installs, or git pull + reinstall for Git checkouts).
+
+Options:
+  --check                   Check for available update without installing
+  --json                    Output structured JSON
+  -h, --help                Show this help`,
+};
+
+const HELP_ALIASES = {
+  upgrade: 'self-update',
+  'import skill': 'import skills',
+  'import extensions': 'import extension',
+  'upstream untrack': 'upstream remove',
+  rm: 'remove',
+  'rm skill': 'remove skill',
+  'rm skills': 'remove skill',
+  'rm extension': 'remove extension',
+  'remove extensions': 'remove extension',
+  'rm project': 'remove project',
+  'rm projects': 'remove project',
+  'rm project-skill': 'remove project',
+  'rm project-skills': 'remove project',
+  'remove env': 'remove env',
+  'rm env': 'remove env',
+  'remove envs': 'remove env',
+  'rm envs': 'remove env',
+  'remove projects': 'remove project',
+  'remove project-skill': 'remove project',
+  'remove project-skills': 'remove project',
+  ls: 'list',
+  find: 'search',
+  'search skills': 'list skills',
+  'search extensions': 'list extensions',
+  'search projects': 'list projects',
+  'ls skills': 'list skills',
+  'ls skill': 'list skills',
+  'ls extensions': 'list extensions',
+  'ls extension': 'list extensions',
+  'ls projects': 'list projects',
+  'ls project': 'list projects',
+  'list skill': 'list skills',
+  'list extension': 'list extensions',
+  'list project': 'list projects',
+  'list project-skill': 'list projects',
+  'list project-skills': 'list projects',
+  'project ls': 'project list',
+  'project mv': 'project rename',
+  'project rm': 'project remove',
+  'project skill-dirs': 'project targets',
+  'env ls': 'env list',
+  'env rm': 'env unset',
+  setup: 'onboard',
+};
+
+function resolveHelp(parts) {
+  if (!parts.length) return renderMainHelp();
+  if (parts[0] === 'config') {
+    return formatConfigHelp(parts[1] ?? null, parts[2] ?? null);
+  }
+  for (let len = Math.min(parts.length, 2); len >= 1; len--) {
+    const rawKey = parts.slice(0, len).join(' ');
+    const key = HELP_ALIASES[rawKey] ?? rawKey;
+    if (Object.hasOwn(SUBCOMMAND_HELP, key)) {
+      return SUBCOMMAND_HELP[key];
+    }
+  }
+  return renderMainHelp();
+}
+
+function parseFlags(argv) {
+  const positionals = [];
+  const preDashPositionals = [];
+  const flags = {
+    hasDoubleDash: false,
+    afterDash: [],
+    profiles: [],
+  };
+  const takeValue = (flagName, idx) => {
+    const val = argv[idx];
+    if (val === undefined) {
+      throw new AgearError(`Missing value for option: ${flagName}`);
+    }
+    return val;
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--') {
+      flags.hasDoubleDash = true;
+      flags.afterDash = argv.slice(i + 1);
+      positionals.push(...flags.afterDash);
+      break;
+    }
+    if (arg === '-h' || arg === '--help') {
+      flags.help = true;
+    } else if (arg === '-v' || arg === '--version') {
+      flags.version = true;
+    } else if (arg === '-m' || arg === '--message') {
+      flags.message = takeValue(arg, ++i);
+    } else if (arg === '--path') {
+      flags.path = takeValue(arg, ++i);
+    } else if (arg === '--branch') {
+      flags.branch = takeValue(arg, ++i);
+    } else if (arg === '--host') {
+      flags.host = takeValue(arg, ++i);
+    } else if (arg === '--project') {
+      flags.project = takeValue(arg, ++i);
+    } else if (arg === '--skill-dirs' || arg === '--targets') {
+      flags.skillDirs = takeValue(arg, ++i);
+    } else if (arg === '--no-adopt-new') {
+      flags.noAdoptNew = true;
+    } else if (arg === '--delete-removed') {
+      flags.deleteRemoved = true;
+    } else if (arg === '--restore-removed') {
+      flags.restoreRemoved = true;
+    } else if (arg === '--with-updates') {
+      flags.withUpdates = true;
+    } else if (arg === '--list') {
+      flags.list = true;
+    } else if (arg === '--import') {
+      flags.importProjectSkills = true;
+    } else if (arg === '--no-import') {
+      flags.noImport = true;
+    } else if (arg === '-p' || arg === '--profile') {
+      flags.profiles.push(takeValue(arg, ++i));
+    } else if (arg === '--skill' || arg === '-s') {
+      flags.skill = takeValue(arg, ++i);
+    } else if (arg === '-a' || arg === '--agent') {
+      flags.agent = takeValue(arg, ++i);
+    } else if (arg === '-g' || arg === '--global' || arg === '-y' || arg === '--yes') {
+      flags.global = true;
+    } else if (arg === '--subpath') {
+      flags.subpath = takeValue(arg, ++i);
+    } else if (arg === '--name') {
+      flags.name = takeValue(arg, ++i);
+    } else if (arg === '--ref') {
+      flags.ref = takeValue(arg, ++i);
+    } else if (arg === '--exclude') {
+      const next = takeValue(arg, ++i);
+      flags.exclude = [...(flags.exclude ?? []), ...next.split(',').map(s => s.trim()).filter(Boolean)];
+    } else if (arg === '--check') {
+      flags.check = true;
+    } else if (arg === '--sync') {
+      flags.sync = true;
+    } else if (arg === '-j' || arg === '--json') {
+      flags.json = true;
+    } else if (arg === '--issues') {
+      flags.issues = true;
+    } else if (arg === '--all') {
+      flags.all = true;
+    } else if (arg === '--stdin') {
+      flags.stdin = true;
+    } else if (arg === '--dry-run') {
+      flags.dryRun = true;
+    } else if (arg === '--overwrite' || arg === '--force' || arg === '-f') {
+      flags.overwrite = true;
+    } else if (arg === '--link') {
+      flags.link = true;
+    } else if (arg === '--adopt') {
+      flags.adopt = true;
+    } else if (arg === '--no-adopt') {
+      flags.noAdopt = true;
+    } else if (arg === '--no-fetch') {
+      flags.noFetch = true;
+    } else if (arg === '--no-push') {
+      flags.noPush = true;
+    } else if (arg === '--no-apply') {
+      flags.noApply = true;
+    } else if (arg === '--no-prune') {
+      flags.noPrune = true;
+    } else if (arg === '--migrate-legacy') {
+      flags.migrateLegacy = true;
+    } else if (arg === '--no-migrate-legacy') {
+      flags.noMigrateLegacy = true;
+    } else if (arg === '--continue') {
+      flags.continueMerge = true;
+    } else if (arg === '--abort') {
+      flags.abort = true;
+    } else if (arg.startsWith('-') && arg !== '-') {
+      throw new AgearError(`Unknown option: ${arg}`);
+    } else {
+      positionals.push(arg);
+      preDashPositionals.push(arg);
+    }
+  }
+  return { positionals, preDashPositionals, flags };
+}
+
+export function detectJsonMode(argv = []) {
+  try {
+    const { positionals, flags } = parseFlags(argv);
+    return {
+      jsonMode: Boolean(flags.json),
+      isRunCommand: positionals[0] === 'run',
+    };
+  } catch {
+    const dashIdx = argv.indexOf('--');
+    const preDash = dashIdx === -1 ? argv : argv.slice(0, dashIdx);
+    const jsonMode = preDash.includes('-j') || preDash.includes('--json');
+    const firstPos = preDash.find(a => !a.startsWith('-'));
+    return { jsonMode, isRunCommand: firstPos === 'run' };
+  }
+}
+
+function wrapGenericJson(res) {
+  if (!res || typeof res !== 'object') {
+    return { text: JSON.stringify(jsonEnvelope({ summary: String(res ?? '') }), null, 2), exitCode: EXIT_CODES.OK };
+  }
+  const { text, exitCode, code, warnings, nextActions, ...rest } = res;
+  const cleaned = Object.fromEntries(
+    Object.entries(rest).filter(([, v]) => typeof v !== 'function'),
+  );
+  const effExit = exitCode ?? EXIT_CODES.OK;
+  const ok = effExit === EXIT_CODES.OK;
+  const effCode = code ?? (ok ? 'OK' : 'ACTION_REQUIRED');
+  const payload = jsonEnvelope(
+    {
+      ...cleaned,
+      ...(text ? { summary: stripAnsi(text) } : {}),
+    },
+    { ok, code: effCode, warnings, nextActions },
+  );
+  return {
+    text: JSON.stringify(payload, null, 2),
+    exitCode: effExit,
+    data: payload,
+  };
+}
+
+export async function runCliResult(argv, deps = {}) {
+  const { positionals, preDashPositionals, flags } = parseFlags(argv);
+  const [command, ...rest] = positionals;
+
+  if (flags.version && !command) {
+    return { text: `agear ${VERSION}`, exitCode: EXIT_CODES.OK };
+  }
+  if (command === 'help' || (flags.help && !command)) {
+    return { text: resolveHelp(command === 'help' ? rest : []), exitCode: EXIT_CODES.OK };
+  }
+  if (!command) {
+    const isInteractive = deps.tuiIO
+      ? Boolean(deps.tuiIO.interactive)
+      : deps.interactive !== undefined
+        ? Boolean(deps.interactive)
+        : Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    if (isInteractive) {
+      const res = await runTui({ ...deps, io: deps.tuiIO });
+      return { text: res.text ?? '', exitCode: EXIT_CODES.OK };
+    }
+    return { text: renderMainHelp(), exitCode: EXIT_CODES.OK };
+  }
+  if (flags.help) {
+    return { text: resolveHelp(positionals), exitCode: EXIT_CODES.OK };
+  }
+
+  if (command !== 'doctor' && command !== 'self-update' && command !== 'tui' && !checkGitInstalled(deps.env)) {
+    throw new AgearError('git is required on PATH.');
+  }
+
+  let res;
+  switch (command) {
+    case 'tui':
+      res = await runTui({ ...deps, io: deps.tuiIO });
+      return { text: res.text ?? '', exitCode: EXIT_CODES.OK };
+    case 'onboard':
+    case 'setup':
+      res = await runOnboardWizard({ ...deps, io: deps.tuiIO });
+      return { text: res?.text ?? '', exitCode: EXIT_CODES.OK };
+    case 'init':
+      res = runInit({
+        remoteUrl: rest[0],
+        path: flags.path,
+        branch: flags.branch,
+        noApply: flags.noApply,
+        ...deps,
+        autoAuth: flags.json ? false : deps.autoAuth,
+      });
+      return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'import':
+      res = runImport(rest, {
+        overwrite: flags.overwrite,
+        link: flags.link,
+        project: flags.project,
+      });
+      return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'add':
+      res = runAddSkill(rest, {
+        subpath: flags.subpath,
+        name: flags.name,
+        skill: flags.skill,
+        project: flags.project,
+        ref: flags.ref,
+        exclude: flags.exclude,
+        noApply: flags.noApply,
+        host: flags.host,
+        json: flags.json,
+        ...deps,
+      });
+      return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'update':
+      res = await runUpdateSkills(rest, {
+        check: flags.check,
+        sync: flags.sync,
+        overwrite: flags.overwrite,
+        host: flags.host,
+        json: flags.json,
+        ...deps,
+      });
+      return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'upstream':
+      res = runUpstream(rest, { ...deps, project: flags.project });
+      return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'ignore':
+    case 'unignore':
+      res = runIgnore(rest, { remove: command === 'unignore', list: flags.list, json: flags.json });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'remove':
+    case 'rm':
+      res = runRemove(rest, {
+        dryRun: flags.dryRun,
+        project: flags.project,
+        overwrite: flags.overwrite,
+        env: deps.env,
+        secretsFile: deps.secretsFile,
+      });
+      return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'list':
+    case 'ls':
+      res = runList(rest, { host: flags.host, project: flags.project, json: flags.json, issues: flags.issues });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'search':
+    case 'find':
+      res = runSearch(rest, { host: flags.host, project: flags.project, json: flags.json, issues: flags.issues });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'project':
+      res = runProject(rest, {
+        name: flags.name,
+        skillDirs: flags.skillDirs,
+        import: flags.importProjectSkills,
+        noImport: flags.noImport,
+        overwrite: flags.overwrite,
+        noApply: flags.noApply,
+        dryRun: flags.dryRun,
+        env: deps.env,
+        secretsFile: deps.secretsFile,
+      });
+      return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'env':
+      res = await runEnv(rest, {
+        json: flags.json,
+        all: flags.all,
+        stdin: flags.stdin,
+        dryRun: flags.dryRun,
+        overwrite: flags.overwrite,
+        skill: flags.skill,
+        project: flags.project,
+        profiles: flags.profiles,
+        ...deps,
+      });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'status':
+      res = await runStatus({
+        noFetch: flags.noFetch,
+        host: flags.host,
+        json: flags.json,
+        env: deps.env,
+        secretsFile: deps.secretsFile,
+        checkGhAuth: deps.checkGhAuth,
+        cwd: deps.cwd,
+        stderr: deps.stderr,
+      });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'diff':
+      res = runDiff(rest, { json: flags.json });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'path':
+      res = runPath();
+      return flags.json
+        ? { text: JSON.stringify(jsonEnvelope({ path: res.path }), null, 2), exitCode: EXIT_CODES.OK, data: res }
+        : { text: res.text, exitCode: EXIT_CODES.OK, data: res };
+    case 'apply':
+      res = runApply({
+        dryRun: flags.dryRun,
+        host: flags.host,
+        adopt: flags.adopt,
+        noAdopt: flags.noAdopt,
+        migrateLegacy: flags.migrateLegacy,
+        noMigrateLegacy: flags.noMigrateLegacy,
+        noPrune: flags.noPrune,
+        json: flags.json,
+        ...deps,
+      });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'sync':
+      res = await runSync({
+        message: flags.message,
+        noPush: flags.noPush,
+        noApply: flags.noApply,
+        noPrune: flags.noPrune,
+        noAdoptNew: flags.noAdoptNew,
+        deleteRemoved: flags.deleteRemoved,
+        restoreRemoved: flags.restoreRemoved,
+        withUpdates: flags.withUpdates,
+        adopt: flags.adopt,
+        noAdopt: flags.noAdopt,
+        migrateLegacy: flags.migrateLegacy,
+        noMigrateLegacy: flags.noMigrateLegacy,
+        continueMerge: flags.continueMerge,
+        abort: flags.abort,
+        host: flags.host,
+        json: flags.json,
+        ...deps,
+      });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'resolve':
+      res = runResolve(rest, {
+        json: flags.json,
+        stdinText: deps.stdinText,
+      });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'run':
+      if (flags.json) {
+        throw new AgearError('`agear run` streams child stdout transparently and does not accept `-j/--json`.');
+      }
+      res = await runRun({
+        profiles: flags.profiles,
+        skill: flags.skill,
+        hasDoubleDash: flags.hasDoubleDash,
+        preDashPositionals: preDashPositionals.slice(1),
+        afterDash: flags.afterDash,
+        ...deps,
+      });
+      return { text: res.text ?? '', exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'config':
+      res = await runConfig(rest, { ...deps, json: flags.json });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'doctor':
+      res = runDoctor({
+        noFetch: flags.noFetch,
+        json: flags.json,
+        ...deps,
+      });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'self-update':
+    case 'upgrade':
+      res = await runSelfUpdate({
+        check: flags.check,
+        json: flags.json,
+        ...deps,
+      });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    default:
+      throw new AgearError(`Unknown command "${command}". Run \`agear --help\` for usage.`);
+  }
+}
+
+export async function runCli(argv, deps = {}) {
+  const res = await runCliResult(argv, deps);
+  return res.text;
+}

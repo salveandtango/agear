@@ -1,0 +1,37 @@
+#!/usr/bin/env node
+const major = Number(process.versions.node.split('.')[0]);
+if (major < 20) {
+  console.error(`agear requires Node.js 20 or later (found ${process.versions.node}).`);
+  process.exit(1);
+}
+
+const { detectJsonMode, runCliResult } = await import('../src/cli.mjs');
+const { SCHEMA_VERSION } = await import('../src/core/errors.mjs');
+const { style, icon } = await import('../src/core/ui.mjs');
+
+const argv = process.argv.slice(2);
+const { jsonMode, isRunCommand } = detectJsonMode(argv);
+
+try {
+  const res = await runCliResult(argv);
+  if (res.text) console.log(res.text);
+  if (typeof res.exitCode === 'number') {
+    process.exitCode = res.exitCode;
+  }
+} catch (error) {
+  const msg = error instanceof Error ? error.message : String(error);
+  const exitCode = Number.isInteger(error?.exitCode) ? error.exitCode : 1;
+  process.exitCode = exitCode;
+  if (jsonMode && !isRunCommand) {
+    console.log(JSON.stringify({
+      schema_version: SCHEMA_VERSION,
+      ok: false,
+      code: error?.code ?? 'ERROR',
+      error: msg,
+      ...(error?.details ? { details: error.details } : {}),
+      ...(error?.nextActions?.length ? { next_actions: error.nextActions } : {}),
+    }, null, 2));
+  } else {
+    console.error(`${icon.err()} ${style.boldRed('agear:')} ${msg}`);
+  }
+}
