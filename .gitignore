@@ -1,0 +1,9 @@
+node_modules/
+.DS_Store
+*.tgz
+
+# Local backups and archived v1/research scratch
+AGENTS.md
+backups/
+legacy/
+docs/

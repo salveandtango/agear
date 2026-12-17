@@ -1,0 +1,610 @@
+import { loadApplied, loadConfig } from '../core/config.mjs';
+import {
+  conflictFiles,
+  currentBranch,
+  dirtyPaths,
+  getRemoteUrl,
+  isGitRepo,
+  mergeInProgress,
+  redactGitCredentials,
+} from '../core/git.mjs';
+import { planAdoption } from '../core/adopt.mjs';
+import { planLocalDeletions } from '../core/deletions.mjs';
+import { inspectDanglingProfileSkills, loadAllEnvProfiles } from '../core/env.mjs';
+import { inspectOnboarding } from '../core/onboarding.mjs';
+import { getKnownUpstreamUpdates } from '../core/upstream.mjs';
+import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
+import { auditBoundProjects, discoverRepoProjects, inspectProjects } from '../hosts/projects.mjs';
+import { auditLocalSkills, inspectSkills } from '../hosts/skills.mjs';
+import { groupPathsByUnit } from '../commands/status.mjs';
+import { t } from './theme.mjs';
+
+/**
+ * Gather a fast, offline-first snapshot of workspace, projections, and onboarding health.
+ */
+export function buildDashboardState(opts = {}) {
+  const cfg = loadConfig();
+  const initialized = isGitRepo(cfg.repoPath);
+  const envOpts = { env: opts.env, secretsFile: opts.secretsFile, checkGhAuth: opts.checkGhAuth };
+  const onboarding = inspectOnboarding(cfg, cfg.repoPath, envOpts);
+
+  if (!initialized) {
+    return {
+      cfg,
+      initialized: false,
+      onboarding,
+      audit: { untrackedSkills: [], invalidEntries: [], ignored: [] },
+      projectAudit: { byProject: {}, untrackedSkills: [], invalidEntries: [] },
+      adoptPlan: { global: [], projects: [], conflicts: [], skipped: [], ignored: [] },
+      deletionPlan: { global: [], projects: [] },
+      upstreamUpdates: [],
+      merging: false,
+      conflicts: [],
+      localDirty: [],
+      localUnits: [],
+      counts: {
+        totalSkills: 0,
+        syncedSkills: 0,
+        pendingSkills: 0,
+        adoptableSkills: 0,
+        legacySkills: 0,
+        skillConflicts: 0,
+        hostCount: activeHosts(cfg).length,
+        hostPending: 0,
+        hostConflicts: 0,
+        boundProjects: 0,
+        totalProjectSkills: 0,
+        projectPending: 0,
+        projectAdoptable: 0,
+        projectLocalModified: 0,
+        projectConflicts: 0,
+        projectUntrackedSkills: 0,
+        projectInvalidEntries: 0,
+        adoptNew: 0,
+        locallyDeleted: 0,
+        upstreamUpdates: 0,
+      },
+      hasPendingSync: false,
+      hasPendingApply: false,
+      hasAdoptOrLegacy: false,
+      totalConflicts: 0,
+    };
+  }
+
+  const branch = currentBranch(cfg.repoPath);
+  const remoteName = cfg.remote || 'origin';
+  const remoteUrl = getRemoteUrl(cfg.repoPath, remoteName, { env: opts.env });
+  const merging = mergeInProgress(cfg.repoPath);
+  const conflicts = merging ? conflictFiles(cfg.repoPath) : [];
+  const localDirty = dirtyPaths(cfg.repoPath);
+  const localUnits = groupPathsByUnit(localDirty);
+
+  const ledger = loadApplied();
+  const skills = inspectSkills(cfg.repoPath, ledger, cfg.skillTargets);
+  const activeSkills = skills.filter(s => s.status !== 'ledger-orphan');
+  const audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, { ignoredSkills: cfg.ignoredSkills });
+  const adoptPlan = planAdoption(cfg.repoPath, cfg);
+  const deletionPlan = planLocalDeletions(cfg.repoPath, cfg, ledger);
+  const upstreamUpdates = getKnownUpstreamUpdates(cfg.repoPath);
+  const hosts = activeHosts(cfg);
+  const hostReports = {};
+  let hostPending = 0;
+  let hostConflicts = 0;
+  for (const host of hosts) {
+    const list = HOST_PROJECTORS[host].inspect(cfg.repoPath, ledger).filter(i => i.status !== 'ledger-orphan');
+    hostReports[host] = list;
+    for (const item of list) {
+      if (item.status === 'unmanaged-conflict') hostConflicts += 1;
+      else if (item.status !== 'synced') hostPending += 1;
+    }
+  }
+
+  const projectReports = inspectProjects(cfg.repoPath, cfg, ledger);
+  const projectAudit = auditBoundProjects(cfg.repoPath, cfg);
+  const totalProjectSkills = discoverRepoProjects(cfg.repoPath).reduce((n, p) => n + p.skills.length, 0);
+  let projectPending = 0;
+  let projectAdoptable = 0;
+  let projectLocalModified = 0;
+  let projectConflicts = 0;
+  for (const pr of projectReports) {
+    for (const item of pr.items ?? []) {
+      if (item.status === 'unmanaged-conflict') projectConflicts += 1;
+      else if (item.status === 'local-modified') projectLocalModified += 1;
+      else if (['adoptable', 'adoptable-symlink', 'legacy-dir-symlink'].includes(item.status)) projectAdoptable += 1;
+      else if (['needs-copy', 'needs-update', 'stale-removed'].includes(item.status)) projectPending += 1;
+    }
+  }
+
+  // Group skill projections by unique skill ID so Dashboard counts match Browse 1-to-1
+  // (instead of multiplying by the number of target directories).
+  const skillsById = new Map();
+  for (const s of activeSkills) {
+    if (!skillsById.has(s.id)) skillsById.set(s.id, []);
+    skillsById.get(s.id).push(s.status);
+  }
+  let syncedSkills = 0;
+  let pendingSkills = 0;
+  let adoptableSkills = 0;
+  let legacySkills = 0;
+  let skillConflicts = 0;
+  for (const statuses of skillsById.values()) {
+    if (statuses.includes('unmanaged-conflict')) skillConflicts += 1;
+    else if (statuses.some(st => st === 'needs-link' || st === 'updated' || st === 'stale-removed')) pendingSkills += 1;
+    else if (statuses.includes('adoptable')) adoptableSkills += 1;
+    else if (statuses.includes('legacy-managed')) legacySkills += 1;
+    else if (statuses.every(st => st === 'synced')) syncedSkills += 1;
+    else pendingSkills += 1;
+  }
+
+  const danglingEnvList = inspectDanglingProfileSkills(cfg.repoPath, loadAllEnvProfiles(cfg.repoPath));
+  const danglingEnvProfiles = new Set(danglingEnvList.map(d => `${d.scope}:${d.profile}`)).size;
+  const counts = {
+    totalSkills: skillsById.size,
+    syncedSkills,
+    pendingSkills,
+    adoptableSkills,
+    legacySkills,
+    skillConflicts,
+    hostCount: hosts.length,
+    hostPending,
+    hostConflicts,
+    boundProjects: projectReports.length,
+    totalProjectSkills,
+    projectPending,
+    projectAdoptable,
+    projectLocalModified,
+    projectConflicts,
+    projectUntrackedSkills: projectAudit.untrackedSkills.length,
+    projectInvalidEntries: projectAudit.invalidEntries.length,
+    adoptNew: adoptPlan.global.length + adoptPlan.projects.length,
+    locallyDeleted: deletionPlan.global.length + deletionPlan.projects.length,
+    upstreamUpdates: upstreamUpdates.length,
+    danglingEnvProfiles,
+  };
+
+  const totalConflicts = skillConflicts + hostConflicts + projectConflicts;
+  const hasPendingSync = localDirty.length > 0 || projectLocalModified > 0 || counts.locallyDeleted > 0;
+  const hasPendingApply = pendingSkills > 0 || hostPending > 0 || projectPending > 0;
+  const hasAdoptOrLegacy = adoptableSkills > 0 || legacySkills > 0 || projectAdoptable > 0;
+  return {
+    cfg,
+    initialized: true,
+    branch,
+    remoteName,
+    remoteUrl,
+    merging,
+    conflicts,
+    localDirty,
+    localUnits,
+    skills: activeSkills,
+    hosts,
+    hostReports,
+    projectReports,
+    projectAudit,
+    audit,
+    adoptPlan,
+    deletionPlan,
+    upstreamUpdates,
+    danglingEnvProfiles: danglingEnvList,
+    onboarding,
+    counts,
+    hasPendingSync,
+    hasPendingApply,
+    hasAdoptOrLegacy,
+    totalConflicts,
+  };
+}
+
+/**
+ * Determine the single clearest recommended next action for the top of the dashboard.
+ */
+function formatSyncBadge(state) {
+  const parts = [];
+  const localCount = state.localUnits.length + state.counts.projectLocalModified;
+  if (state.counts.locallyDeleted) parts.push(`${state.counts.locallyDeleted} deleted`);
+  if (localCount) parts.push(`${localCount} local`);
+  if (state.counts.adoptNew) parts.push(`${state.counts.adoptNew} new`);
+  if (state.counts.upstreamUpdates) parts.push(`${state.counts.upstreamUpdates} updates`);
+  return parts.join(' · ');
+}
+
+export function computeRecommendation(state) {
+  if (!state.initialized) {
+    return {
+      action: 'onboard',
+      label: 'Start Setup Wizard',
+      description: 'Guided step-by-step setup for this machine. You can re-run it anytime to update settings.',
+      safetyNote: 'Previews every change and asks before writing files or config.',
+      mode: 'wizard',
+      tone: 'warn',
+      headline: 'Workspace is not set up on this machine yet.',
+    };
+  }
+  if (state.merging) {
+    return {
+      action: 'conflicts',
+      label: `Resolve merge in progress (${state.conflicts.length} file(s))`,
+      description: 'Inspect conflicted files and continue or abort the paused Git merge.',
+      safetyNote: 'Asks before writing merged content or aborting.',
+      mode: 'confirm',
+      tone: 'err',
+      headline: `Merge paused with ${state.conflicts.length} unresolved conflict(s).`,
+    };
+  }
+  if (state.totalConflicts > 0) {
+    return {
+      action: 'inspect-conflicts',
+      label: `Inspect ${state.totalConflicts} unmanaged conflict(s)`,
+      description: 'View exact diffs for protected local files and inspect `agear resolve` options.',
+      safetyNote: 'Read-only preview — will NOT overwrite your local files.',
+      mode: 'read-only',
+      tone: 'warn',
+      headline: `${state.totalConflicts} local conflict(s) are protected and need review.`,
+    };
+  }
+  if (state.hasPendingSync) {
+    const parts = [];
+    if (state.localUnits.length) parts.push(`${state.localUnits.length} workspace unit(s)`);
+    if (state.counts.projectLocalModified) parts.push(`${state.counts.projectLocalModified} bound-project edit(s)`);
+    if (state.counts.locallyDeleted) parts.push(`${state.counts.locallyDeleted} locally deleted skill(s)`);
+    const syncBadge = formatSyncBadge(state);
+    return {
+      action: 'sync',
+      label: state.counts.locallyDeleted && !(state.localUnits.length || state.counts.projectLocalModified)
+        ? `Sync ${state.counts.locallyDeleted} locally deleted skill(s)`
+        : 'Sync local changes',
+      badge: syncBadge || `${state.localUnits.length + state.counts.projectLocalModified} local`,
+      badgeTone: 'warn',
+      description: 'Preview changes first, confirm any local deletions or new skills, scan secrets, commit, merge, push & apply.',
+      safetyNote: 'Shows preview and asks confirmation before deleting, committing, or pushing.',
+      mode: 'confirm',
+      tone: 'info',
+      headline: `You have unsynced changes: ${parts.join(', ')}.`,
+    };
+  }
+  if (state.hasPendingApply || state.hasAdoptOrLegacy) {
+    const count = state.counts.pendingSkills + state.counts.hostPending + state.counts.projectPending
+      + state.counts.adoptableSkills + state.counts.legacySkills + state.counts.projectAdoptable;
+    return {
+      action: 'apply',
+      label: `Apply ${count} pending projection(s)`,
+      description: 'Preview exact links/copies first, then project repo skills, extensions, and bound projects.',
+      safetyNote: 'Runs dry-run preview and asks confirmation before changing local files.',
+      mode: 'confirm',
+      tone: 'info',
+      headline: `${count} skill/host/project projection(s) are ready to apply locally.`,
+    };
+  }
+  if (state.counts.adoptNew > 0) {
+    const n = state.counts.adoptNew;
+    return {
+      action: 'sync',
+      label: `Sync to adopt ${n} new skill(s)`,
+      badge: `${n} new`,
+      badgeTone: 'warn',
+      description: 'New skill folders were found in managed skill dirs. Sync copies them into your repo, links them back, commits & pushes.',
+      safetyNote: 'Lists every skill it will adopt (Space marks one to ignore) and asks before syncing.',
+      mode: 'confirm',
+      tone: 'info',
+      headline: `Found ${n} new local skill(s) that the next sync will adopt.`,
+    };
+  }
+  if (state.onboarding.unenabledTargets.length > 0) {
+    const names = state.onboarding.unenabledTargets.map(t => t.alias).join(', ');
+    return {
+      action: 'onboard',
+      label: 'Enable detected AI tools',
+      badge: names,
+      badgeTone: 'warn',
+      description: 'Add detected AI tool skill folders so those tools can see your synced skills too.',
+      safetyNote: 'Previews config changes and asks before saving.',
+      mode: 'wizard',
+      tone: 'warn',
+      headline: `Detected AI tools not yet enabled in skillTargets: ${names}.`,
+    };
+  }
+  if (state.onboarding.unboundProjects.length > 0) {
+    const names = state.onboarding.unboundProjects.map(p => p.name).join(', ');
+    return {
+      action: 'projects',
+      label: `Bind ${state.onboarding.unboundProjects.length} repo project(s)`,
+      badge: names,
+      badgeTone: 'warn',
+      description: 'Connect project-scoped skills and rules from your repo to local folders on this machine.',
+      safetyNote: 'Asks before binding or projecting files into any project directory.',
+      mode: 'confirm',
+      tone: 'warn',
+      headline: `Repo contains unbound project(s): ${names}.`,
+    };
+  }
+  if (state.onboarding.missingEnvProfiles.length > 0) {
+    const names = state.onboarding.missingEnvProfiles.map(p => p.profile).join(', ');
+    return {
+      action: 'env',
+      label: `Configure ${state.onboarding.missingEnvProfiles.length} missing secret profile(s)`,
+      badge: names,
+      badgeTone: 'warn',
+      description: `Set required local-only variables for: ${names} (saved to mode-0600 secrets.env, never committed).`,
+      safetyNote: 'Uses masked terminal input; secrets never enter Git.',
+      mode: 'confirm',
+      tone: 'warn',
+      headline: `Missing local credentials for profile(s): ${names}.`,
+    };
+  }
+  if (state.counts.upstreamUpdates > 0) {
+    const n = state.counts.upstreamUpdates;
+    return {
+      action: 'sync',
+      label: `Sync & pull ${n} upstream ${n === 1 ? 'update' : 'updates'}`,
+      badge: `${n} updates`,
+      badgeTone: 'warn',
+      description: 'Pull newer upstream skill commits, scan secrets, commit, push, and apply to your AI tools.',
+      safetyNote: 'Shows preview and asks confirmation before pulling or pushing.',
+      mode: 'confirm',
+      tone: 'info',
+      headline: `${n} skill(s) have upstream updates ready to pull.`,
+    };
+  }
+  return {
+    action: 'update',
+    label: 'Check upstream GitHub updates',
+    description: 'Check whether upstream skill authors published newer commits (read-only first).',
+    safetyNote: 'Checks GitHub read-only first; asks confirmation before pulling any updates.',
+    mode: 'read-only',
+    tone: 'ok',
+    headline: 'Everything on this machine is synced and healthy.',
+  };
+}
+
+function compactRemote(remoteUrl) {
+  if (!remoteUrl) return '';
+  const cleaned = redactGitCredentials(remoteUrl).replace(/\.git$/i, '');
+  const ssh = cleaned.match(/^git@([^:]+):(.+)$/);
+  if (ssh) return ssh[1] === 'github.com' ? ssh[2] : `${ssh[1]}:${ssh[2]}`;
+  try {
+    const parsed = new URL(cleaned);
+    const path = parsed.pathname.replace(/^\/+/, '');
+    if (parsed.hostname === 'github.com' && path) return path;
+    return cleaned;
+  } catch {
+    return cleaned;
+  }
+}
+
+function shortenHome(p) {
+  if (!p) return '';
+  const home = process.env.HOME;
+  if (home && (p === home || p.startsWith(`${home}/`))) {
+    return `~${p.slice(home.length)}`;
+  }
+  return p;
+}
+
+function plural(n, singular, pluralForm = `${singular}s`) {
+  return n === 1 ? singular : pluralForm;
+}
+
+export function renderDashboardHeader(state, version) {
+  const row = (label, value) => `  ${t.muted(label.padEnd(10))}${value}`;
+  const dot = `  ${t.muted('·')}  `;
+  const lines = [
+    `  ${t.brand(`agear ${version}`)}  ${t.muted('·  Interactive Control Center')}`,
+    '',
+    `  ${t.muted('Dashboard Status')}`,
+  ];
+
+  if (!state.initialized) {
+    lines.push(
+      `  ${t.warn('!')} Status: Not Initialized${dot}${t.muted('Run the Setup Wizard below')}`,
+      row('Repo', t.muted(shortenHome(state.cfg.repoPath))),
+    );
+    return lines;
+  }
+
+  const repoName = state.remoteUrl
+    ? compactRemote(state.remoteUrl)
+    : shortenHome(state.cfg.repoPath);
+  const repoMeta = state.remoteUrl
+    ? `(${state.branch})`
+    : `(${state.branch} · local-only)`;
+
+  const projCountLabel = state.counts.totalProjectSkills > 0
+    ? `${state.counts.boundProjects} (${state.counts.totalProjectSkills} skills)`
+    : String(state.counts.boundProjects);
+  const hostLabel = `${state.counts.hostCount} ${plural(state.counts.hostCount, 'host')}`;
+  const overview = [
+    `Skills ${state.counts.syncedSkills}/${state.counts.totalSkills} synced`,
+    hostLabel,
+    `Projects ${projCountLabel}`,
+  ].join(dot);
+
+  const issues = [];
+  let severity = 'ok';
+  const addIssue = (text, level = 'warn') => {
+    issues.push(text);
+    if (level === 'err') severity = 'err';
+    else if (severity === 'ok') severity = 'warn';
+  };
+
+  if (state.merging) {
+    addIssue(`merge in progress (${state.conflicts.length} ${plural(state.conflicts.length, 'file')})`, 'err');
+  }
+  if (state.totalConflicts > 0) {
+    addIssue(`${state.totalConflicts} ${plural(state.totalConflicts, 'conflict')}`, 'err');
+  }
+  const localChanges = state.localUnits.length + state.counts.projectLocalModified;
+  if (localChanges > 0) {
+    addIssue(`${localChanges} local ${plural(localChanges, 'change')}`);
+  }
+  const pendingApply = state.counts.pendingSkills
+    + state.counts.hostPending
+    + state.counts.projectPending
+    + state.counts.adoptableSkills
+    + state.counts.legacySkills
+    + state.counts.projectAdoptable;
+  if (pendingApply > 0) {
+    addIssue(`${pendingApply} pending apply`);
+  }
+  const adoptNew = state.counts.adoptNew ?? 0;
+  if (adoptNew > 0) {
+    addIssue(`${adoptNew} new ${plural(adoptNew, 'skill')} to adopt`);
+  }
+  const locallyDeleted = state.counts.locallyDeleted ?? 0;
+  if (locallyDeleted > 0) {
+    addIssue(`${locallyDeleted} locally deleted ${plural(locallyDeleted, 'skill')}`);
+  }
+  const upstreamUpdates = state.counts.upstreamUpdates ?? 0;
+  if (upstreamUpdates > 0) {
+    addIssue(`${upstreamUpdates} upstream ${plural(upstreamUpdates, 'update')}`);
+  }
+  const messyTotal = state.audit.invalidEntries.length + state.counts.projectInvalidEntries;
+  if (messyTotal > 0) {
+    addIssue(`${messyTotal} messy ${plural(messyTotal, 'entry', 'entries')}`);
+  }
+  if (state.onboarding.unenabledTargets.length > 0) {
+    const n = state.onboarding.unenabledTargets.length;
+    addIssue(`${n} unenabled ${plural(n, 'tool')}`);
+  }
+  if (state.onboarding.unboundProjects.length > 0) {
+    const n = state.onboarding.unboundProjects.length;
+    addIssue(`${n} unbound ${plural(n, 'project')}`);
+  }
+  if (state.onboarding.missingEnvProfiles.length > 0) {
+    const n = state.onboarding.missingEnvProfiles.length;
+    addIssue(`${n} missing ${plural(n, 'secret')}`);
+  }
+
+  let statusValue;
+  if (issues.length === 0) {
+    statusValue = `${t.ok('✓')} Everything synced and healthy`;
+  } else {
+    const mark = severity === 'err' ? t.err('!') : t.warn('•');
+    const shown = issues.slice(0, 2);
+    if (issues.length > 2) {
+      shown.push(t.muted(`+${issues.length - 2} more below`));
+    }
+    statusValue = `${mark} ${shown.join(dot)}`;
+  }
+
+  lines.push(
+    row('Repo', `${repoName}  ${t.muted(repoMeta)}`),
+    row('Overview', overview),
+    row('Status', statusValue),
+  );
+  return lines;
+}
+
+export function buildDashboardMenuItems(state) {
+  const rec = computeRecommendation(state);
+  const badgeIf = (n, text, tone = 'warn') => {
+    if (!n) return {};
+    return { badge: text, badgeTone: tone };
+  };
+  const recItem = {
+    value: rec.action,
+    label: rec.label,
+    recommended: true,
+    mode: rec.mode,
+    description: rec.description,
+    safetyNote: rec.safetyNote,
+    ...(rec.badge ? { badge: rec.badge, badgeTone: rec.badgeTone } : {}),
+  };
+
+  if (!state.initialized) {
+    return [
+      { separator: 'Recommended' },
+      recItem,
+      { separator: 'Diagnostics' },
+      {
+        value: 'doctor',
+        label: 'Health check (doctor)',
+        mode: 'read-only',
+        description: 'Check Node.js version, git, detected AI hosts, and local skills directories.',
+        safetyNote: 'Read-only — makes no changes.',
+      },
+      {
+        value: 'self-update',
+        label: 'Check CLI update',
+        mode: 'read-only',
+        description: 'Check whether a newer version of agear is available and optionally upgrade.',
+        safetyNote: 'Checks first; asks confirmation before installing.',
+      },
+      {
+        value: 'quit',
+        label: 'Exit',
+        mode: 'read-only',
+        description: 'Leave the interactive interface and return to your shell.',
+      },
+    ];
+  }
+
+  const syncBadgeCount = state.localUnits.length
+    + state.counts.projectLocalModified
+    + state.counts.locallyDeleted
+    + state.counts.adoptNew
+    + state.counts.upstreamUpdates;
+  const syncBadgeText = formatSyncBadge(state);
+  const envAttentionIds = new Set([
+    ...(state.onboarding.missingEnvProfiles ?? []).map(p => `${p.scope}:${p.profile}`),
+    ...(state.danglingEnvProfiles ?? []).map(d => `${d.scope}:${d.profile}`),
+  ]);
+  const settingsIssues = state.onboarding.unenabledTargets.length
+    + envAttentionIds.size
+    + state.totalConflicts;
+
+  return [
+    { separator: 'Recommended' },
+    recItem,
+    { separator: 'Main' },
+    {
+      value: 'sync',
+      label: 'Sync',
+      ...(syncBadgeCount ? badgeIf(syncBadgeCount, syncBadgeText, 'warn') : {}),
+      mode: 'confirm',
+      description: 'Adopt new skills, confirm local deletions, pull upstream updates, commit, push, and apply to your AI tools.',
+      safetyNote: 'Previews every change and asks confirmation before modifying or pushing.',
+    },
+    {
+      value: 'browse',
+      label: 'Browse',
+      badge: state.counts.totalProjectSkills
+        ? `${state.counts.totalSkills} skills · ${state.counts.totalProjectSkills} proj`
+        : `${state.counts.totalSkills} skills`,
+      badgeTone: 'muted',
+      mode: 'read-only',
+      description: 'Search skills & extensions, inspect diffs, check updates, or remove items.',
+      safetyNote: 'Read-only browsing; destructive actions preview and ask confirmation.',
+    },
+    {
+      value: 'add',
+      label: 'Add',
+      mode: 'confirm',
+      description: 'Paste a GitHub URL, `npx skills add ...`, local skill folder, project path, or `agear`.',
+      safetyNote: 'Auto-detects source and asks confirmation before adding.',
+    },
+    {
+      value: 'projects',
+      label: 'Projects',
+      ...(state.counts.projectUntrackedSkills
+        ? badgeIf(state.counts.projectUntrackedSkills, `${state.counts.projectUntrackedSkills} untracked`, 'warn')
+        : badgeIf(state.onboarding.unboundProjects.length, `${state.onboarding.unboundProjects.length} unbound`, 'warn')),
+      mode: 'confirm',
+      description: 'Declare projects with one folder path and manage project-level skills.',
+      safetyNote: 'Shows one-screen preview before adding or updating a project.',
+    },
+    {
+      value: 'settings',
+      label: 'Settings',
+      ...badgeIf(settingsIssues, `${settingsIssues} attention`, state.totalConflicts ? 'err' : 'warn'),
+      mode: 'read-only',
+      description: 'AI tools, local secrets, batch remove, upstream updates, diffs, health check, setup wizard & CLI updates.',
+      safetyNote: 'Configure your machine and run maintenance tools.',
+    },
+    {
+      value: 'quit',
+      label: 'Exit',
+      mode: 'read-only',
+      description: 'Exit the interactive dashboard cleanly.',
+    },
+  ];
+}

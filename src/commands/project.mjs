@@ -1,0 +1,520 @@
+import { existsSync, lstatSync, realpathSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  isSkillIgnored,
+  loadApplied,
+  loadConfig,
+  parseProjectSkillTargetsValue,
+  PROJECT_SKILL_TARGET_PRESETS,
+  resolvePathArg,
+  saveApplied,
+  saveConfig,
+} from '../core/config.mjs';
+import { dirtyPaths, isGitRepo } from '../core/git.mjs';
+import { formatSecretFindings, isValidProjectName, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
+import { callout, formatSampleList, icon, kv, section, style } from '../core/ui.mjs';
+import {
+  applyProjects,
+  auditBoundProjects,
+  discoverRepoProjects,
+  effectiveProjectSkillTargetRels,
+  ensureRepoProjectSkillsDir,
+  importProjectSkills,
+  inferProjectFromPath,
+  knownProjectSkillTargets,
+} from '../hosts/projects.mjs';
+
+function formatProjectImportSummary(projectName, result, cfg) {
+  const lines = [
+    `${icon.ok()} ${style.bold(`Imported ${result.imported.length} skill(s)`)} ${style.dim('into')} ${style.path(result.repoSkillsDir)}.`,
+  ];
+  if (result.imported.length) {
+    lines.push(`  ${style.dim('Imported:')} ${formatSampleList(result.imported, 6, s => style.bold(s.id))}`);
+  }
+  if (result.skipped.length) {
+    lines.push(`  ${style.dim(`Skipped ${result.skipped.length} skill(s):`)} ${result.skipped.slice(0, 5).map(s => `${s.id} (${s.reason})`).join(', ')}${result.skipped.length > 5 ? ', ...' : ''}`);
+  }
+  if (result.conflicts.length) {
+    const sample = result.conflicts.slice(0, 5).map(c => `${style.bold(c.id)} ${style.dim(`(${c.relDirs.join(' vs ')})`)}`).join(', ');
+    lines.push(
+      '',
+      callout(`Skipped ${result.conflicts.length} conflicting project skill(s)`, [
+        sample,
+        style.dim('Local copies in multiple project skill directories differ. Reconcile them before re-running import.'),
+      ], 'warn'),
+    );
+  }
+  if (result.ignored.length) {
+    const sample = result.ignored.slice(0, 5).map(i => `${style.bold(i.name)} ${style.dim(`(${i.reason})`)}`).join(', ');
+    const more = result.ignored.length > 5 ? style.dim(` (+${result.ignored.length - 5} more)`) : '';
+    lines.push(
+      '',
+      callout(`Ignored ${result.ignored.length} non-skill / messy entry(s)`, [
+        sample + more,
+        style.dim(`Only valid skill directories containing SKILL.md are imported into projects/${projectName}/skills/.`),
+      ], 'warn'),
+    );
+  }
+  const dirty = dirtyPaths(cfg.repoPath).filter(p => p.startsWith(`projects/${projectName}/skills/`));
+  const findings = scanFilesForSecrets(cfg.repoPath, dirty, loadAllowSecretRules(cfg.repoPath));
+  if (findings.length) {
+    lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`)}`);
+    lines.push(formatSecretFindings(findings, { repoDir: cfg.repoPath }));
+  }
+  return { lines, findings };
+}
+
+function formatTargetsGuide(name, cfg, boundDir) {
+  const configured = cfg.projectSkillTargets?.[name] ?? null;
+  const effective = boundDir
+    ? effectiveProjectSkillTargetRels(boundDir, cfg.skillTargets, configured)
+    : { mode: configured ? 'custom' : 'auto', rels: configured ?? ['.agents/skills'] };
+  const presets = boundDir
+    ? knownProjectSkillTargets(boundDir, cfg.skillTargets)
+    : PROJECT_SKILL_TARGET_PRESETS.map(p => ({ ...p, detected: false, hasSkills: false }));
+  const activeSet = new Set(effective.rels);
+  const aliasWidth = Math.max(10, ...presets.map(p => p.alias.length));
+  const relWidth = Math.max(18, ...presets.map(p => p.rel.length));
+  const rows = presets.map((p, idx) => {
+    const tags = [
+      p.hasSkills ? style.cyan('has-skills') : p.detected ? style.ok('detected') : style.dim('not found'),
+      activeSet.has(p.rel) ? style.green('active') : null,
+    ].filter(Boolean).join(style.dim(', '));
+    return `  ${style.dim(`[${idx + 1}]`)} ${style.bold(p.alias.padEnd(aliasWidth))} ${style.path(p.rel.padEnd(relWidth))} ${style.dim(`(${p.tools})`)} ${style.dim('[')}${tags}${style.dim(']')}`;
+  });
+  const customRels = effective.rels.filter(r => !presets.some(p => p.rel === r));
+  const lines = [
+    kv(`Project "${name}" skill dirs:`, `${style.bold(effective.rels.join(', '))} ${style.dim(`(${effective.mode})`)}`),
+    ...(boundDir ? [kv('Local directory:', style.path(boundDir))] : [style.yellow('Note: project is not bound locally on this machine yet.')]),
+    '',
+    section('Preset project skill subdirectories:'),
+    ...rows,
+  ];
+  if (customRels.length) {
+    lines.push('', section('Active custom subdirectories:'), ...customRels.map(r => `  ${icon.bullet()} ${style.path(r)}`));
+  }
+  lines.push(
+    '',
+    section('Examples:'),
+    `  ${style.cmd(`agear project targets ${name} agents,claude,opencode`)}`,
+    `  ${style.cmd(`agear project targets ${name} +opencode`)}`,
+    `  ${style.cmd(`agear project targets ${name} .agents/skills,docs/skills`)}`,
+    `  ${style.cmd(`agear project targets ${name} auto`)}`,
+  );
+  return lines.join('\n');
+}
+
+export function runProject(args, opts = {}) {
+  const cfg = loadConfig();
+  if (!isGitRepo(cfg.repoPath)) {
+    throw new Error(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`);
+  }
+  const [sub = 'list', ...rest] = args;
+
+  if (sub === 'list' || sub === 'ls') {
+    const repoProjects = discoverRepoProjects(cfg.repoPath);
+    const bindings = cfg.projects ?? {};
+    const names = [...new Set([...repoProjects.map(p => p.name), ...Object.keys(bindings)])].sort();
+    if (!names.length) {
+      return {
+        text: [
+          `${icon.info()} ${style.dim('No project-scoped entries in')} ${style.path('<repo>/projects/')} ${style.dim('yet.')}`,
+          '',
+          callout('Next steps', [
+            `Run ${style.cmd('agear project add <local-dir>')} to configure a project folder and import its skills, or place assets under ${style.path('<repo>/projects/<name>/skills/')}.`,
+          ], 'info'),
+        ].join('\n'),
+        projects: [],
+      };
+    }
+    const audit = auditBoundProjects(cfg.repoPath, cfg);
+    const byName = new Map(repoProjects.map(p => [p.name, p]));
+    const nameWidth = Math.max(10, ...names.map(n => n.length));
+    const lines = [section(`Projects (${names.length}):`)];
+    for (const n of names) {
+      const p = byName.get(n);
+      const bound = bindings[n];
+      const paddedName = n.padEnd(nameWidth);
+      const bindingPart = bound
+        ? `${style.ok('bound')} ${icon.arrow()} ${style.path(bound)}`
+        : style.yellow('(unbound on this machine)');
+      const counts = p
+        ? style.dim(`(${p.skills.length} skills, ${p.ompExtensions.length} omp-ext, ${p.files.length} files)`)
+        : style.yellow('(missing in repo)');
+      const customDirs = cfg.projectSkillTargets?.[n];
+      const dirBadge = customDirs?.length ? ` ${style.cyan(`[dirs: ${customDirs.join(', ')}]`)}` : '';
+      const untrackedCount = audit.byProject[n]?.untrackedSkills?.length ?? 0;
+      const untrackedBadge = untrackedCount > 0 ? ` ${style.yellow(`(+${untrackedCount} untracked)`)}` : '';
+      lines.push(`  ${icon.bullet()} ${style.bold(paddedName)}  ${bindingPart}  ${counts}${dirBadge}${untrackedBadge}`);
+    }
+    lines.push('', callout('Next steps', [
+      `Run ${style.cmd('agear project add <local-dir>')} to add a new project folder, or ${style.cmd('agear project bind <name> <local-dir>')} then ${style.cmd('agear apply --adopt')}.`,
+    ], 'info'));
+    return { text: lines.join('\n'), projects: names, audit };
+  }
+
+  if (sub === 'add') {
+    const [dirArg] = rest;
+    if (!dirArg) {
+      throw new Error('Usage: agear project add <path> [--name <name>] [--targets <dirs>] [--no-import] [--overwrite] [--no-apply]');
+    }
+    const inputPath = resolvePathArg(dirArg);
+    if (!existsSync(inputPath) || !lstatSync(inputPath).isDirectory()) {
+      throw new Error(`Local project directory does not exist: ${inputPath}`);
+    }
+    const inferred = inferProjectFromPath(inputPath, cfg);
+    const localDir = inferred.root;
+    const requestedName = opts.name ? String(opts.name).trim() : null;
+    if (inferred.boundName && requestedName && requestedName !== inferred.boundName) {
+      throw new Error(`${localDir} is already bound as project "${inferred.boundName}". Rename it from the project menu or unbind it first.`);
+    }
+    const projectName = inferred.boundName ?? requestedName ?? inferred.name;
+    if (!isValidProjectName(projectName)) {
+      throw new Error(`Invalid project name "${projectName}". Use letters, digits, dots, hyphens, or underscores.`);
+    }
+    if (Object.hasOwn(cfg.projects ?? {}, projectName) && cfg.projects[projectName] !== localDir) {
+      throw new Error(`Project "${projectName}" is already bound to ${cfg.projects[projectName]}. Pass --name <unique-name> or unbind it first.`);
+    }
+
+    let configuredRels = inferred.configuredRels;
+    if (opts.skillDirs) {
+      configuredRels = parseProjectSkillTargetsValue(opts.skillDirs, localDir, inferred.rels);
+    }
+
+    const nextSkillTargets = { ...(cfg.projectSkillTargets ?? {}) };
+    if (configuredRels && configuredRels.length > 0) {
+      nextSkillTargets[projectName] = configuredRels;
+    } else {
+      delete nextSkillTargets[projectName];
+    }
+
+    const nextCfg = saveConfig({
+      ...cfg,
+      projects: { ...(cfg.projects ?? {}), [projectName]: localDir },
+      projectSkillTargets: nextSkillTargets,
+    });
+
+    let importResult = { imported: [], skipped: [], ignored: [], conflicts: [], scannedDirs: [], repoSkillsDir: join(cfg.repoPath, 'projects', projectName, 'skills') };
+    if (!opts.noImport) {
+      importResult = importProjectSkills(cfg.repoPath, projectName, localDir, {
+        globalSkillTargets: nextCfg.skillTargets,
+        configuredRels: nextCfg.projectSkillTargets?.[projectName] ?? null,
+        overwrite: Boolean(opts.overwrite),
+        isIgnored: id => isSkillIgnored(nextCfg.ignoredSkills, { id, project: projectName }),
+      });
+    }
+    ensureRepoProjectSkillsDir(cfg.repoPath, projectName);
+
+    const effectiveAfter = effectiveProjectSkillTargetRels(localDir, nextCfg.skillTargets, nextCfg.projectSkillTargets?.[projectName] ?? null);
+    const lines = [
+      `${icon.ok()} ${style.green(`${inferred.boundName ? 'Updated' : 'Configured'} project "${projectName}"`)} ${icon.arrow()} ${style.path(localDir)}`,
+      ...(inferred.kind !== 'root'
+        ? [`  ${kv('Inferred root:', `${style.path(localDir)} ${style.dim(`(from ${inferred.kind === 'skill' ? 'skill' : 'skill dir'} ${inferred.inputPath})`)}`)}`]
+        : []),
+      `  ${kv('Skill dirs:', `${style.bold(effectiveAfter.rels.join(', '))} ${style.dim(`(${effectiveAfter.mode})`)}`)}`,
+    ];
+
+    let findings = [];
+    if (!opts.noImport) {
+      const imp = formatProjectImportSummary(projectName, importResult, cfg);
+      lines.push(...imp.lines);
+      findings = imp.findings;
+    }
+
+    let appliedActions = [];
+    if (!opts.noApply) {
+      const ledger = loadApplied();
+      const applied = applyProjects(cfg.repoPath, nextCfg, ledger, {
+        adopt: true,
+        migrateLegacy: true,
+        prune: false,
+        onlyProject: projectName,
+      });
+      saveApplied({ ...ledger, projects: applied.nextProjects });
+      appliedActions = applied.actions;
+      const projectedCount = appliedActions.filter(a => ['copy', 'update', 'adopt', 'materialize-copy'].includes(a.action)).length;
+      if (projectedCount > 0) {
+        lines.push(`${icon.ok()} ${style.green(`Projected ${projectedCount} managed project item(s)`)} ${style.dim(`into ${localDir}.`)}`);
+      }
+    }
+
+    lines.push('', callout('Next steps', [
+      `Run ${style.cmd('agear sync')} to commit and push "${projectName}". New skills added to its skill dirs later are adopted by ${style.cmd('agear sync')} automatically.`,
+    ], 'info'));
+
+    return {
+      text: lines.join('\n'),
+      name: projectName,
+      localDir,
+      inferredFrom: inferred.kind,
+      alreadyBound: Boolean(inferred.boundName),
+      skillTargets: effectiveAfter.rels,
+      imported: importResult.imported,
+      skipped: importResult.skipped,
+      ignored: importResult.ignored,
+      conflicts: importResult.conflicts,
+      findings,
+      appliedActions,
+      config: nextCfg,
+    };
+  }
+
+  if (sub === 'bind') {
+    const [name, dirArg] = rest;
+    if (!name || !dirArg) {
+      throw new Error('Usage: agear project bind <project-name> <local-directory> [--skill-dirs <dirs>] [--import]');
+    }
+    if (!isValidProjectName(name)) {
+      throw new Error(`Invalid project name "${name}". Use letters, digits, dots, hyphens, or underscores.`);
+    }
+    const localDir = resolvePathArg(dirArg);
+    if (!existsSync(localDir) || !lstatSync(localDir).isDirectory()) {
+      throw new Error(`Local project directory does not exist: ${localDir}`);
+    }
+
+    const nextSkillTargets = { ...(cfg.projectSkillTargets ?? {}) };
+    if (opts.skillDirs) {
+      const autoEffective = effectiveProjectSkillTargetRels(localDir, cfg.skillTargets, null).rels;
+      const parsed = parseProjectSkillTargetsValue(opts.skillDirs, localDir, cfg.projectSkillTargets?.[name] ?? autoEffective);
+      if (parsed && parsed.length > 0) nextSkillTargets[name] = parsed;
+      else delete nextSkillTargets[name];
+    }
+
+    const repoProjects = discoverRepoProjects(cfg.repoPath);
+    const existsInRepo = repoProjects.some(p => p.name === name);
+    const next = saveConfig({
+      ...cfg,
+      projects: { ...(cfg.projects ?? {}), [name]: localDir },
+      projectSkillTargets: nextSkillTargets,
+    });
+    const effective = effectiveProjectSkillTargetRels(localDir, next.skillTargets, next.projectSkillTargets?.[name] ?? null);
+    const lines = [
+      `${icon.ok()} ${style.green(`Bound project "${name}"`)} ${icon.arrow()} ${style.path(localDir)}${style.dim('.')}`,
+      ...(opts.skillDirs ? [`  ${kv('Skill dirs:', `${style.bold(effective.rels.join(', '))} ${style.dim(`(${effective.mode})`)}`)}`] : []),
+    ];
+    if (!existsInRepo && !opts.import) {
+      lines.push(`${icon.warn()} ${style.yellow(`Note: projects/${name}/ does not exist in the repo yet.`)}`);
+    }
+
+    let importResult = null;
+    let findings = [];
+    if (opts.import) {
+      importResult = importProjectSkills(cfg.repoPath, name, localDir, {
+        globalSkillTargets: next.skillTargets,
+        configuredRels: next.projectSkillTargets?.[name] ?? null,
+        overwrite: Boolean(opts.overwrite),
+      });
+      ensureRepoProjectSkillsDir(cfg.repoPath, name);
+      const imp = formatProjectImportSummary(name, importResult, cfg);
+      lines.push(...imp.lines);
+      findings = imp.findings;
+      if (!opts.noApply) {
+        const ledger = loadApplied();
+        const applied = applyProjects(cfg.repoPath, next, ledger, {
+          adopt: true,
+          migrateLegacy: true,
+          prune: false,
+          onlyProject: name,
+        });
+        saveApplied({ ...ledger, projects: applied.nextProjects });
+      }
+    }
+
+    lines.push('', callout('Next steps', [
+      opts.import
+        ? `Run ${style.cmd('agear sync')} to commit and push imported skills, or ${style.cmd('agear apply --adopt')} to refresh projections.`
+        : `Run ${style.cmd('agear apply --adopt')} to project skills, extensions, and files.`,
+    ], 'info'));
+    return {
+      text: lines.join('\n'),
+      config: next,
+      imported: importResult?.imported ?? [],
+      findings,
+    };
+  }
+
+  if (sub === 'targets' || sub === 'skill-dirs') {
+    const [name, ...valParts] = rest;
+    if (!name) {
+      throw new Error('Usage: agear project targets <project-name> [agents,claude,opencode | +dir/-dir | <rel-dir> | auto]');
+    }
+    if (!isValidProjectName(name)) {
+      throw new Error(`Invalid project name "${name}". Use letters, digits, dots, hyphens, or underscores.`);
+    }
+    const boundDir = cfg.projects?.[name] ?? null;
+    const existsInRepo = discoverRepoProjects(cfg.repoPath).some(p => p.name === name);
+    if (!boundDir && !existsInRepo) {
+      throw new Error(`Project "${name}" is neither bound locally nor in <repo>/projects/. Run \`agear project add <local-dir>\` first.`);
+    }
+    const rawValue = valParts.join(' ').trim();
+    if (!rawValue) {
+      return {
+        text: formatTargetsGuide(name, cfg, boundDir),
+        config: cfg,
+      };
+    }
+
+    const currentEffective = boundDir
+      ? effectiveProjectSkillTargetRels(boundDir, cfg.skillTargets, cfg.projectSkillTargets?.[name] ?? null).rels
+      : (cfg.projectSkillTargets?.[name] ?? ['.agents/skills']);
+    const parsed = parseProjectSkillTargetsValue(rawValue, boundDir, currentEffective);
+    const nextSkillTargets = { ...(cfg.projectSkillTargets ?? {}) };
+    if (parsed === null) {
+      delete nextSkillTargets[name];
+    } else {
+      nextSkillTargets[name] = parsed;
+    }
+    const next = saveConfig({ ...cfg, projectSkillTargets: nextSkillTargets });
+    const after = boundDir
+      ? effectiveProjectSkillTargetRels(boundDir, next.skillTargets, next.projectSkillTargets?.[name] ?? null)
+      : { mode: parsed ? 'custom' : 'auto', rels: parsed ?? ['.agents/skills'] };
+    return {
+      text: [
+        `${icon.ok()} ${style.green(`Updated skill dirs for project "${name}"`)} ${style.dim('=')} ${style.bold(after.rels.join(', '))} ${style.dim(`(${after.mode})`)}`,
+        '',
+        callout('Next steps', [
+          `Run ${style.cmd('agear apply')} to project skills into the updated directories, or ${style.cmd(`agear project import ${name}`)} to import existing local skills from them.`,
+        ], 'info'),
+      ].join('\n'),
+      config: next,
+      skillTargets: after.rels,
+    };
+  }
+
+  if (sub === 'import') {
+    const [name, sourceArg] = rest;
+    if (!name) {
+      throw new Error('Usage: agear project import <project-name> [source-skills-dir] [--overwrite] [--no-apply]');
+    }
+    if (!isValidProjectName(name)) {
+      throw new Error(`Invalid project name "${name}". Use letters, digits, dots, hyphens, or underscores.`);
+    }
+    const boundDir = cfg.projects?.[name] ?? null;
+    const explicitSource = sourceArg ? resolvePathArg(sourceArg) : null;
+    if (!boundDir && !explicitSource) {
+      throw new Error(`Project "${name}" is not bound on this machine. Run \`agear project bind ${name} <local-dir>\` or pass a source directory.`);
+    }
+    const result = importProjectSkills(cfg.repoPath, name, boundDir, {
+      sourceDir: explicitSource,
+      globalSkillTargets: cfg.skillTargets,
+      configuredRels: cfg.projectSkillTargets?.[name] ?? null,
+      overwrite: Boolean(opts.overwrite),
+    });
+    const imp = formatProjectImportSummary(name, result, cfg);
+    const lines = [...imp.lines];
+
+    if (!opts.noApply && boundDir && existsSync(boundDir)) {
+      const ledger = loadApplied();
+      const applied = applyProjects(cfg.repoPath, cfg, ledger, {
+        adopt: true,
+        migrateLegacy: true,
+        prune: false,
+        onlyProject: name,
+      });
+      saveApplied({ ...ledger, projects: applied.nextProjects });
+      const projectedCount = applied.actions.filter(a => ['copy', 'update', 'adopt', 'materialize-copy'].includes(a.action)).length;
+      if (projectedCount > 0) {
+        lines.push(`${icon.ok()} ${style.green(`Projected ${projectedCount} item(s)`)} ${style.dim(`back to ${boundDir}.`)}`);
+      }
+    }
+
+    lines.push('', callout('Next steps', [
+      `Run ${style.cmd('agear status')} to review, then ${style.cmd('agear sync')} to commit and push.`,
+    ], 'info'));
+
+    return {
+      text: lines.join('\n'),
+      project: name,
+      ...result,
+      findings: imp.findings,
+    };
+  }
+
+  if (sub === 'rename' || sub === 'mv') {
+    const [oldName, newName] = rest;
+    if (!oldName || !newName) throw new Error('Usage: agear project rename <old-name> <new-name>');
+    for (const n of [oldName, newName]) {
+      if (!isValidProjectName(n)) {
+        throw new Error(`Invalid project name "${n}". Use letters, digits, dots, hyphens, or underscores.`);
+      }
+    }
+    if (oldName === newName) {
+      return { text: `${icon.info()} ${style.dim('Name unchanged.')}`, config: cfg };
+    }
+    const oldRepoDir = join(cfg.repoPath, 'projects', oldName);
+    const newRepoDir = join(cfg.repoPath, 'projects', newName);
+    const isBound = Object.hasOwn(cfg.projects ?? {}, oldName);
+    if (!isBound && !existsSync(oldRepoDir)) {
+      throw new Error(`Project "${oldName}" is neither bound locally nor in <repo>/projects/.`);
+    }
+    if (Object.hasOwn(cfg.projects ?? {}, newName) || existsSync(newRepoDir)) {
+      throw new Error(`Project "${newName}" already exists. Pick another name.`);
+    }
+    const oldReal = existsSync(oldRepoDir) ? realpathSync(oldRepoDir) : null;
+    if (oldReal) renameSync(oldRepoDir, newRepoDir);
+    const newReal = oldReal ? realpathSync(newRepoDir) : null;
+
+    const projects = { ...(cfg.projects ?? {}) };
+    if (isBound) {
+      projects[newName] = projects[oldName];
+      delete projects[oldName];
+    }
+    const projectSkillTargets = { ...(cfg.projectSkillTargets ?? {}) };
+    if (projectSkillTargets[oldName]) {
+      projectSkillTargets[newName] = projectSkillTargets[oldName];
+      delete projectSkillTargets[oldName];
+    }
+    const prefix = `project/${oldName}/`;
+    const ignoredSkills = (cfg.ignoredSkills ?? []).map(e => (e.startsWith(prefix) ? `project/${newName}/${e.slice(prefix.length)}` : e));
+    const next = saveConfig({ ...cfg, projects, projectSkillTargets, ignoredSkills });
+
+    const ledger = loadApplied();
+    if (ledger.projects?.[oldName]) {
+      const swaps = [[`${oldRepoDir}/`, `${newRepoDir}/`], ...(oldReal ? [[`${oldReal}/`, `${newReal}/`]] : [])];
+      const remap = rec => Object.fromEntries(Object.entries(rec ?? {}).map(([k, v]) => {
+        let target = v?.target;
+        const swap = typeof target === 'string' ? swaps.find(([from]) => target.startsWith(from)) : null;
+        if (swap) target = `${swap[1]}${target.slice(swap[0].length)}`;
+        return [k, { ...v, target }];
+      }));
+      const prev = ledger.projects[oldName];
+      const projectsLedger = { ...ledger.projects, [newName]: { skills: remap(prev.skills), ompExtensions: remap(prev.ompExtensions), files: remap(prev.files) } };
+      delete projectsLedger[oldName];
+      saveApplied({ ...ledger, projects: projectsLedger });
+    }
+    return {
+      text: [
+        `${icon.ok()} ${style.green(`Renamed project "${oldName}" -> "${newName}"`)}${isBound ? ` ${style.dim(`(still bound to ${projects[newName]})`)}` : ''}`,
+        '',
+        callout('Next steps', [
+          `Run ${style.cmd('agear sync')} to commit the rename. Other machines bound to "${oldName}" need ${style.cmd(`agear project bind ${newName} <local-dir>`)}.`,
+        ], 'info'),
+      ].join('\n'),
+      config: next,
+      oldName,
+      newName,
+    };
+  }
+
+  if (sub === 'unbind') {
+    const [name] = rest;
+    if (!name) throw new Error('Usage: agear project unbind <project-name>');
+    const nextProjects = { ...(cfg.projects ?? {}) };
+    if (!Object.hasOwn(nextProjects, name)) {
+      return {
+        text: `${icon.info()} ${style.dim(`Project "${name}" is not bound on this machine.`)}`,
+        config: cfg,
+      };
+    }
+    delete nextProjects[name];
+    const nextSkillTargets = { ...(cfg.projectSkillTargets ?? {}) };
+    delete nextSkillTargets[name];
+    const next = saveConfig({ ...cfg, projects: nextProjects, projectSkillTargets: nextSkillTargets });
+    return {
+      text: `${icon.ok()} ${style.green(`Unbound project "${name}"`)} ${style.dim('on this machine (local files left untouched).')}`,
+      config: next,
+    };
+  }
+
+  throw new Error('Usage: agear project [list | add <path> | bind <name> <local-dir> | targets <name> [dirs] | import <name> [dir] | rename <old> <new> | unbind <name>]');
+}

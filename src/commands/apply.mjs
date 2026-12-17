@@ -1,0 +1,272 @@
+import { join } from 'node:path';
+import { loadApplied, loadConfig, saveApplied } from '../core/config.mjs';
+import { collectConflicts } from '../core/conflicts.mjs';
+import { AgearError, EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
+import { isGitRepo } from '../core/git.mjs';
+import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
+import { aiPromptLine, callout, createProgress, formatActionTag, formatSampleList, icon, style } from '../core/ui.mjs';
+import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
+import { applyProjects, auditBoundProjects } from '../hosts/projects.mjs';
+import { applySkills, auditLocalSkills } from '../hosts/skills.mjs';
+
+export function runApply(opts = {}) {
+  const cfg = loadConfig();
+  if (!isGitRepo(cfg.repoPath)) {
+    throw new AgearError(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`, {
+      exitCode: EXIT_CODES.NOT_INITIALIZED,
+      code: 'NOT_INITIALIZED',
+    });
+  }
+  const dryRun = Boolean(opts.dryRun);
+  const migrateLegacy = opts.noMigrateLegacy ? false : (opts.migrateLegacy ?? true);
+  const adopt = opts.noAdopt ? false : (opts.adopt ?? true);
+  const prune = opts.noPrune ? false : true;
+  const ledger = loadApplied();
+  const ownsProgress = !opts.progress;
+  const progress = opts.progress ?? createProgress({
+    onUpdate: opts.onProgress,
+    enabled: opts.json ? false : undefined,
+  });
+
+  let skillResult;
+  let hosts;
+  const nextExtensions = { ...(ledger.extensions ?? {}) };
+  const hostActions = [];
+  const reloadHints = [];
+  let projectResult;
+  let projectAudit;
+  let audit;
+  let onboarding;
+
+  try {
+    progress.update(`Projecting skills across ${cfg.skillTargets.length} target dir(s)...`);
+    skillResult = applySkills(cfg.repoPath, ledger, {
+      dryRun,
+      migrateLegacy,
+      adopt,
+      prune,
+      targets: cfg.skillTargets,
+    });
+    hosts = activeHosts(cfg, opts.host || null);
+
+    for (let i = 0; i < hosts.length; i++) {
+      const host = hosts[i];
+      progress.update(`Projecting host extensions (${i + 1}/${hosts.length}): ${host}...`);
+      const res = HOST_PROJECTORS[host].apply(cfg.repoPath, ledger, { dryRun, prune });
+      nextExtensions[host] = res.next;
+      hostActions.push(...res.actions);
+      if (res.needsReload) reloadHints.push(res.reloadHint);
+    }
+
+    const boundCount = Object.keys(cfg.projects ?? {}).length;
+    if (!opts.host && boundCount > 0) {
+      progress.update(`Projecting ${boundCount} bound project(s)...`);
+    }
+    projectResult = opts.host
+      ? { actions: [], nextProjects: ledger.projects ?? {} }
+      : applyProjects(cfg.repoPath, cfg, ledger, { dryRun, adopt, migrateLegacy, prune });
+
+    if (!dryRun) {
+      progress.update('Saving projection state...');
+      saveApplied({
+        version: 1,
+        skills: skillResult.nextSkills,
+        extensions: nextExtensions,
+        projects: projectResult.nextProjects,
+      });
+    }
+
+    progress.update('Auditing local skills directories...');
+    audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, { ignoredSkills: cfg.ignoredSkills });
+    projectAudit = opts.host
+      ? { byProject: {}, untrackedSkills: [], invalidEntries: [] }
+      : auditBoundProjects(cfg.repoPath, cfg);
+    onboarding = inspectOnboarding(cfg, cfg.repoPath, {
+      env: opts.env,
+      secretsFile: opts.secretsFile,
+      checkGhAuth: opts.checkGhAuth,
+    });
+  } finally {
+    if (ownsProgress) progress.stop();
+  }
+
+  const lines = [
+    dryRun
+      ? `${icon.info()} ${style.boldYellow('Dry run — no local host changes applied:')}`
+      : `${icon.ok()} ${style.bold('Applied workspace projection:')}`,
+  ];
+  const formatAction = (prefix, a) => {
+    const tag = formatActionTag(a.action);
+    const hint = a.hint ? ` ${style.dim(`(${a.hint})`)}` : '';
+    const head = `  ${style.bold(prefix)}: ${tag}${hint}`;
+    return a.diff ? `${head}\n${a.diff}` : head;
+  };
+  const allActions = [
+    ...skillResult.actions.map(a => formatAction(`skill/${a.id}`, a)),
+    ...hostActions.map(a => formatAction(`extension/${a.host}/${a.id}`, a)),
+    ...projectResult.actions.map(a => formatAction(`project/${a.project}/${a.id}`, a)),
+  ];
+
+  if (!allActions.length) {
+    lines.push(`  ${style.dim('All skills, host extensions, and bound projects are already up to date.')}`);
+  } else {
+    lines.push(...allActions);
+  }
+
+  if (reloadHints.length && !dryRun) {
+    lines.push('', callout('Reload required', reloadHints.map(h => `${icon.bullet()} ${h}`), 'warn'));
+  }
+
+  const tips = [];
+  const hasSkippedAdoptable = skillResult.actions.some(a => a.action === 'skipped-adoptable')
+    || projectResult.actions.some(a => a.action === 'skipped-adoptable');
+  const hasSkippedLegacy = skillResult.actions.some(a => a.action === 'skipped-legacy')
+    || projectResult.actions.some(a => a.action === 'skipped-legacy');
+  const skillConflicts = skillResult.actions.filter(a => a.action === 'conflict');
+  const projectConflicts = projectResult.actions.filter(a => a.action === 'conflict');
+  const projectLocalModified = projectResult.actions.filter(a => a.action === 'local-modified');
+  const totalConflicts = skillConflicts.length + projectConflicts.length;
+
+  if (hasSkippedAdoptable) {
+    tips.push(`${style.yellow('Identical local skill/project entries were skipped:')} run ${style.cmd('agear apply --adopt')} to adopt them.`);
+  }
+  if (hasSkippedLegacy) {
+    tips.push(`${style.yellow('Legacy v1 symlinks were skipped:')} run ${style.cmd('agear apply --migrate-legacy')} to switch them to this Git repo.`);
+  }
+  if (projectLocalModified.length) {
+    const modifiedNames = projectLocalModified.map(m => style.bold(`project/${m.project}/${m.id}`)).join(', ');
+    tips.push(
+      `${style.yellow(`${projectLocalModified.length} bound project edit(s) pending harvest (not overwritten):`)} ${modifiedNames}`,
+      `  ${style.dim('• Harvest & push local project edits:')} run ${style.cmd('agear sync')}`
+    );
+  }
+  if (totalConflicts > 0) {
+    const conflictNames = [
+      ...skillConflicts.map(c => `skill/${c.id}`),
+      ...projectConflicts.map(c => `project/${c.project}/${c.id}`),
+    ].map(n => style.bold(n)).join(', ');
+    tips.push(
+      `${style.boldRed(`${totalConflicts} conflict(s) protected (not overwritten):`)} ${conflictNames}`,
+      `  ${style.dim('•')} ${style.bold('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('or')} ${style.cmd('agear resolve <id> local | repo | <file>')} ${style.dim('(preview:')} ${style.cmd('agear apply --dry-run')}${style.dim(')')}`,
+      `  ${style.dim('•')} ${aiPromptLine('Run agear resolve -j, merge the conflicting local and repo items, then run agear apply -j.')}`,
+    );
+  }
+
+  if (audit.untrackedSkills.length) {
+    const sample = formatSampleList(audit.untrackedSkills, 4, s => style.bold(s.id), {
+      separator: style.dim(', '),
+      dimMore: true,
+    });
+    tips.push(
+      `${style.yellow(`${audit.untrackedSkills.length} untracked local skill(s) found:`)} ${sample}`,
+      `  ${style.dim('Adopt them:')} ${style.cmd('agear sync')}  ${style.dim('|  Keep one out:')} ${style.cmd('agear ignore <id>')}`
+    );
+  }
+  if (audit.invalidEntries.length) {
+    const sample = formatSampleList(
+      audit.invalidEntries,
+      4,
+      e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`,
+      { dimMore: true },
+    );
+    tips.push(
+      `${style.yellow(`${audit.invalidEntries.length} non-skill / messy local entry(s) ignored:`)} ${sample}`,
+      `  ${style.dim('Valid skills must be directories containing SKILL.md inside')} ${style.path(join(cfg.repoPath, 'skills'))}`
+    );
+  }
+  if (projectAudit.untrackedSkills.length) {
+    const firstProj = projectAudit.untrackedSkills[0].project;
+    const sample = formatSampleList(projectAudit.untrackedSkills, 4, s => style.bold(`${s.project}/${s.id}`), {
+      separator: style.dim(', '),
+      dimMore: true,
+    });
+    tips.push(
+      `${style.yellow(`${projectAudit.untrackedSkills.length} untracked local project skill(s) found:`)} ${sample}`,
+      `  ${style.dim('Adopt them:')} ${style.cmd('agear sync')}  ${style.dim('|  Keep one out:')} ${style.cmd(`agear ignore project/${firstProj}/<id>`)}`
+    );
+  }
+  if (projectAudit.invalidEntries.length) {
+    const sample = formatSampleList(
+      projectAudit.invalidEntries,
+      4,
+      e => `${style.bold(`${e.project}/${e.name}`)} ${style.dim(`(${e.reason})`)}`,
+      { dimMore: true },
+    );
+    tips.push(
+      `${style.yellow(`${projectAudit.invalidEntries.length} messy entry(s) in project skill dirs:`)} ${sample}`
+    );
+  }
+
+  const onboardingLines = formatOnboardingNotices(onboarding);
+  if (onboardingLines.length) {
+    tips.push(...onboardingLines);
+  }
+
+  if (tips.length) {
+    lines.push('', callout('Tips & Next steps', tips, totalConflicts ? 'warn' : 'info'));
+  }
+
+  const projectionConflicts = totalConflicts > 0
+    ? collectConflicts(cfg, dryRun ? ledger : loadApplied())
+        .filter(c => c.kind !== 'git-merge')
+        .map(c => ({
+          id: c.id,
+          kind: c.kind,
+          ...(c.project ? { project: c.project } : {}),
+          ...(c.itemId ? { itemId: c.itemId } : {}),
+          repoPath: c.repoPath,
+          localPaths: c.localPaths,
+          diff: c.diff,
+        }))
+    : [];
+  const exitCode = totalConflicts > 0 ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
+  const data = {
+    dryRun,
+    skills: skillResult.actions,
+    extensions: hostActions,
+    projects: projectResult.actions,
+    reloadHints,
+    conflicts: projectionConflicts,
+    untrackedSkills: audit.untrackedSkills.map(s => s.id),
+    projectUntrackedSkills: projectAudit.untrackedSkills.map(s => `${s.project}/${s.id}`),
+  };
+
+  if (opts.json) {
+    const nextActions = projectionConflicts.map(c => ({
+      command: `agear resolve ${c.id} local|repo|-`,
+      reason: `Resolve ${c.kind} conflict`,
+    }));
+    const payload = jsonEnvelope(data, {
+      ok: totalConflicts === 0,
+      code: totalConflicts > 0 ? 'CONFLICTS_FOUND' : 'OK',
+      nextActions,
+    });
+    return {
+      text: JSON.stringify(payload, null, 2),
+      data,
+      conflicts: projectionConflicts,
+      exitCode,
+      skillActions: skillResult.actions,
+      hostActions,
+      projectActions: projectResult.actions,
+      reloadHints,
+      projectAudit,
+      audit,
+      onboarding,
+    };
+  }
+
+  return {
+    text: lines.join('\n'),
+    data,
+    conflicts: projectionConflicts,
+    exitCode,
+    skillActions: skillResult.actions,
+    hostActions,
+    projectActions: projectResult.actions,
+    reloadHints,
+    projectAudit,
+    audit,
+    onboarding,
+  };
+}

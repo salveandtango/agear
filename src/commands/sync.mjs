@@ -1,0 +1,518 @@
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { adoptionLabel, adoptNewSkills } from '../core/adopt.mjs';
+import { loadApplied, loadConfig } from '../core/config.mjs';
+import { collectConflicts, hasConflictMarkers } from '../core/conflicts.mjs';
+import { applyLocalDeletions, deletionLabel, planLocalDeletions } from '../core/deletions.mjs';
+import { AgearError, EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
+import {
+  aheadBehind,
+  commit,
+  conflictFiles,
+  currentBranch,
+  dirtyPaths,
+  fetchRemote,
+  getRemoteUrl,
+  hasHead,
+  isGitRepo,
+  mergeAbort,
+  mergeCommit,
+  mergeInProgress,
+  mergeRef,
+  pushBranch,
+  readConflictStages,
+  remoteRefExists,
+  stageAll,
+  stageFiles,
+} from '../core/git.mjs';
+import { createSecretBlockError, isBinaryBuffer, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
+import { aiPromptLine, callout, createProgress, formatSampleList, icon, stripAnsi, style } from '../core/ui.mjs';
+import { harvestProjects } from '../hosts/projects.mjs';
+import { runApply } from './apply.mjs';
+import { groupPathsByUnit } from './status.mjs';
+
+function assertNoSecrets(repoDir, paths) {
+  const findings = scanFilesForSecrets(repoDir, paths, loadAllowSecretRules(repoDir));
+  if (findings.length > 0) {
+    throw createSecretBlockError(findings, { repoDir });
+  }
+}
+
+function autoStageResolvedTextConflicts(repoDir) {
+  const staged = [];
+  for (const rel of conflictFiles(repoDir)) {
+    const full = join(repoDir, rel);
+    if (!existsSync(full)) continue;
+    try {
+      if (!lstatSync(full).isFile()) continue;
+      const stages = readConflictStages(repoDir, rel);
+      // Only auto-stage two-sided text content edits where conflict markers were cleared;
+      // delete/modify conflicts require explicit `agear resolve <id> local|repo`.
+      if (stages.ours === null || stages.theirs === null) continue;
+      const buf = readFileSync(full);
+      if (isBinaryBuffer(buf)) continue;
+      if (!hasConflictMarkers(buf.toString('utf8'))) {
+        stageFiles(repoDir, [rel]);
+        staged.push(rel);
+      }
+    } catch {
+      // Leave unmerged if unreadable
+    }
+  }
+  return staged;
+}
+
+function serializeGitConflicts(conflicts) {
+  return conflicts
+    .filter(c => c.kind === 'git-merge')
+    .map(c => ({
+      id: c.id,
+      kind: c.kind,
+      ...(c.subkind ? { subkind: c.subkind } : {}),
+      file: c.file,
+      repoPath: c.repoPath,
+      hasMarkers: Boolean(c.hasMarkers),
+      diff: c.diff,
+      stages: c.stages
+        ? {
+            base: c.stages.base,
+            local: c.stages.ours,
+            remote: c.stages.theirs,
+            working: c.stages.working,
+          }
+        : null,
+    }));
+}
+
+function serializeAdoptResult(adoptResult) {
+  if (!adoptResult) return {};
+  return {
+    adopted: adoptResult.adopted.map(a => ({
+      scope: a.scope,
+      ...(a.project ? { project: a.project } : {}),
+      id: a.id,
+      source: a.source,
+      repoPath: a.repoPath,
+    })),
+    ...(adoptResult.conflicts.length ? { adopt_conflicts: adoptResult.conflicts } : {}),
+    ...(adoptResult.skipped.length ? { adopt_skipped: adoptResult.skipped } : {}),
+    ...(adoptResult.upstreams.length ? { inherited_upstreams: adoptResult.upstreams } : {}),
+  };
+}
+
+function formatAdoptLines(adoptResult) {
+  const lines = [];
+  if (!adoptResult) return lines;
+  if (adoptResult.adopted.length) {
+    const items = formatSampleList(adoptResult.adopted, 6, adoptionLabel);
+    lines.push(`${icon.ok()} ${style.green(`Adopted ${adoptResult.adopted.length} new skill(s):`)} ${style.bold(items)}`);
+  }
+  if (adoptResult.upstreams.length) {
+    lines.push(`  ${style.dim('Tracked upstream from ~/.agents/.skill-lock.json:')} ${formatSampleList(adoptResult.upstreams, 4, u => `${u.id} (${u.source})`)}`);
+  }
+  if (adoptResult.conflicts.length) {
+    const items = formatSampleList(adoptResult.conflicts, 4, c => adoptionLabel(c));
+    lines.push(`${icon.warn()} ${style.yellow(`Not adopted — different local copies of the same skill (${adoptResult.conflicts.length}):`)} ${items}`);
+    for (const c of adoptResult.conflicts.slice(0, 3)) {
+      if (c.paths?.length) {
+        lines.push(`  ${style.dim('-')} ${style.bold(adoptionLabel(c))}: ${style.dim(c.paths.join(' vs '))}`);
+      }
+    }
+    lines.push(
+      `  ${style.bold('Manual:')}  Make the copies identical (or delete one), or hide them with ${style.cmd('agear ignore <id>')}`,
+      `  ${aiPromptLine('Run agear status --no-fetch -j, merge adopt_conflicts so local copies match, then run agear sync -j.')}`,
+    );
+  }
+  const notable = adoptResult.skipped.filter(s => s.reason !== 'already-in-repo');
+  if (notable.length) {
+    lines.push(`${icon.warn()} ${style.yellow(`Not adopted (${notable.length}):`)} ${formatSampleList(notable, 4, s => `${adoptionLabel(s)} (${s.reason})`)}`);
+  }
+  return lines;
+}
+
+function serializeDeletionItems(items = []) {
+  return items.map(i => ({
+    scope: i.scope,
+    id: i.id,
+    ...(i.project ? { project: i.project } : {}),
+    label: deletionLabel(i),
+    repoRel: i.repoRel,
+    deletedFrom: i.deletedFrom,
+  }));
+}
+
+async function promptConfirmLocalDeletions(deletedItems) {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    process.stdout.write(`\nLocally deleted skill(s) detected (${deletedItems.length}):\n`);
+    for (const item of deletedItems) {
+      process.stdout.write(`  - ${deletionLabel(item)} (removed from ${item.deletedFrom.join(', ')})\n`);
+    }
+    const answer = await rl.question('Remove from sync repo and other machines? [y/N (No = restore locally)]: ');
+    return /^y(?:es)?$/iu.test(answer.trim());
+  } finally {
+    rl.close();
+  }
+}
+
+function formatConflictPauseResult(cfg, conflicts, logLines, { autoStaged = [], json = false, adoptResult = null } = {}) {
+  const serialized = serializeGitConflicts(conflicts);
+  const nextActions = [
+    ...serialized.map(c => ({
+      command: `agear resolve ${c.id} local|repo|-`,
+      reason: `Inspect or resolve ${c.file}`,
+    })),
+    { command: 'agear sync', reason: 'Complete merge, push, and apply once conflicts are resolved' },
+  ];
+
+  if (json) {
+    const payload = jsonEnvelope(
+      {
+        status: 'conflicts',
+        ...(autoStaged.length ? { auto_staged: autoStaged } : {}),
+        ...serializeAdoptResult(adoptResult),
+        conflicts: serialized,
+        log: logLines.map(stripAnsi),
+      },
+      { ok: false, code: 'CONFLICTS_FOUND', nextActions },
+    );
+    return {
+      text: JSON.stringify(payload, null, 2),
+      status: 'conflicts',
+      conflicts: serialized,
+      exitCode: EXIT_CODES.ACTION_REQUIRED,
+    };
+  }
+
+  logLines.push(
+    `${icon.err()} ${style.boldRed(`Unresolved conflicts remain (${serialized.length}):`)} ${serialized.map(c => c.file).join(', ')}`,
+    '',
+    callout('Next steps', [
+      `${style.bold('Manual:')}  ${style.cmd(`agear resolve ${serialized[0]?.id ?? '<id>'} local | repo | <file>`)} ${style.dim('(or edit files and run')} ${style.cmd('agear sync')}${style.dim('; cancel with')} ${style.cmd('agear sync --abort')}${style.dim(')')}`,
+      aiPromptLine('Run agear resolve -j, merge the conflicting changes, then run agear sync -j.'),
+    ], 'warn'),
+  );
+  return {
+    text: logLines.join('\n'),
+    status: 'conflicts',
+    conflicts: serialized,
+    exitCode: EXIT_CODES.ACTION_REQUIRED,
+  };
+}
+
+export async function runSync(opts = {}) {
+  const cfg = loadConfig();
+  if (!isGitRepo(cfg.repoPath)) {
+    throw new AgearError(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`, {
+      exitCode: EXIT_CODES.NOT_INITIALIZED,
+      code: 'NOT_INITIALIZED',
+    });
+  }
+
+  const repoDir = cfg.repoPath;
+  const branch = currentBranch(repoDir);
+  const remoteName = cfg.remote || 'origin';
+  const remoteUrl = getRemoteUrl(repoDir, remoteName, { env: opts.env });
+  const logLines = [];
+  let adoptResult = null;
+  let deletedFromRepo = [];
+  let restoredLocally = [];
+  let updatedUpstreams = [];
+  let skippedUpstreams = [];
+  const ownsProgress = !opts.progress;
+  const progress = opts.progress ?? createProgress({
+    onUpdate: opts.onProgress,
+    enabled: opts.json ? false : undefined,
+  });
+
+  try {
+    if (opts.abort) {
+      if (!mergeInProgress(repoDir)) {
+        const text = opts.json
+          ? JSON.stringify(jsonEnvelope({ status: 'noop' }), null, 2)
+          : 'No merge is currently in progress.';
+        return { text, status: 'noop', exitCode: EXIT_CODES.OK };
+      }
+      progress.update('Aborting in-progress merge...');
+      mergeAbort(repoDir);
+      const text = opts.json
+        ? JSON.stringify(jsonEnvelope({ status: 'aborted' }), null, 2)
+        : 'Aborted in-progress merge. Local working tree restored.';
+      return { text, status: 'aborted', exitCode: EXIT_CODES.OK };
+    }
+
+    if (mergeInProgress(repoDir)) {
+      const autoStaged = autoStageResolvedTextConflicts(repoDir);
+      if (autoStaged.length) {
+        logLines.push(`${icon.ok()} ${style.green(`Auto-staged ${autoStaged.length} resolved file(s):`)} ${autoStaged.join(', ')}`);
+      }
+      const remaining = conflictFiles(repoDir);
+      if (remaining.length > 0) {
+        const conflicts = collectConflicts(cfg, loadApplied());
+        return formatConflictPauseResult(cfg, conflicts, logLines, { autoStaged, json: Boolean(opts.json) });
+      }
+      progress.update('Scanning merged files for secrets...');
+      assertNoSecrets(repoDir, dirtyPaths(repoDir));
+      progress.update('Creating merge commit...');
+      mergeCommit(repoDir, opts.message || `sync(${hostname()}): merge ${remoteName}/${branch}`);
+      logLines.push(`${icon.ok()} ${style.green('Completed merge commit.')}`);
+    } else if (opts.continueMerge) {
+      const text = opts.json
+        ? JSON.stringify(jsonEnvelope({ status: 'noop' }), null, 2)
+        : 'No merge is currently in progress. Run `agear sync` normally.';
+      return { text, status: 'noop', exitCode: EXIT_CODES.OK };
+    } else {
+      // 0. Harvest one-sided local edits from bound project directories
+      if (Object.keys(cfg.projects ?? {}).length > 0) {
+        progress.update('Checking bound projects for local edits...');
+        const { harvested } = harvestProjects(repoDir, cfg, loadApplied());
+        if (harvested.length > 0) {
+          const items = formatSampleList(harvested, 4, h => `project/${h.project}/${h.id}`);
+          logLines.push(`${icon.ok()} ${style.green('Harvested local project edits:')} ${style.bold(items)}`);
+        }
+      }
+
+      // 0a. Detect previously applied skills that were deleted locally (avoid silent resurrection)
+      const deletionPlan = planLocalDeletions(repoDir, cfg, loadApplied());
+      const deletedItems = [...deletionPlan.global, ...deletionPlan.projects];
+      if (deletedItems.length > 0) {
+        let toDelete = [];
+        let toRestore = [];
+        if (Array.isArray(opts.confirmDeletions)) {
+          const wanted = new Set(opts.confirmDeletions);
+          toDelete = deletedItems.filter(i => wanted.has(deletionLabel(i)) || wanted.has(i.id));
+          toRestore = deletedItems.filter(i => !toDelete.includes(i));
+        } else if (opts.deleteRemoved) {
+          toDelete = deletedItems;
+        } else if (opts.restoreRemoved) {
+          toRestore = deletedItems;
+        } else if (typeof opts.confirmDeletionsPrompt === 'function') {
+          const yes = await opts.confirmDeletionsPrompt(deletedItems);
+          if (yes) toDelete = deletedItems;
+          else toRestore = deletedItems;
+        } else if (!opts.json && process.stdin.isTTY && process.stdout.isTTY) {
+          progress.stop();
+          const yes = await promptConfirmLocalDeletions(deletedItems);
+          if (yes) toDelete = deletedItems;
+          else toRestore = deletedItems;
+        } else {
+          const serialized = serializeDeletionItems(deletedItems);
+          if (opts.json) {
+            const payload = jsonEnvelope(
+              {
+                status: 'deletions-pending',
+                branch,
+                remote: remoteUrl ? remoteName : null,
+                locallyDeleted: serialized,
+              },
+              {
+                ok: false,
+                code: 'LOCAL_DELETIONS_DETECTED',
+                nextActions: [
+                  { command: 'agear sync --delete-removed', reason: `Remove ${deletedItems.length} locally deleted skill(s) from repo and sync deletion` },
+                  { command: 'agear sync --restore-removed', reason: `Keep in repo and restore ${deletedItems.length} skill(s) locally` },
+                ],
+              },
+            );
+            return {
+              text: JSON.stringify(payload, null, 2),
+              status: 'deletions-pending',
+              locallyDeleted: serialized,
+              exitCode: EXIT_CODES.ACTION_REQUIRED,
+            };
+          }
+          const labels = formatSampleList(deletedItems, 8, deletionLabel);
+          const text = [
+            `${icon.warn()} ${style.boldYellow(`Locally deleted skill(s) detected (${deletedItems.length}):`)} ${style.bold(labels)}`,
+            ...deletedItems.slice(0, 8).map(i => `  ${style.dim('-')} ${style.bold(deletionLabel(i))} ${style.dim(`(removed from ${i.deletedFrom.join(', ')})`)}`),
+            '',
+            callout('Confirm before syncing', [
+              `${style.bold('Manual:')}  ${style.cmd('agear sync --delete-removed')}   ${style.dim('Remove from repo and propagate deletion to other machines')}`,
+              `         ${style.cmd('agear sync --restore-removed')}  ${style.dim('Keep in repo and restore local links/copies')}`,
+              aiPromptLine('Run agear status --no-fetch -j, review locallyDeleted with me, then run agear sync --delete-removed -j or --restore-removed -j.'),
+            ], 'warn'),
+          ].join('\n');
+          return {
+            text,
+            status: 'deletions-pending',
+            locallyDeleted: serialized,
+            exitCode: EXIT_CODES.ACTION_REQUIRED,
+          };
+        }
+
+        if (toDelete.length > 0) {
+          progress.update(`Removing ${toDelete.length} locally deleted skill(s) from repo...`);
+          const delRes = applyLocalDeletions(repoDir, cfg, loadApplied(), toDelete);
+          deletedFromRepo = delRes.removed;
+          const labels = formatSampleList(deletedFromRepo, 6, deletionLabel);
+          logLines.push(`${icon.ok()} ${style.green(`Removed ${deletedFromRepo.length} locally deleted skill(s) from repo:`)} ${style.bold(labels)}`);
+        }
+        if (toRestore.length > 0) {
+          restoredLocally = toRestore;
+          const labels = formatSampleList(restoredLocally, 6, deletionLabel);
+          logLines.push(`${icon.info()} ${style.cyan(`Restoring ${restoredLocally.length} locally deleted skill(s):`)} ${style.bold(labels)}`);
+        }
+      }
+
+      // 0b. Adopt new skills dropped into managed dirs (global skillTargets + bound project skill dirs)
+      if (!opts.noAdoptNew) {
+        progress.update('Checking managed skill directories for new skills...');
+        adoptResult = adoptNewSkills(repoDir, cfg, loadApplied(), { lockFile: opts.skillLockFile });
+        logLines.push(...formatAdoptLines(adoptResult));
+      }
+
+      // 0c. Optionally pull upstream skill updates before committing & pushing
+      if (opts.withUpdates) {
+        progress.update('Pulling upstream skill updates...');
+        const { runUpdateSkills } = await import('./update.mjs');
+        const upRes = await runUpdateSkills([], {
+          progress,
+          env: opts.env,
+          checkGhAuth: opts.checkGhAuth,
+          json: Boolean(opts.json),
+          fromSync: true,
+        });
+        updatedUpstreams = upRes.updated ?? [];
+        skippedUpstreams = upRes.skippedModified ?? [];
+        if (updatedUpstreams.length > 0) {
+          const labels = formatSampleList(updatedUpstreams, 6, u => u.id);
+          logLines.push(`${icon.ok()} ${style.green(`Updated ${updatedUpstreams.length} upstream skill(s):`)} ${style.bold(labels)}`);
+        }
+        if (skippedUpstreams.length > 0) {
+          const labels = formatSampleList(skippedUpstreams, 6, u => u.id);
+          logLines.push(
+            `${icon.warn()} ${style.yellow(`Skipped ${skippedUpstreams.length} customized upstream skill(s) (protected):`)} ${style.bold(labels)}`,
+            `  ${style.bold('Manual:')}  ${style.cmd(`agear update ${skippedUpstreams[0].id} --force`)} ${style.dim('or')} ${style.cmd(`agear upstream pin ${skippedUpstreams[0].id}`)}`,
+            `  ${aiPromptLine('Run agear update -j, merge upstream changes into skippedModified skills, then run agear upstream pin <id> <toCommit> and agear sync -j.')}`,
+          );
+        }
+      }
+
+      // 1. Scan & commit local edits
+      progress.update('Checking local workspace changes...');
+      const localDirty = dirtyPaths(repoDir);
+      if (localDirty.length > 0) {
+        progress.update(`Scanning ${localDirty.length} changed file(s) for secrets...`);
+        assertNoSecrets(repoDir, localDirty);
+        progress.update('Committing local changes...');
+        stageAll(repoDir);
+        const units = groupPathsByUnit(localDirty);
+        const summary = formatSampleList(units, 4);
+        const message = opts.message || `sync(${hostname()}): update ${summary}`;
+        commit(repoDir, message);
+        logLines.push(`${icon.ok()} ${style.green('Committed local changes:')} ${style.bold(summary)}`);
+      }
+
+      // 2. Fetch & merge remote
+      if (remoteUrl) {
+        progress.update(`Fetching from ${remoteName}...`);
+        fetchRemote(repoDir, remoteName, { env: opts.env, checkGhAuth: opts.checkGhAuth });
+        if (remoteRefExists(repoDir, remoteName, branch)) {
+          const counts = aheadBehind(repoDir, remoteName, branch);
+          if (!hasHead(repoDir) || counts.behind > 0) {
+            progress.update(`Merging ${remoteName}/${branch}...`);
+            const merged = mergeRef(repoDir, `${remoteName}/${branch}`);
+            if (merged.ok) {
+              if (!merged.upToDate) {
+                logLines.push(merged.fastForward
+                  ? `${icon.ok()} ${style.green(`Fast-forwarded from ${remoteName}/${branch}.`)}`
+                  : `${icon.ok()} ${style.green(`Auto-merged ${remoteName}/${branch} without conflicts.`)}`);
+              }
+            } else {
+              logLines.push(`${icon.warn()} ${style.boldYellow(`Merge conflicts detected in ${merged.conflicts.length} file(s):`)} ${merged.conflicts.join(', ')}`);
+              const conflicts = collectConflicts(cfg, loadApplied());
+              return formatConflictPauseResult(cfg, conflicts, logLines, { json: Boolean(opts.json), adoptResult });
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Push if remote configured and ahead (or brand new remote branch)
+    if (remoteUrl && !opts.noPush && hasHead(repoDir)) {
+      const hasRemote = remoteRefExists(repoDir, remoteName, branch);
+      const counts = hasRemote ? aheadBehind(repoDir, remoteName, branch) : { ahead: 1, behind: 0 };
+      if (!hasRemote || counts.ahead > 0) {
+        progress.update(`Pushing ${branch} to ${remoteName}...`);
+        pushBranch(repoDir, remoteName, branch, { env: opts.env, checkGhAuth: opts.checkGhAuth });
+        logLines.push(`${icon.ok()} ${style.green(`Pushed ${branch} to ${remoteName}.`)}`);
+      }
+    } else if (!remoteUrl) {
+      logLines.push(`${icon.warn()} ${style.yellow('No Git remote configured (local commit only).')} Set one with ${style.cmd('agear config set remote <git-url>')}`);
+    }
+
+    if (!logLines.length) {
+      logLines.push(`${icon.ok()} ${style.dim('Git workspace is already up to date.')}`);
+    }
+
+    // 4. Declarative apply
+    let applyResult = null;
+    if (!opts.noApply) {
+      applyResult = runApply({
+        migrateLegacy: opts.noMigrateLegacy ? false : (opts.migrateLegacy ?? true),
+        adopt: opts.noAdopt ? false : (opts.adopt ?? true),
+        host: opts.host,
+        noPrune: Boolean(opts.noPrune),
+        progress,
+        env: opts.env,
+        secretsFile: opts.secretsFile,
+        checkGhAuth: opts.checkGhAuth,
+        json: Boolean(opts.json),
+      });
+      if (!opts.json) {
+        logLines.push('', applyResult.text);
+      }
+    }
+
+    const applyConflicts = applyResult?.conflicts ?? [];
+    const hasApplyConflicts = applyConflicts.length > 0;
+    const exitCode = hasApplyConflicts ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
+
+    if (opts.json) {
+      const payload = jsonEnvelope(
+        {
+          status: hasApplyConflicts ? 'conflicts' : 'synced',
+          branch,
+          remote: remoteUrl ? remoteName : null,
+          log: logLines.map(stripAnsi),
+          ...serializeAdoptResult(adoptResult),
+          deletedFromRepo: serializeDeletionItems(deletedFromRepo),
+          restoredLocally: serializeDeletionItems(restoredLocally),
+          updatedUpstreams,
+          ...(skippedUpstreams.length ? { skippedUpstreams } : {}),
+          apply: applyResult?.data ?? null,
+          ...(hasApplyConflicts ? { conflicts: applyConflicts } : {}),
+        },
+        {
+          ok: !hasApplyConflicts,
+          code: hasApplyConflicts ? 'CONFLICTS_FOUND' : 'OK',
+          nextActions: hasApplyConflicts
+            ? applyConflicts.map(c => ({ command: `agear resolve ${c.id} local|repo|-`, reason: `Resolve ${c.kind} conflict` }))
+            : [],
+        },
+      );
+      return {
+        text: JSON.stringify(payload, null, 2),
+        status: hasApplyConflicts ? 'conflicts' : 'synced',
+        applyResult,
+        exitCode,
+      };
+    }
+
+    return {
+      text: logLines.join('\n'),
+      status: hasApplyConflicts ? 'conflicts' : 'synced',
+      applyResult,
+      adoptResult,
+      deletedFromRepo,
+      restoredLocally,
+      updatedUpstreams,
+      skippedUpstreams,
+      exitCode,
+    };
+  } finally {
+    if (ownsProgress) progress.stop();
+  }
+}
