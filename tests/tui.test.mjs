@@ -296,7 +296,7 @@ test('TUI Manage projects: one pasted path -> single preview -> Enter confirms (
   assert.match(lastFrame, /Projects 1 \(2 skills\)/);
 });
 
-test('TUI dashboard recommends "Sync to adopt", lets Space mark a skill to ignore, adopts on Enter, and browses/removes project skills safely', async t => {
+test('TUI dashboard recommends "Sync to adopt", cancels from the single sync preview without side effects, adopts on one Enter, and browses/removes project skills safely', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-tui-proj-lifecycle-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -329,35 +329,35 @@ test('TUI dashboard recommends "Sync to adopt", lets Space mark a skill to ignor
   assert.equal(rec.action, 'sync');
   assert.match(rec.label, /Sync to adopt 1 new skill/);
 
-  // 1. Recommended sync -> "will adopt" list -> Space marks bill-ui to ignore -> Enter -> Esc cancels the sync itself
-  const ignoreIO = createScriptedTuiIO([
+  // 1. Recommended sync -> single preview shows the adoption -> Esc cancels without adopting or writing config
+  const cancelIO = createScriptedTuiIO([
     'enter',          // ★ Sync to adopt 1 new skill(s)
-    'space',          // Mark project/billing-ui/bill-ui to ignore
-    'enter',          // Confirm (saves ignore entry)
-    'escape',         // Cancel the sync confirmation
+    'escape',         // Cancel the single sync confirmation (no side effects)
     'escape',         // Exit dashboard
   ]);
-  await runCli(['tui'], { tuiIO: ignoreIO });
-  const adoptFrame = ignoreIO.frames.find(f => /Sync will adopt 1 new skill/.test(f));
-  assert.match(adoptFrame, /project\/billing-ui\/bill-ui/);
-  assert.deepEqual(loadConfig().ignoredSkills, ['project/billing-ui/bill-ui']);
-  const ignoredState = buildDashboardState();
-  assert.equal(ignoredState.counts.adoptNew, 0);
-  assert.equal(ignoredState.counts.projectUntrackedSkills, 0);
+  await runCli(['tui'], { tuiIO: cancelIO });
+  const cancelFrames = cancelIO.frames.join('\n');
+  assert.match(cancelFrames, /Confirm Sync — Preview/);
+  assert.match(cancelFrames, /Adopt 1 new skill\(s\): project\/billing-ui\/bill-ui/);
+  assert.doesNotMatch(cancelFrames, /Sync Review|Upstream Updates Available/);
+  assert.deepEqual(loadConfig().ignoredSkills, []);
+  const unchangedState = buildDashboardState();
+  assert.equal(unchangedState.counts.adoptNew, 1);
+  assert.equal(unchangedState.counts.projectUntrackedSkills, 1);
   assert.equal(existsSync(join(repo, 'projects', 'billing-ui', 'skills', 'bill-ui')), false);
 
-  // 2. Unignore, then recommended sync -> Enter adopts everything -> Enter runs sync
-  await runCli(['unignore', 'project/billing-ui/bill-ui']);
+  // 2. Recommended sync -> single preview lists the adoption -> one Enter runs sync -> dismiss result viewer
   const adoptIO = createScriptedTuiIO([
     'enter',          // ★ Sync to adopt 1 new skill(s)
-    'enter',          // Confirm adopt list (nothing marked)
-    'enter',          // Run sync now (defaultConfirm: true)
+    'enter',          // Run sync now (the only confirmation, defaultConfirm: true)
     'enter',          // Dismiss Sync Complete viewer
     'escape',         // Exit dashboard
   ]);
   await runCli(['tui'], { tuiIO: adoptIO });
-  assert.match(adoptIO.frames.join('\n'), /Adopt 1 new skill\(s\): project\/billing-ui\/bill-ui/);
-  assert.match(adoptIO.frames.join('\n'), /Adopted 1 new skill\(s\)/);
+  const adoptFrames = adoptIO.frames.join('\n');
+  assert.match(adoptFrames, /Adopt 1 new skill\(s\): project\/billing-ui\/bill-ui/);
+  assert.match(adoptFrames, /Adopted 1 new skill\(s\)/);
+  assert.equal(adoptIO.frames.filter(f => /Confirm Sync — Preview/.test(f)).length, 1, 'sync must ask for a single confirmation');
   assert.equal(existsSync(join(repo, 'projects', 'billing-ui', 'skills', 'bill-ui', 'SKILL.md')), true);
   assert.equal(buildDashboardState().counts.projectUntrackedSkills, 0);
 
@@ -528,7 +528,7 @@ test('Browse displays category tabs at top, blurs search immediately on down/up,
   assert.equal(existsSync(join(repo, 'skills', 'alpha-git', 'SKILL.md')), true);
 });
 
-test('Sync Review shows both new adoptable skills and local staged/modified changes with distinct badges, and Local Secrets flags & removes stale profiles', async t => {
+test('Sync preview lists new adoptable skills and local staged/modified changes in one confirmation, and Local Secrets flags & removes stale profiles', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-tui-sync-secrets-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -574,19 +574,21 @@ test('Sync Review shows both new adoptable skills and local staged/modified chan
   mkdirSync(join(home, '.agents', 'skills', 'brand-new'), { recursive: true });
   writeFileSync(join(home, '.agents', 'skills', 'brand-new', 'SKILL.md'), '---\nname: brand-new\n---\n# New\n');
 
-  // 1. Open Sync from dashboard -> verify BOTH new skill AND staged/modified repo units appear with distinct tags!
+  // 1. Open Sync from dashboard -> single preview lists BOTH the new skill AND staged/modified repo units!
   const syncViewIO = createScriptedTuiIO([
     'enter',    // ★ Sync local changes (2 local · 1 new)
-    'escape',   // Back to dashboard
+    'escape',   // Cancel the single sync confirmation
     'escape',   // Quit
   ]);
   await runCli(['tui'], { tuiIO: syncViewIO });
   const syncFrames = syncViewIO.frames.join('\n');
   assert.match(syncFrames, /2 local · 1 new/);
-  assert.match(syncFrames, /Sync Review: 1 new skill\(s\) · 2 local change\(s\)/);
-  assert.match(syncFrames, /brand-new\s+new · global/);
-  assert.match(syncFrames, /skill\/staged-skill\s+staged/);
-  assert.match(syncFrames, /skill\/mod-skill\s+modified/);
+  assert.match(syncFrames, /Confirm Sync — Preview/);
+  assert.match(syncFrames, /Adopt 1 new skill\(s\): brand-new/);
+  assert.match(syncFrames, /Commit 2 local repo change\(s\):.*skill\/staged-skill \[staged\]/);
+  assert.match(syncFrames, /Commit 2 local repo change\(s\):.*skill\/mod-skill \[modified\]/);
+  assert.match(syncFrames, /Preview/);
+  assert.doesNotMatch(syncFrames, /Sync Review|Upstream Updates Available/);
 
   // 2. Open Settings -> Local Secrets -> verify ghost-profile is flagged as "skill removed" and can be cleaned up cleanly!
   const envIO = createScriptedTuiIO([
@@ -610,7 +612,7 @@ test('Sync Review shows both new adoptable skills and local staged/modified chan
   assert.equal(Object.hasOwn(envDocAfter.profiles, 'live-profile'), true);
 });
 
-test('Sync Review still displays staged/modified changes when 0 new skills exist, and Settings->Local Secrets prunes only removed skills on shared profiles', async t => {
+test('Sync preview still displays staged/modified changes when 0 new skills exist, and Settings->Local Secrets prunes only removed skills on shared profiles', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-tui-edge-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -650,9 +652,9 @@ test('Sync Review still displays staged/modified changes when 0 new skills exist
   runGit(['add', 'skills/active-skill/SKILL.md'], { cwd: repo });
 
   // 1. Dashboard should show `Settings 1 attention` (from dangling profile even though key is ready)
-  //    AND Sync should still open Sync Review listing `skill/active-skill  staged`!
+  //    AND Sync should still open its single preview listing `skill/active-skill [staged]`!
   const io = createScriptedTuiIO([
-    'enter',    // ★ Sync local changes -> Sync Review (0 new, 1 staged)
+    'enter',    // ★ Sync local changes -> single preview (0 new, 1 staged)
     'escape',   // Back to dashboard
     'down', 'down', 'down', 'down', 'down', 'enter', // Settings
     'down', 'enter',                                 // Local secrets
@@ -666,8 +668,9 @@ test('Sync Review still displays staged/modified changes when 0 new skills exist
   await runCli(['tui'], { tuiIO: io });
   const frames = io.frames.join('\n');
   assert.match(frames, /Settings\s+1 attention/);
-  assert.match(frames, /Sync Review: 1 local change\(s\)/);
-  assert.match(frames, /skill\/active-skill\s+staged/);
+  assert.match(frames, /Confirm Sync — Preview/);
+  assert.match(frames, /Commit 1 local repo change\(s\): skill\/active-skill \[staged\]/);
+  assert.doesNotMatch(frames, /Sync Review/);
   assert.match(frames, /Prune removed skill\(s\) from "shared-profile"/);
   assert.match(frames, /Pruned \[deleted-skill\] from "shared-profile" \(kept: active-skill\)/);
 

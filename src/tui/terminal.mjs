@@ -815,6 +815,7 @@ export async function confirmAction({
   title,
   willDo = [],
   willNotTouch = [],
+  notices = [],
   previewText = '',
   confirmLabel = 'Proceed',
   cancelLabel = 'Cancel (go back)',
@@ -842,6 +843,11 @@ export async function confirmAction({
     if (willNotTouch.length) {
       lines.push(`  ${t.muted('What will NOT be touched')}`);
       for (const l of willNotTouch) lines.push(`    ${t.ok('✓')} ${l}`);
+      lines.push('');
+    }
+    if (notices.length) {
+      lines.push(`  ${t.muted('Notes')}`);
+      for (const l of notices) lines.push(`    ${t.warn('!')} ${l}`);
       lines.push('');
     }
     if (previewLines.length) {

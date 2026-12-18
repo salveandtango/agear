@@ -9,20 +9,15 @@ import { runList } from '../commands/list.mjs';
 import { runRemove } from '../commands/remove.mjs';
 import { runSelfUpdate } from '../commands/self-update.mjs';
 import { runSync } from '../commands/sync.mjs';
-import { inspectLocalChangeUnits } from '../commands/status.mjs';
 import { runAddSkill, runUpdateSkills } from '../commands/update.mjs';
-import { adoptionIgnoreEntry, adoptionLabel, planAdoption } from '../core/adopt.mjs';
 import {
   deriveTargetsFromTools,
   inferSelectedAiTools,
   knownAiTools,
-  loadApplied,
   loadConfig,
   saveConfig,
   skillsTargetDir,
 } from '../core/config.mjs';
-import { deletionLabel, planLocalDeletions } from '../core/deletions.mjs';
-import { redactDetectedSecrets } from '../core/safety.mjs';
 import {
   buildEnvLookup,
   evaluateProfile,
@@ -32,7 +27,6 @@ import {
   planEnvProfileRemoval,
 } from '../core/env.mjs';
 import { icon } from '../core/ui.mjs';
-import { getKnownUpstreamUpdates, refreshUpstreamUpdateCache } from '../core/upstream.mjs';
 import { auditLocalSkills } from '../hosts/skills.mjs';
 import { runSkillBrowser } from './browser.mjs';
 import {
@@ -50,6 +44,7 @@ import {
   selectMenu,
   textPrompt,
 } from './terminal.mjs';
+import { buildSyncPreviewPlan, prepareSyncPreview } from './sync-preview.mjs';
 import { t } from './theme.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
@@ -207,52 +202,6 @@ export async function runTui(opts = {}) {
         }
 
         if (action === 'sync') {
-          const deletionPlan = planLocalDeletions(state.cfg.repoPath, state.cfg, loadApplied());
-          const deletedItems = [...deletionPlan.global, ...deletionPlan.projects];
-          let toDelete = deletedItems;
-          let toRestore = [];
-          if (deletedItems.length) {
-            const delPick = await selectMenu({
-              headerLines: [
-                `  ${t.heading(`Locally deleted skill(s) detected (${deletedItems.length})`)}`,
-                `  ${t.muted('Removed on this machine. Enter confirms removing from repo & other machines; Space marks any to restore (a for all).')}`,
-              ],
-              items: [
-                ...deletedItems.map(i => ({
-                  value: deletionLabel(i),
-                  label: deletionLabel(i),
-                  badge: i.scope === 'project' ? 'project' : 'global',
-                  badgeTone: 'warn',
-                  mode: 'confirm',
-                  description: `Deleted locally from ${i.deletedFrom.join(', ')} -> will remove <repo>/${i.repoRel}`,
-                  searchTerms: [i.id, i.project ?? '', ...i.deletedFrom],
-                })),
-                {
-                  value: '__back__',
-                  label: 'Cancel sync',
-                  mode: 'read-only',
-                  description: 'Return to the dashboard without deleting or restoring anything.',
-                  pinned: true,
-                },
-              ],
-              multiMark: true,
-              markBadge: 'restore',
-              markedHint: 'will be restored locally',
-              submitMarkedLabel: n => `Enter Confirm (restore ${n})`,
-              submitCurrentLabel: 'Enter Confirm (delete from repo)',
-              io,
-            });
-            if (delPick.type === 'quit') return { text: '' };
-            if (delPick.type === 'cancel') continue;
-            if (delPick.type === 'submit-marked') {
-              const restoreSet = new Set(delPick.values);
-              toRestore = deletedItems.filter(i => restoreSet.has(deletionLabel(i)));
-              toDelete = deletedItems.filter(i => !restoreSet.has(deletionLabel(i)));
-            }
-          }
-          const adoptPlan = planAdoption(state.cfg.repoPath, state.cfg);
-          const adoptItems = [...adoptPlan.global, ...adoptPlan.projects];
-          const localChangeUnits = inspectLocalChangeUnits(state.cfg.repoPath);
           const projectLocalEdits = (state.projectReports ?? []).flatMap(r =>
             (r.items ?? [])
               .filter(it => it.status === 'local-modified')
@@ -262,190 +211,61 @@ export async function runTui(opts = {}) {
                 path: it.destPath || it.relPath || it.id,
               }))
           );
-          const totalLocalPending = localChangeUnits.length + projectLocalEdits.length;
-          let toAdopt = adoptItems;
-          let newlyIgnored = [];
-          if (adoptItems.length || totalLocalPending > 0) {
-            const hasAdopt = adoptItems.length > 0;
-            const hasLocalChanges = totalLocalPending > 0;
-            const headerTitle = hasAdopt && hasLocalChanges
-              ? `Sync Review: ${adoptItems.length} new skill(s) · ${totalLocalPending} local change(s)`
-              : hasAdopt
-                ? `Sync will adopt ${adoptItems.length} new skill(s)`
-                : `Sync Review: ${totalLocalPending} local change(s)`;
-            const headerSub = hasAdopt && hasLocalChanges
-              ? 'New skills: Space ignores on this machine. Local uncommitted changes (staged/modified) are shown below; Enter continues.'
-              : hasAdopt
-                ? 'Found in managed skill dirs. Space marks a skill to ignore on this machine; Enter confirms.'
-                : 'Local uncommitted changes (staged/modified) will be committed & pushed. Enter continues; Esc cancels.';
-            const adoptMenuItems = [
-              ...(hasAdopt && hasLocalChanges ? [{ separator: `New skills to adopt (${adoptItems.length}) — Space to ignore` }] : []),
-              ...adoptItems.map(i => ({
-                value: adoptionIgnoreEntry(i),
-                label: adoptionLabel(i),
-                badge: hasLocalChanges
-                  ? (i.scope === 'project' ? 'new · project' : 'new · global')
-                  : (i.scope === 'project' ? 'project' : 'global'),
-                badgeTone: hasLocalChanges ? 'warn' : 'muted',
-                mode: 'confirm',
-                description: `Will adopt ${i.sourcePath} -> <repo>/${i.repoRel}`,
-                searchTerms: [i.id, i.project ?? '', i.sourcePath],
-              })),
-              ...(hasLocalChanges
-                ? [
-                    { separator: `Local uncommitted changes (${totalLocalPending}) — will commit & push` },
-                    ...localChangeUnits.map(u => ({
-                      value: `__local__:${u.unit}`,
-                      label: u.unit,
-                      badge: u.status,
-                      badgeTone: u.tone,
-                      mode: 'confirm',
-                      pinned: true,
-                      description: `Git ${u.status} in sync repo (${u.files.length} file${u.files.length === 1 ? '' : 's'}): ${u.files.slice(0, 4).join(', ')}${u.files.length > 4 ? ', ...' : ''}`,
-                    })),
-                    ...projectLocalEdits.map(p => ({
-                      value: `__projmod__:${p.label}`,
-                      label: p.label,
-                      badge: 'project-mod',
-                      badgeTone: 'warn',
-                      mode: 'confirm',
-                      pinned: true,
-                      description: `Edited inside bound project "${p.project}" -> will harvest into sync repo before committing.`,
-                    })),
-                  ]
-                : []),
-              ...(hasLocalChanges ? [{ separator: 'Actions' }] : []),
-              {
-                value: '__back__',
-                label: 'Cancel sync',
-                mode: 'read-only',
-                description: 'Return to the dashboard without syncing or ignoring anything.',
-                pinned: true,
-              },
-            ];
-            const adoptPick = await selectMenu({
-              headerLines: [
-                `  ${t.heading(headerTitle)}`,
-                `  ${t.muted(headerSub)}`,
-                ...(adoptPlan.conflicts.length
-                  ? [
-                      `  ${t.warn(`Not adopted — local copies differ: ${adoptPlan.conflicts.map(adoptionLabel).join(', ')}`)}`,
-                      `  ${t.muted('Ask AI: "Run agear status --no-fetch -j, merge adopt_conflicts so local copies match, then run agear sync -j."')}`,
-                    ]
-                  : []),
-              ],
-              items: adoptMenuItems,
-              multiMark: hasAdopt,
-              markBadge: 'ignore',
-              markedHint: 'will be ignored on this machine',
-              submitMarkedLabel: n => `Enter Confirm (ignore ${n})`,
-              submitCurrentLabel: 'Enter Continue to Sync Preview',
-              footerHint: hasAdopt ? undefined : '↑/↓ Inspect · Enter Continue to Sync Preview · Esc Cancel',
+          const pendingApplyCount = state.counts.pendingSkills
+            + state.counts.hostPending
+            + state.counts.projectPending
+            + state.counts.adoptableSkills
+            + state.counts.legacySkills
+            + state.counts.projectAdoptable;
+          const preview = await prepareSyncPreview({
+            projectLocalEdits,
+            offlineUpstreamCheck: Boolean(opts.offlineUpstreamCheck),
+            env: opts.env,
+          });
+          const plan = buildSyncPreviewPlan(preview, {
+            pendingApplyCount,
+            merging: Boolean(state.merging),
+            conflicts: state.conflicts ?? [],
+            totalConflicts: state.totalConflicts ?? 0,
+          });
+          if (!plan.actionable) {
+            const v = await outputViewer({
+              title: 'Sync Preview — No Changes',
+              content: plan.noChangesText,
+              tone: 'ok',
+              backLabel: 'Back to dashboard',
               io,
             });
-            if (adoptPick.type === 'quit') return { text: '' };
-            if (adoptPick.type === 'cancel' || adoptPick.value === '__back__') continue;
-            if (adoptPick.type === 'submit-marked') {
-              newlyIgnored = adoptPick.values;
-              const fresh = loadConfig();
-              saveConfig({ ...fresh, ignoredSkills: [...(fresh.ignoredSkills ?? []), ...newlyIgnored] });
-              toAdopt = adoptItems.filter(i => !newlyIgnored.includes(adoptionIgnoreEntry(i)));
-            }
+            if (v.action === 'quit') return { text: '' };
+            continue;
           }
-          if (!opts.offlineUpstreamCheck) {
-            await refreshUpstreamUpdateCache(state.cfg.repoPath, { env: opts.env, timeout: 4000 });
-          }
-          const knownUpdates = getKnownUpstreamUpdates(state.cfg.repoPath);
-          let includeUpstreamUpdates = false;
-          if (knownUpdates.length > 0) {
-            const upPick = await selectMenu({
-              headerLines: [
-                `  ${t.heading(`Upstream Updates Available (${knownUpdates.length})`)}`,
-                `  ${t.muted(`Updatable skills: ${knownUpdates.slice(0, 6).map(u => u.id).join(', ')}${knownUpdates.length > 6 ? ', ...' : ''}`)}`,
-              ],
-              items: [
-                {
-                  value: 'include',
-                  label: `Sync + pull ${knownUpdates.length} upstream update(s)`,
-                  badge: 'recommended',
-                  badgeTone: 'ok',
-                  mode: 'confirm',
-                  description: 'Pull upstream skill updates first, then commit, merge, push, and apply.',
-                },
-                {
-                  value: 'skip',
-                  label: 'Skip upstream updates (sync local & remote only)',
-                  mode: 'confirm',
-                  description: 'Keep current pinned upstream versions and only sync your own changes.',
-                },
-                {
-                  value: 'cancel',
-                  label: 'Cancel sync',
-                  mode: 'read-only',
-                  description: 'Return to the dashboard without syncing.',
-                },
-              ],
-              footerHint: '↑/↓ Move · Enter Select · Esc Cancel',
-              io,
-            });
-            if (upPick.type === 'quit') return { text: '' };
-            if (upPick.type !== 'select' || upPick.value === 'cancel') continue;
-            includeUpstreamUpdates = upPick.value === 'include';
-          }
-          const diffPreview = runDiff([]);
-          const willDo = [
-            ...(toDelete.length
-              ? [`Remove ${toDelete.length} locally deleted skill(s) from repo: ${toDelete.slice(0, 6).map(deletionLabel).join(', ')}${toDelete.length > 6 ? ', ...' : ''}`]
-              : []),
-            ...(toRestore.length
-              ? [`Restore ${toRestore.length} locally deleted skill(s): ${toRestore.slice(0, 6).map(deletionLabel).join(', ')}${toRestore.length > 6 ? ', ...' : ''}`]
-              : []),
-            ...(toAdopt.length
-              ? [`Adopt ${toAdopt.length} new skill(s): ${toAdopt.slice(0, 6).map(adoptionLabel).join(', ')}${toAdopt.length > 6 ? ', ...' : ''}`]
-              : []),
-            ...(localChangeUnits.length
-              ? [`Commit ${localChangeUnits.length} local repo change(s): ${localChangeUnits.slice(0, 6).map(u => `${u.unit} [${u.status}]`).join(', ')}${localChangeUnits.length > 6 ? ', ...' : ''}`]
-              : []),
-            ...(projectLocalEdits.length
-              ? [`Harvest ${projectLocalEdits.length} bound-project edit(s): ${projectLocalEdits.slice(0, 6).map(p => p.label).join(', ')}${projectLocalEdits.length > 6 ? ', ...' : ''}`]
-              : []),
-            ...(includeUpstreamUpdates
-              ? [`Pull ${knownUpdates.length} upstream skill update(s): ${knownUpdates.slice(0, 6).map(u => u.id).join(', ')}${knownUpdates.length > 6 ? ', ...' : ''}`]
-              : []),
-            ...(newlyIgnored.length ? [`Ignored on this machine (saved): ${newlyIgnored.join(', ')}`] : []),
-            'Harvest one-sided edits from bound projects into your sync repo',
-            'Scan changed files for accidental secrets before committing',
-            state.remoteUrl
-              ? `Commit local changes, fetch/merge from ${state.remoteName}, push to ${state.remoteName}, and apply to your AI tools`
-              : 'Commit local changes locally and apply to your AI tools (no Git remote configured)',
-          ];
           const ok = await confirmAction({
-            title: 'Confirm Sync',
-            willDo,
+            title: plan.title,
+            willDo: plan.willDo,
             willNotTouch: [
               'Local secrets in secrets.env (never committed to Git)',
               'Unmanaged conflicting local files (protected, never overwritten)',
             ],
-            previewText: redactDetectedSecrets(diffPreview.text),
-            confirmLabel: 'Run sync now',
+            notices: plan.notices,
+            previewText: plan.previewText,
+            confirmLabel: plan.confirmLabel,
+            cancelLabel: plan.cancelLabel,
             io,
           });
           if (ok) {
+            const syncOpts = {
+              ...envOpts,
+              ...opts.syncDeps,
+              ...(plan.includeUpstreamUpdates ? { withUpdates: true } : {}),
+              ...(preview.deletedItems.length
+                ? { confirmDeletions: preview.deletedItems.map(i => i.label) }
+                : {}),
+            };
             io.exitRaw();
             let res;
             try {
               io.clear();
-              res = await runSync({
-                ...envOpts,
-                ...opts.syncDeps,
-                ...(includeUpstreamUpdates ? { withUpdates: true } : {}),
-                ...(deletedItems.length
-                  ? {
-                      confirmDeletions: toDelete.map(deletionLabel),
-                      restoreRemoved: toDelete.length === 0,
-                    }
-                  : {}),
-              });
+              res = await runSync(syncOpts);
             } finally {
               io.enterRaw();
             }
