@@ -2,6 +2,7 @@ import {
   icon,
   matchesQuery,
   padVisible,
+  SPINNER_FRAMES,
   stripAnsi,
   truncateVisible as clipVisible,
   visibleLength,
@@ -221,6 +222,53 @@ export function createScriptedTuiIO(keys = [], { columns = 100, rows = 30 } = {}
       return rawQueue[idx++];
     },
   };
+}
+
+/**
+ * Run a long asynchronous task while continuously redrawing a live spinner screen.
+ * The first frame is rendered synchronously before `task` starts so Enter feedback
+ * is immediate; progress messages update the phase text without waiting for a tick.
+ */
+export async function runTuiTask({
+  io,
+  title = 'Working',
+  initialMessage = 'Loading…',
+  footerHint = 'Please wait — updates automatically until finished',
+  task,
+}) {
+  let message = String(initialMessage ?? '');
+  let frameIndex = 0;
+  const maxWidth = Math.max(24, io.columns - 4);
+
+  const draw = () => {
+    const glyph = SPINNER_FRAMES[frameIndex % SPINNER_FRAMES.length];
+    frameIndex += 1;
+    const shownMessage = visibleLength(message) > maxWidth ? clipVisible(message, maxWidth) : message;
+    const screen = [
+      `  ${t.accent(glyph)} ${t.heading(title)}  ${t.muted('in progress…')}`,
+      '',
+      `  ${t.muted(shownMessage)}`,
+      '',
+      `  ${divider(maxWidth)}`,
+      `  ${t.muted(footerHint)}`,
+    ].join('\n');
+    io.render(screen);
+  };
+
+  draw();
+  const timer = setInterval(draw, 80);
+  const setMessage = next => {
+    const text = String(next ?? '').trim();
+    if (!text || text === message) return;
+    message = text;
+    draw();
+  };
+
+  try {
+    return await task(setMessage);
+  } finally {
+    clearInterval(timer);
+  }
 }
 
 export function divider(width = 72) {

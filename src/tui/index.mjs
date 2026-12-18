@@ -41,10 +41,12 @@ import {
   createTuiIO,
   multiSelect,
   outputViewer,
+  runTuiTask,
   selectMenu,
   textPrompt,
 } from './terminal.mjs';
-import { buildSyncPreviewPlan, prepareSyncPreview } from './sync-preview.mjs';
+import { buildSyncPreviewPlan } from './sync-preview.mjs';
+import { executeSyncWithProgress, prepareSyncPreviewTask } from './sync-worker-client.mjs';
 import { t } from './theme.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
@@ -217,10 +219,15 @@ export async function runTui(opts = {}) {
             + state.counts.adoptableSkills
             + state.counts.legacySkills
             + state.counts.projectAdoptable;
-          const preview = await prepareSyncPreview({
-            projectLocalEdits,
-            offlineUpstreamCheck: Boolean(opts.offlineUpstreamCheck),
-            env: opts.env,
+          const preview = await runTuiTask({
+            io,
+            title: 'Sync In Progress',
+            initialMessage: 'Loading sync preview…',
+            task: setMessage => prepareSyncPreviewTask({
+              projectLocalEdits,
+              offlineUpstreamCheck: Boolean(opts.offlineUpstreamCheck),
+              env: opts.env ?? null,
+            }, setMessage),
           });
           const plan = buildSyncPreviewPlan(preview, {
             pendingApplyCount,
@@ -261,14 +268,12 @@ export async function runTui(opts = {}) {
                 ? { confirmDeletions: preview.deletedItems.map(i => i.label) }
                 : {}),
             };
-            io.exitRaw();
-            let res;
-            try {
-              io.clear();
-              res = await runSync(syncOpts);
-            } finally {
-              io.enterRaw();
-            }
+            const res = await runTuiTask({
+              io,
+              title: 'Sync In Progress',
+              initialMessage: 'Loading sync…',
+              task: setMessage => executeSyncWithProgress(syncOpts, setMessage),
+            });
             const v = await outputViewer({ title: 'Sync Complete', content: res.text, tone: res.status === 'conflicts' ? 'warn' : 'ok', io });
             if (v.action === 'quit') return { text: '' };
           }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -676,6 +676,176 @@ test('Sync preview still displays staged/modified changes when 0 new skills exis
 
   const envDoc = JSON.parse(readFileSync(join(repo, 'env-profiles.json'), 'utf8'));
   assert.deepEqual(envDoc.profiles['shared-profile'].skills, ['active-skill']);
+});
+
+test('TUI sync renders immediate loading, staged progress, a rotating spinner during slow work, one confirmation, and the final result', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-tui-sync-progress-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const bareRemote = join(root, 'remote.git');
+  mkdirSync(home, { recursive: true });
+  runGit(['init', '--bare', '-b', 'main', bareRemote]);
+
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+
+  await runCli(['init', bareRemote]);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  mkdirSync(join(repo, 'skills', 'progress-skill'), { recursive: true });
+  const skillFile = join(repo, 'skills', 'progress-skill', 'SKILL.md');
+  writeFileSync(skillFile, '---\nname: progress-skill\n---\n# v1\n');
+  await runCli(['sync']);
+
+  // Pending local change so the sync preview contains a real code diff.
+  writeFileSync(skillFile, '---\nname: progress-skill\n---\n# v2 preview\n');
+  // Slow pre-receive hook simulates a blocking git push so the TUI spinner must keep ticking.
+  const hookFile = join(bareRemote, 'hooks', 'pre-receive');
+  writeFileSync(hookFile, '#!/bin/sh\nsleep 0.35\n');
+  chmodSync(hookFile, 0o755);
+
+  const io = createScriptedTuiIO([
+    'enter',   // ★ Sync local changes
+    'enter',   // Single confirmation: Run sync now
+    'enter',   // Dismiss Sync Complete viewer
+    'escape',  // Exit dashboard
+  ]);
+  await runCli(['tui'], { tuiIO: io, offlineUpstreamCheck: true });
+
+  const frames = io.frames;
+  const text = frames.join('\n');
+
+  // 1. Loading state renders before any preview/confirmation work completes.
+  const loadingIdx = frames.findIndex(f => /Sync In Progress/.test(f) && /Loading sync preview/.test(f));
+  const previewIdx = frames.findIndex(f => /Confirm Sync — Preview/.test(f));
+  assert.ok(loadingIdx >= 0, 'Enter must immediately render an in-progress loading screen');
+  assert.ok(previewIdx > loadingIdx, 'loading frame must appear before the confirmation preview');
+
+  // 2. Staged phase text is visible while preparing the preview.
+  assert.match(text, /Checking locally deleted skills/);
+  assert.match(text, /Checking new skills to adopt/);
+  assert.match(text, /Scanning local workspace changes/);
+  assert.match(text, /Building code diff preview/);
+
+  // 3. Exactly one confirmation screen, showing both the action summary and the redacted code diff.
+  const previewFrame = frames[previewIdx];
+  assert.match(previewFrame, /Commit 1 local repo change\(s\): skill\/progress-skill \[modified\]/);
+  assert.match(previewFrame, /Preview/);
+  assert.match(previewFrame, /# v2 preview/);
+  assert.equal(frames.filter(f => /Confirm Sync — Preview/.test(f)).length, 1, 'sync must present a single confirmation');
+  assert.doesNotMatch(text, /Sync Review|Upstream Updates Available/);
+
+  // 4. Execution phase keeps rendering progress and rotating the spinner while the push hook sleeps.
+  const execStartIdx = frames.findIndex((f, i) => i > previewIdx && /Sync In Progress/.test(f) && /Loading sync…/.test(f));
+  const resultIdx = frames.findIndex((f, i) => i > execStartIdx && /Sync Complete/.test(f));
+  assert.ok(execStartIdx > previewIdx, 'confirming sync must enter the in-progress screen');
+  assert.ok(resultIdx > execStartIdx, 'completion viewer must follow the in-progress screen');
+  const execFrames = frames.slice(execStartIdx, resultIdx);
+  assert.ok(execFrames.some(f => /Pushing main to origin/.test(f)), 'sync execution should report the push phase');
+  assert.ok(execFrames.length >= 3, 'spinner should redraw repeatedly during slow sync work');
+  const spinnerGlyphs = new Set();
+  for (const frame of execFrames) {
+    const match = frame.match(/^\s*([⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]) /m);
+    if (match) spinnerGlyphs.add(match[1]);
+  }
+  assert.ok(spinnerGlyphs.size >= 2, `spinner frames should rotate during slow work (saw ${[...spinnerGlyphs].join('')})`);
+
+  // 5. Result viewer appears and the commit was actually pushed.
+  assert.match(frames[resultIdx], /Sync Complete/);
+  assert.match(text, /Committed local changes|Pushed main to origin/);
+  const localHead = runGit(['rev-parse', 'HEAD'], { cwd: repo }).stdout.trim();
+  const remoteHead = runGit(['rev-parse', 'refs/heads/main'], { cwd: bareRemote }).stdout.trim();
+  assert.equal(remoteHead, localHead);
+  assert.match(runGit(['log', '-1', '--format=%s'], { cwd: repo }).stdout, /sync\(/);
+});
+
+test('TUI sync shows a clear no-changes notice instead of an empty confirmation', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-tui-sync-empty-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+
+  await runCli(['init']);
+  await runCli(['sync']);
+  assert.equal(computeRecommendation(buildDashboardState()).action, 'update', 'clean workspace recommendation should not be sync');
+
+  const io = createScriptedTuiIO([
+    'down',    // Move from recommended update to main-menu Sync
+    'enter',   // Sync
+    'enter',   // Dismiss the read-only no-changes notice
+    'escape',  // Exit dashboard
+  ]);
+  await runCli(['tui'], { tuiIO: io, offlineUpstreamCheck: true });
+
+  const frames = io.frames;
+  const text = frames.join('\n');
+  assert.ok(frames.some(f => /Sync In Progress/.test(f) && /Loading sync preview/.test(f)), 'sync loading frame should render');
+  assert.match(text, /Sync Preview — No Changes/);
+  assert.match(text, /No changes to sync\./);
+  assert.doesNotMatch(text, /Confirm Sync — Preview/, 'empty preview must not ask for confirmation');
+});
+
+test('TUI sync shows the Action Failed viewer after a secret-blocked sync and stops the spinner', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-tui-sync-fail-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+
+  await runCli(['init']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  mkdirSync(join(repo, 'skills', 'leaky-skill'), { recursive: true });
+  writeFileSync(
+    join(repo, 'skills', 'leaky-skill', 'SKILL.md'),
+    '---\nname: leaky-skill\n---\nconst key = "AKIA1234567890ABCDEF";\n'
+  );
+
+  const io = createScriptedTuiIO([
+    'enter',   // ★ Sync local changes
+    'enter',   // Confirm single preview -> run sync (blocked by secret scan)
+    'enter',   // Dismiss Action Failed viewer
+    'escape',  // Exit dashboard
+  ]);
+  await runCli(['tui'], { tuiIO: io, offlineUpstreamCheck: true });
+
+  const frames = io.frames;
+  const text = frames.join('\n');
+  assert.ok(frames.some(f => /Sync In Progress/.test(f) && /Loading sync preview/.test(f)));
+  const previewIdx = frames.findIndex(f => /Confirm Sync — Preview/.test(f));
+  assert.ok(previewIdx >= 0);
+  assert.equal(text.includes('AKIA1234567890ABCDEF'), false, 'secret token must be redacted from TUI preview frames');
+  const failedIdx = frames.findIndex((f, i) => i > previewIdx && /Action Failed/.test(f));
+  assert.ok(failedIdx > previewIdx, 'sync failure must be reported in the Action Failed viewer');
+  assert.match(text, /Sync In Progress/);
 });
 
 test('2-step TUI setup tries clone first and only prompts inline gh auth login on GitHub auth failure, then retries seamlessly', async t => {
