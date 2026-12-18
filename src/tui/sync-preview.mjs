@@ -152,6 +152,8 @@ export function buildSyncPreviewPlan(preview, context = {}) {
     willDo.push(`Scan outgoing commits for secrets, push to ${remoteName}, and apply to your AI tools`);
   } else if (pendingApplyCount > 0) {
     willDo.push(`Apply ${pendingApplyCount} pending projection(s) to your local AI tools`);
+  } else if (preview.hasRemote) {
+    willDo.push(`Fetch/merge from ${remoteName}, push any new commits, and apply to your AI tools`);
   }
 
   const notices = [];
@@ -167,6 +169,9 @@ export function buildSyncPreviewPlan(preview, context = {}) {
   }
   if (totalConflicts > 0) {
     notices.push(`${totalConflicts} protected unmanaged conflict(s) will remain untouched.`);
+  }
+  if (!mutatesWorkspace && preview.unpushedCount === 0 && pendingApplyCount === 0 && preview.hasRemote) {
+    notices.push(`No local code changes detected — sync will still check ${remoteName} for updates from other machines.`);
   }
 
   const actionable = willDo.length > 0;

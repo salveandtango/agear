@@ -804,6 +804,44 @@ test('TUI sync shows a clear no-changes notice instead of an empty confirmation'
   assert.doesNotMatch(text, /Confirm Sync — Preview/, 'empty preview must not ask for confirmation');
 });
 
+test('TUI sync with a configured remote keeps remote fetch/merge reachable from the single preview even with a clean local diff', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-tui-sync-remote-clean-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const bareRemote = join(root, 'remote.git');
+  mkdirSync(home, { recursive: true });
+  runGit(['init', '--bare', '-b', 'main', bareRemote]);
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+
+  await runCli(['init', bareRemote]);
+  await runCli(['sync']);
+  assert.equal(computeRecommendation(buildDashboardState()).action, 'update');
+
+  const io = createScriptedTuiIO([
+    'down',    // Move from recommended update to main-menu Sync
+    'enter',   // Sync
+    'escape',  // Cancel the single preview without touching the remote
+    'escape',  // Exit dashboard
+  ]);
+  await runCli(['tui'], { tuiIO: io, offlineUpstreamCheck: true });
+
+  const text = io.frames.join('\n');
+  assert.match(text, /Confirm Sync — Preview/);
+  assert.match(text, /Fetch\/merge from origin, push any new commits, and apply to your AI tools/);
+  assert.match(text, /No local code changes detected — sync will still check origin for updates from other machines\./);
+  assert.doesNotMatch(text, /No changes to sync\./);
+});
+
 test('TUI sync shows the Action Failed viewer after a secret-blocked sync and stops the spinner', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-tui-sync-fail-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
