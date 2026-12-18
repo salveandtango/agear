@@ -108,7 +108,7 @@ function initBareRepo(dir, initialFiles = { 'README.md': '# repo\n' }) {
   }
   runGit(['add', '.'], { cwd: work });
   runGit(['commit', '-m', 'init'], { cwd: work });
-  runGit(['init', '--bare', dir]);
+  runGit(['init', '--bare', '-b', 'main', dir]);
   runGit(['push', dir, 'HEAD:refs/heads/main'], { cwd: work });
   rmSync(work, { recursive: true, force: true });
 }
