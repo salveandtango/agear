@@ -1,19 +1,19 @@
 #!/bin/sh
 # Unified one-line installer & upgrader for agear
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/progressive-2026/agear/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/salveandtango/agear/main/install.sh | sh
 # Optional: pass your skills repo (<owner/repo> or Git URL) to install + initialize in one step:
-#   curl -fsSL https://raw.githubusercontent.com/progressive-2026/agear/main/install.sh | sh -s -- <owner/repo>
+#   curl -fsSL https://raw.githubusercontent.com/salveandtango/agear/main/install.sh | sh -s -- <owner/repo>
 #
 # Optional env overrides:
-#   AGEAR_CLI_REPO   GitHub owner/repo (default: progressive-2026/agear)
+#   AGEAR_CLI_REPO   GitHub owner/repo (default: salveandtango/agear)
 #   AGEAR_CLI_DIR    Local checkout dir (default: ~/.local/share/agear-cli)
 #   AGEAR_SYNC_REPO  Skills sync repo (<owner/repo> or Git URL) to initialize right after install
 
 set -eu
 REPO_INIT="${1:-${AGEAR_SYNC_REPO:-}}"
 
-REPO_SLUG="${AGEAR_CLI_REPO:-progressive-2026/agear}"
+REPO_SLUG="${AGEAR_CLI_REPO:-salveandtango/agear}"
 if [ -n "${AGEAR_CLI_DIR:-}" ]; then
   INSTALL_DIR="$AGEAR_CLI_DIR"
 else

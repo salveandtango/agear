@@ -16,9 +16,9 @@ test('package.json and LICENSE satisfy public MIT npmjs release metadata', () =>
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.engines?.node, '>=20.0.0');
-  assert.equal(pkg.repository?.url, 'https://github.com/progressive-2026/agear.git');
-  assert.equal(pkg.homepage, 'https://github.com/progressive-2026/agear#readme');
-  assert.equal(pkg.bugs?.url, 'https://github.com/progressive-2026/agear/issues');
+  assert.equal(pkg.repository?.url, 'https://github.com/salveandtango/agear.git');
+  assert.equal(pkg.homepage, 'https://github.com/salveandtango/agear#readme');
+  assert.equal(pkg.bugs?.url, 'https://github.com/salveandtango/agear/issues');
   assert.equal(typeof pkg.description, 'string');
   assert.ok(pkg.description.length > 10);
   assert.match(pkg.description, /Agent Skills/i);

@@ -289,7 +289,7 @@ test('all CLI help screens, runtime sources, docs, and installer use agear witho
   const installSh = readFileSync(join(ROOT, 'install.sh'), 'utf8');
   assert.match(installSh, /AGEAR_CLI_REPO/);
   assert.match(installSh, /AGEAR_CLI_DIR/);
-  assert.match(installSh, /progressive-2026\/agear/);
+  assert.match(installSh, /salveandtango\/agear/);
   assert.match(installSh, /agear installer/);
   assert.match(installSh, /agear init/);
   const shCheck = spawnSync('sh', ['-n', join(ROOT, 'install.sh')], { encoding: 'utf8' });
