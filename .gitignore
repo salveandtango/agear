@@ -2,8 +2,13 @@ node_modules/
 .DS_Store
 *.tgz
 
-# Local backups and archived v1/research scratch
+# Local backups and archived v1/research scratch (root only; site/**/docs must stay tracked)
 AGENTS.md
 backups/
 legacy/
-docs/
+/docs/
+
+# Astro site (site/) — dependencies, build output, generated types
+site/node_modules/
+site/dist/
+site/.astro/

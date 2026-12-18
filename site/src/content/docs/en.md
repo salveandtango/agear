@@ -1,0 +1,216 @@
+> **Lead**: Agear keeps your AI agent skills, extensions, and bound projects in one Git repo and links them across machines and tools. This guide covers both **human workflows** (TUI, CLI, local secrets) and **AI agent integration** (companion skill, versioned JSON, semantic exit codes).
+
+---
+
+## Part 1: For Humans
+
+### 1. Requirements & Installation
+
+Agear requires **Node.js >= 20** and **Git**, with zero external npm runtime dependencies.
+
+```sh
+{{INSTALL_CMD_PRIMARY}}
+```
+
+Or run without installing globally:
+
+```sh
+{{INSTALL_CMD_ALT}}
+```
+
+Verify your environment anytime:
+
+```sh
+agear doctor
+```
+
+`agear doctor` checks your Node.js version, Git/GitHub connectivity, detected AI tools, skill target directories, bound projects, and local secret profiles.
+
+---
+
+### 2. Interactive TUI & Guided Setup
+
+Run `agear` with no arguments in any interactive terminal to launch the live TUI dashboard:
+
+```sh
+agear
+```
+
+- **First run**: Automatically opens a 2-step guided setup (`agear onboard`, alias `agear setup`) to connect your Git repo (accepts `owner/repo` shorthand or any Git URL; offers inline `gh auth login` if needed) and confirm detected AI tools.
+- **Daily control center**: View sync status, browse and search skills, extensions, and bound projects, and run sync/apply/import/remove actions.
+- **Preview before confirm**: Every mutating action in the TUI displays a clear preview (including code diff on sync) and waits for confirmation before writing. Read-only checks run immediately.
+
+---
+
+### 3. Core Model & Local Files
+
+Agear uses one editable Git workspace as the single source of truth (`~/.local/state/agear/repo` by default):
+
+```text
+~/.local/state/agear/repo/
+├── skills/<id>/              # Shared skills symlinked into configured tool directories
+├── extensions/<host>/<id>/   # Host-specific extensions (omp, pi, dsh-tui, codex, opencode)
+├── projects/<name>/          # Project-scoped skills & files copied into bound repos (bidirectional)
+├── upstreams.json            # Tracked GitHub sources for `agear update`
+└── sync.json                 # Shared sync config (e.g. explicit allowSecrets for verified fixtures)
+```
+
+Machine-local files (never committed to Git):
+
+| Path | Purpose | Override Env Var |
+| --- | --- | --- |
+| `~/.local/state/agear/repo` | Local Git sync workspace | `AGEAR_REPO` |
+| `~/.agents/skills` | Default primary skills directory | `AGEAR_SKILLS_DIR` |
+| `~/.config/agear/v2-config.json` | Tool targets, enabled hosts, and machine-local `ignoredSkills` | — |
+| `~/.config/agear/secrets.env` | Machine-local secrets (`0600` inside `0700` dir) | `AGEAR_SECRETS_FILE` |
+
+---
+
+### 4. Daily CLI Reference
+
+#### Setup & Sync
+
+| Command | What it does |
+| --- | --- |
+| `agear init <owner/repo \| git-url>` | Clone or initialize your sync repo, auto-enable detected tools, and link everything on this machine. |
+| `agear status [--no-fetch]` | Preview Git sync status, new skills to auto-add, local deletions, bound projects, and upstream updates. |
+| `agear diff [filter]` | Show unified diffs for uncommitted workspace edits and bound-project changes. |
+| `agear sync` | Auto-add new skills from managed dirs, harvest bound-project edits, scan secrets, commit, merge, push, and link locally. |
+| `agear resolve [<id> [local\|repo\|<file>\|-]]` | Inspect and resolve Git merge conflicts and unmanaged local file divergences in one place. |
+| `agear apply [--dry-run]` | Offline re-link of repo skills, extensions, and bound projects onto this machine. |
+
+#### Skills, Upstreams & Ignores
+
+| Command | What it does |
+| --- | --- |
+| `agear add <url \| owner/repo \| "npx skills add ..." \| path \| agear>` | Add skills from GitHub URLs/subpaths, pasted install commands, local folders, or install the bundled `agear` companion skill. |
+| `agear update [--check \| --sync \| --force] [id...]` | Check or pull upstream updates; skips locally modified skills unless `--force` is passed. |
+| `agear upstream [list \| import-lock \| pin <id> [commit] \| remove <id>]` | Inspect tracked upstreams, import from `~/.agents/.skill-lock.json`, or pin a merged local customization. |
+| `agear list [skills\|extensions\|projects] [query]` | List or filter managed items (aliases: `ls`, `search`, `find`). |
+| `agear ignore <id \| project/<name>/<id>>` | Keep a skill machine-local forever (`ignore --list`, `unignore <id>`). |
+| `agear remove <skill/<id> \| extension/<host>/<id> \| project/<name>[/<id>]> [--dry-run]` | Cleanly remove an asset from repo, upstreams, and local hosts (alias: `rm`). |
+
+#### Bound Projects & Configuration
+
+| Command | What it does |
+| --- | --- |
+| `agear project add <path>` | Declare a project from one path (e.g. `agear project add .`); detects `.agents/.claude/.opencode/.cursor` skill dirs automatically. |
+| `agear project [list \| targets \| rename \| unbind]` | Inspect bound projects, customize per-project skill subdirs, rename, or unbind. |
+| `agear config set tools <list>` | Pick your AI tools once (`claude,codex,opencode,cursor,omp,pi,dsh-tui,openclaw`) to derive dirs & hosts automatically. |
+| `agear doctor [--no-fetch]` | Diagnose Node.js, Git/`gh`, tool targets, skills hygiene, bound projects, and env profiles. |
+| `agear path` | Print the raw sync repo path (e.g. `cd "$(agear path)"`). |
+| `agear upgrade [--check]` | Check for or install the latest Agear CLI (alias: `self-update`). |
+
+---
+
+### 5. Local Secrets & Runtime Injection
+
+1. **Declare variable names (safe to commit)**:
+   ```sh
+   agear env add my-skill API_TOKEN 'OPTIONAL_REGION?'
+   ```
+   You can also declare `env: [API_TOKEN, OPTIONAL_REGION?]` directly in a skill's `SKILL.md` frontmatter.
+
+2. **Store values locally (never committed)**:
+   ```sh
+   agear env setup my-skill
+   ```
+   Prompts with masked terminal input and saves to `~/.config/agear/secrets.env` (`0600` permissions). `agear env set <KEY>` always rejects secret values passed as positional CLI arguments (use `--stdin` for CI).
+
+3. **Run with scoped env injection**:
+   ```sh
+   agear run --skill my-skill -- ./script.sh
+   ```
+   Skill scripts read standard environment variables (`process.env` / `os.environ`) with zero Agear SDK coupling. Agear diagnostics go to `stderr`, keeping child `stdout` clean.
+
+4. **Pre-commit secret scan**:
+   Before committing, adopting, or resolving conflicts, Agear scans changed files and blocks with exit code `3` if it finds sensitive filenames (`.env`, `.env.*`, `id_rsa`, `id_ed25519`, `credentials.json`, `device.json`, `*.pem`, `*.key`, `*.p12`, `*.pfx`) or matching token/key patterns (GitHub, OpenAI, AWS, Slack, Google, npm, private keys, URL credentials, hardcoded secrets). Verified doc fixtures can be explicitly allowlisted via an inline `agear:allow-secret` comment or `sync.json`.
+
+5. **Honest security boundary**:
+   Per-profile `agear run` reduces accidental secret exposure (Git commits, logs, shell history, unrelated child processes) and keeps configuration boundaries explicit. It is **not** a privilege isolation sandbox against an agent that can already execute arbitrary shell commands—use containers or OS sandboxing for execution isolation.
+
+---
+
+## Part 2: For AI Agents
+
+Agear is designed to be operated reliably by coding agents without fragile text scraping or accidental symlink/secret mistakes.
+
+### 1. Install the Bundled Companion Skill
+
+Install the offline companion skill directly into your synced skills library:
+
+```sh
+agear add agear
+```
+
+Any agent reading your skills directory then gets Agear's exact operating contract: when to pass `-j`, how to handle each exit code, how to resolve conflicts without overwriting local intent, and how to refactor blocked secrets safely.
+
+---
+
+### 2. Structured JSON Contract (`-j` / `--json`)
+
+Core commands (`status`, `diff`, `sync`, `resolve`, `apply`, `add`, `update`, `list`, `search`, `remove`, `env`, `config`, `doctor`, `upstream`) accept `-j` / `--json`. Non-interactive invocations never block on TTY prompts.
+
+Every JSON response uses `"schema_version": 1`:
+
+```json
+{
+  "schema_version": 1,
+  "ok": false,
+  "code": "CONFLICTS_FOUND",
+  "warnings": [],
+  "next_actions": [
+    "Inspect conflicts with `agear resolve -j`",
+    "Resolve each item, then re-run `agear sync -j`"
+  ]
+}
+```
+
+- Edit managed assets inside `$(agear path)` (or the physical paths reported in JSON) and invoke `agear` subcommands instead of manually editing symlinks or `~/.local/state/agear/v2-applied.json`.
+
+---
+
+### 3. Semantic Exit Codes
+
+| Exit Code | Constant | Meaning & Expected Agent Action |
+| --- | --- | --- |
+| `0` | `OK` | Command succeeded cleanly. |
+| `1` | `ERROR` | Runtime error, failed `doctor` check, or directory-level merge required (`DIRECTORY_MERGE_REQUIRED`). |
+| `2` | `ACTION_REQUIRED` | Paused safely for a decision or input: unresolved conflicts (`CONFLICTS_FOUND`), local deletions (`LOCAL_DELETIONS_DETECTED`), locally modified upstream skills (`UPSTREAM_LOCAL_MODIFIED`), multi-copy target divergence (`PROJECT_TARGET_CONFLICT`), or missing required env vars (`ENV_MISSING`). |
+| `3` | `SECRET_BLOCKED` | Secret scan blocked commit, adoption, or conflict resolution (`SECRET_DETECTED`). Inspect `details.findings[]` and refactor real secrets to env vars. |
+| `4` | `NOT_INITIALIZED` | Sync workspace not initialized yet; run `agear init <remote-url>` first. |
+
+---
+
+### 4. Recommended Agent Workflows
+
+#### A. Inspect & Sync Without Blocking
+1. Check local state offline: `agear status --no-fetch -j`.
+2. Sync and link: `agear sync -j`.
+3. On exit `2`:
+   - `LOCAL_DELETIONS_DETECTED` → confirm intent with the human owner, then run `agear sync --delete-removed -j` or `agear sync --restore-removed -j`.
+   - `CONFLICTS_FOUND` → inspect with `agear resolve -j`. Apply clean text merges via stdin (`agear resolve <id> - -j`), directory merges via a clean temp folder (`agear resolve <id> <merged-dir> -j`), or ask the owner before choosing `local` vs `repo` on contradictory deletions/edits. Finish with `agear sync -j`.
+
+#### B. Updating Customized Upstream Skills
+When `agear update -j` reports `UPSTREAM_LOCAL_MODIFIED` in `skippedModified[]`, Agear has preserved the user's edits. Merge upstream changes into the skill's `repoPath`, record the merged commit without overwriting local work via `agear upstream pin <id> <toCommit> -j`, then run `agear sync -j`. Use `--force` only when the user explicitly wants to discard local edits.
+
+#### C. Running Credentialed Skills Safely
+1. Check readiness (never returns secret values):
+   ```sh
+   agear env check --skill <skill-id> -j
+   ```
+2. If `ok: true` (`exit 0`), execute with `agear run --skill <skill-id> -- <cmd> [args...]`.
+3. If `code: "ENV_MISSING"` (`exit 2`), report `missingRequired` variable names and instruct the owner to run `agear env setup <profile>` in their interactive terminal. Never ask for or echo raw secret values in chat or command arguments.
+4. If `agear sync -j` exits `3` (`SECRET_DETECTED`), refactor scripts to read `process.env` / `os.environ`, declare keys via `agear env add`, ask the owner to run `agear env setup`, and re-run `agear sync -j`.
+
+---
+
+### 5. Multi-Tool Directory Derivation
+
+Set your active tools once:
+
+```sh
+agear config set tools claude,codex,opencode,cursor,omp,pi,dsh-tui,openclaw
+```
+
+Agear derives global skill directories (`skillTargets`), per-project skill subdirectories, and extension host projectors (`omp`, `pi`, `dsh-tui`, `codex`, `opencode`) automatically. Fine-tune individual targets anytime with `agear config set skillTargets +claude` or custom paths.

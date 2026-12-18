@@ -1,0 +1,113 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import CommandBox from './CommandBox.astro';
+import Demo from './Demo.astro';
+import DiffBlock from './DiffBlock.astro';
+import ComparisonBlock from './ComparisonBlock.astro';
+import InlineText from './InlineText.astro';
+import { ARCH_LABEL, INSTALL_CMD_ALT, INSTALL_CMD_PRIMARY, type Locale } from '../config';
+import { HOME_COPY } from '../content/home';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const copy = HOME_COPY[locale];
+const isEn = locale === 'en';
+---
+
+<BaseLayout route="home" locale={locale}>
+  <div class="page-container">
+    <section class="home-hero">
+      <div class="prose-col">
+        <h1>
+          {copy.hero.h1Line1}<br />
+          {copy.hero.h1Line2Before}<strong>{copy.hero.h1Line2Strong}</strong>{copy.hero.h1Line2After}
+        </h1>
+        <p class="subtitle">{copy.hero.subtitle}</p>
+        <CommandBox command={INSTALL_CMD_PRIMARY} locale={locale} />
+        <p class="install-alt">
+          {copy.hero.installNoteBefore}<code>{INSTALL_CMD_ALT}</code>{copy.hero.installNoteAfter}
+        </p>
+      </div>
+      <div class="prose-col">
+        <div class="arch">
+          <p class="eyebrow">{ARCH_LABEL[locale]}</p>
+          <pre tabindex="0"><code>{copy.hero.arch}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    {copy.sections.map((section) => (
+      <section class="home-section" id={section.id}>
+        <div class="prose-col">
+          <h2 class="section-heading">
+            <span class="section-num">{section.number}</span>{isEn ? ' ' : ''}<span class="section-sep">{section.separator}</span>{isEn ? ' ' : ''}{section.title}
+          </h2>
+          {section.paragraphs.map((paragraph) => (
+            <p><InlineText text={paragraph} /></p>
+          ))}
+          {section.command && <CommandBox command={section.command} locale={locale} />}
+        </div>
+        {section.demo && (
+          <Demo
+            slug={section.demo.slug}
+            label={section.demo.label}
+            caption={section.demo.caption}
+            placeholder={section.demo.placeholder}
+            locale={locale}
+          />
+        )}
+        {section.diff && (
+          <div class="wide-col">
+            <DiffBlock
+              lines={section.diff}
+              label={isEn ? 'Static diff preview' : '静态 diff 示意'}
+            />
+          </div>
+        )}
+        {section.comparison && (
+          <div class="wide-col">
+            <ComparisonBlock copy={section.comparison} locale={locale} />
+          </div>
+        )}
+      </section>
+    ))}
+
+    <section class="faq" aria-labelledby="faq-heading">
+      <div class="prose-col">
+        <h2 class="section-heading" id="faq-heading">{copy.faq.heading}</h2>
+        <div class="faq-list">
+          {copy.faq.items.map((item) => (
+            <details>
+              <summary><span>{item.q}</span><span class="faq-icon" aria-hidden="true"></span></summary>
+              <div class="faq-answer">
+                <p><InlineText text={item.a} /></p>
+              </div>
+            </details>
+          ))}
+        </div>
+      </div>
+    </section>
+
+    <section class="closing" aria-labelledby="closing-heading">
+      <div class="prose-col">
+        <h2 class="section-heading" id="closing-heading">{copy.closing.heading}</h2>
+        <p class="closing-sub">{copy.closing.sub}</p>
+        <CommandBox command={INSTALL_CMD_PRIMARY} locale={locale} />
+        <div class="closing-links">
+          {copy.closing.links.map((link) => (
+            <a
+              href={link.href}
+              target={link.external ? '_blank' : undefined}
+              rel={link.external ? 'noopener noreferrer' : undefined}
+            >
+              <strong>{link.label}</strong> — {link.description} <span class="link-arrow" aria-hidden="true">→</span>
+            </a>
+          ))}
+        </div>
+      </div>
+    </section>
+  </div>
+</BaseLayout>

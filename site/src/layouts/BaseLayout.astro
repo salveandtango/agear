@@ -1,0 +1,180 @@
+---
+import '../styles/global.css';
+import {
+  SITE_URL,
+  SEO,
+  OG_IMAGE,
+  FAVICON,
+  NAV_LABELS,
+  type Locale,
+  type RouteKey,
+} from '../config';
+import SiteHeader from '../components/SiteHeader.astro';
+import SiteFooter from '../components/SiteFooter.astro';
+
+interface Props {
+  route: RouteKey;
+  locale: Locale;
+}
+
+const { route, locale } = Astro.props;
+const seo = SEO[route][locale];
+const labels = NAV_LABELS[locale];
+const canonical = new URL(seo.path, SITE_URL).href;
+const enUrl = new URL(SEO[route].en.path, SITE_URL).href;
+const zhUrl = new URL(SEO[route].zh.path, SITE_URL).href;
+const ogImage = new URL(OG_IMAGE, SITE_URL).href;
+const ogLocale = locale === 'en' ? 'en_US' : 'zh_CN';
+const ogLocaleAlt = locale === 'en' ? 'zh_CN' : 'en_US';
+const ogType = route === 'docs' ? 'article' : 'website';
+---
+
+<!doctype html>
+<html lang={seo.lang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{seo.title}</title>
+    <meta name="description" content={seo.description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="alternate" hreflang="en" href={enUrl} />
+    <link rel="alternate" hreflang="zh-CN" href={zhUrl} />
+    <link rel="alternate" hreflang="x-default" href={enUrl} />
+    <link rel="icon" type="image/svg+xml" href={FAVICON} />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#faf9f6" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111110" />
+    <meta property="og:type" content={ogType} />
+    <meta property="og:site_name" content="Agear" />
+    <meta property="og:title" content={seo.title} />
+    <meta property="og:description" content={seo.description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:locale" content={ogLocale} />
+    <meta property="og:locale:alternate" content={ogLocaleAlt} />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={seo.title} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={seo.title} />
+    <meta name="twitter:description" content={seo.description} />
+    <meta name="twitter:image" content={ogImage} />
+    <meta name="twitter:image:alt" content={seo.title} />
+    <script is:inline>
+      (function () {
+        try {
+          var theme = localStorage.getItem('agear-theme');
+          if (theme === 'light' || theme === 'dark') {
+            document.documentElement.setAttribute('data-theme', theme);
+          }
+          var lang = localStorage.getItem('agear-lang');
+          if (lang === 'en' || lang === 'zh') {
+            document.documentElement.setAttribute('data-lang-pref', lang);
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">{labels.skip}</a>
+    <SiteHeader locale={locale} route={route} />
+    <main id="main">
+      <slot />
+    </main>
+    <SiteFooter locale={locale} />
+    <script>
+      const root = document.documentElement;
+      const THEME_KEY = 'agear-theme';
+      const LANG_KEY = 'agear-lang';
+      type Theme = 'auto' | 'light' | 'dark';
+
+      function readTheme(): Theme {
+        try {
+          const stored = localStorage.getItem(THEME_KEY);
+          if (stored === 'light' || stored === 'dark' || stored === 'auto') return stored;
+        } catch (e) {}
+        return 'auto';
+      }
+
+      function applyTheme(value: Theme) {
+        if (value === 'light' || value === 'dark') {
+          root.setAttribute('data-theme', value);
+        } else {
+          root.removeAttribute('data-theme');
+        }
+        document.querySelectorAll<HTMLButtonElement>('[data-theme-option]').forEach((button) => {
+          button.setAttribute('aria-pressed', String(button.dataset.themeOption === value));
+        });
+      }
+
+      let currentTheme = readTheme();
+      applyTheme(currentTheme);
+
+      document.querySelectorAll<HTMLButtonElement>('[data-theme-option]').forEach((button) => {
+        button.addEventListener('click', () => {
+          currentTheme = (button.dataset.themeOption as Theme) || 'auto';
+          try {
+            localStorage.setItem(THEME_KEY, currentTheme);
+          } catch (e) {}
+          applyTheme(currentTheme);
+        });
+      });
+
+      document.querySelectorAll<HTMLAnchorElement>('a[data-lang-switch]').forEach((link) => {
+        link.addEventListener('click', () => {
+          try {
+            localStorage.setItem(LANG_KEY, link.dataset.langSwitch || '');
+          } catch (e) {}
+        });
+      });
+
+      async function writeClipboard(text: string): Promise<boolean> {
+        try {
+          if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+            return true;
+          }
+        } catch (e) {}
+        try {
+          const area = document.createElement('textarea');
+          area.value = text;
+          area.setAttribute('readonly', '');
+          area.style.position = 'fixed';
+          area.style.top = '-1000px';
+          area.style.opacity = '0';
+          document.body.appendChild(area);
+          area.select();
+          const ok = document.execCommand('copy');
+          area.remove();
+          return ok;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      const copyTimers = new WeakMap<HTMLButtonElement, number>();
+      document.addEventListener('click', (event) => {
+        const target = event.target as HTMLElement | null;
+        const button = target?.closest<HTMLButtonElement>('button[data-copy-text]');
+        if (!button) return;
+        const text = button.dataset.copyText || '';
+        const label = button.querySelector<HTMLElement>('[data-copy-label]');
+        const idle = button.dataset.labelCopy || label?.textContent || 'Copy';
+        void writeClipboard(text).then((ok) => {
+          if (!label) return;
+          label.textContent = ok
+            ? button.dataset.labelCopied || 'Copied'
+            : button.dataset.labelFailed || 'Copy failed';
+          button.classList.toggle('is-copied', ok);
+          const previous = copyTimers.get(button);
+          if (previous) window.clearTimeout(previous);
+          const timer = window.setTimeout(() => {
+            label.textContent = idle;
+            button.classList.remove('is-copied');
+            copyTimers.delete(button);
+          }, 1800);
+          copyTimers.set(button, timer);
+        });
+      });
+    </script>
+  </body>
+</html>

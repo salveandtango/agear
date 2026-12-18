@@ -1,0 +1,39 @@
+---
+import type { ComparisonCopy } from '../content/home';
+import type { Locale } from '../config';
+
+interface Props {
+  copy: ComparisonCopy;
+  locale: Locale;
+}
+
+const { copy, locale } = Astro.props;
+
+function lineClass(line: string): string {
+  if (line.startsWith('$ ')) return 'term-prompt';
+  if (/^\s+›/.test(line)) return 'term-active';
+  return '';
+}
+---
+
+<div class="compare-grid">
+  <div class="compare-col">
+    <h3 class="compare-title">{copy.leftTitle}</h3>
+    <div class="term-block">
+      <pre tabindex="0">{copy.leftLines.map((line) => (
+        <span class:list={['term-line', lineClass(line)]}>{line}</span>
+      ))}</pre>
+    </div>
+  </div>
+  <div class="compare-col">
+    <h3 class="compare-title">
+      {copy.rightTitle}{copy.rightTitleCode && <code>{copy.rightTitleCode}</code>}{copy.rightTitleAfter}
+    </h3>
+    <div class="term-block">
+      <pre tabindex="0">{copy.rightLines.map((line) => (
+        <span class:list={['term-line', lineClass(line)]}>{line}</span>
+      ))}</pre>
+    </div>
+  </div>
+</div>
+<a class="text-cta" href={copy.ctaHref}>{copy.ctaLabel}</a>

@@ -1,0 +1,37 @@
+---
+import { GITHUB_URL, NAV_LABELS, SEO, type Locale, type RouteKey } from '../config';
+
+interface Props {
+  locale: Locale;
+  route: RouteKey;
+}
+
+const { locale, route } = Astro.props;
+const labels = NAV_LABELS[locale];
+const seo = SEO[route][locale];
+const homeHref = locale === 'en' ? '/' : '/zh/';
+const docsHref = locale === 'en' ? '/docs' : '/zh/docs';
+const altLocale = locale === 'en' ? 'zh' : 'en';
+const themeLabel = locale === 'en' ? 'Color theme' : '配色主题';
+---
+
+<header class="site-header">
+  <div class="site-header-inner">
+    <a class="wordmark" href={homeHref} aria-label={locale === 'en' ? 'Agear home' : 'Agear 首页'}>agear</a>
+    <nav class="site-nav" aria-label={locale === 'en' ? 'Primary' : '主导航'}>
+      <a href={docsHref} aria-current={route === 'docs' ? 'page' : undefined}>{labels.docs}</a>
+      <a href={GITHUB_URL} target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a
+        href={seo.altPath}
+        hreflang={seo.altLang}
+        lang={seo.altLang}
+        data-lang-switch={altLocale}
+      >{labels.switchTo}</a>
+      <div class="theme-toggle" role="group" aria-label={themeLabel}>
+        <button type="button" data-theme-option="auto" aria-pressed="true">Auto</button>
+        <button type="button" data-theme-option="light" aria-pressed="false">Light</button>
+        <button type="button" data-theme-option="dark" aria-pressed="false">Dark</button>
+      </div>
+    </nav>
+  </div>
+</header>

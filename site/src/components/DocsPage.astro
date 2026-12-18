@@ -1,0 +1,143 @@
+---
+import { getEntry, render } from 'astro:content';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { DOCS_H1, NAV_LABELS, type Locale } from '../config';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const labels = NAV_LABELS[locale];
+const entry = await getEntry('docs', locale);
+if (!entry) throw new Error(`Missing docs content for locale "${locale}"`);
+const { Content, headings } = await render(entry);
+const toc = headings
+  .filter((heading) => heading.depth === 2 || heading.depth === 3)
+  .map((heading) => ({
+    depth: heading.depth,
+    slug: heading.slug,
+    text: heading.text.replace(/`/g, ''),
+  }));
+const tocAria = locale === 'en' ? 'Table of contents' : '目录';
+---
+
+<BaseLayout route="docs" locale={locale}>
+  <div class="docs-shell">
+    <aside class="docs-sidebar">
+      <nav class="toc" aria-label={tocAria}>
+        <p class="toc-title">{labels.contents}</p>
+        <ol class="toc-list">
+          {toc.map((item) => (
+            <li class:list={['toc-item', `toc-depth-${item.depth}`]}>
+              <a href={`#${item.slug}`}>{item.text}</a>
+            </li>
+          ))}
+        </ol>
+      </nav>
+    </aside>
+    <div class="docs-main">
+      <details class="toc-mobile">
+        <summary><span>{labels.contents}</span><span class="toc-icon" aria-hidden="true"></span></summary>
+        <nav aria-label={tocAria}>
+          <ol class="toc-list">
+            {toc.map((item) => (
+              <li class:list={['toc-item', `toc-depth-${item.depth}`]}>
+                <a href={`#${item.slug}`}>{item.text}</a>
+              </li>
+            ))}
+          </ol>
+        </nav>
+      </details>
+      <article class="docs-content">
+        <h1 class="docs-title">{DOCS_H1[locale]}</h1>
+        <Content />
+      </article>
+    </div>
+  </div>
+</BaseLayout>
+
+<script>
+  const root = document.documentElement;
+  const isZh = (root.getAttribute('lang') || '').startsWith('zh');
+  const labels = isZh
+    ? { copy: '复制', copied: '已复制', failed: '复制失败' }
+    : { copy: 'Copy', copied: 'Copied', failed: 'Copy failed' };
+  const article = document.querySelector<HTMLElement>('.docs-content');
+
+  if (article) {
+    article.querySelectorAll<HTMLPreElement>('pre').forEach((pre) => {
+      if (pre.closest('.cmd-box')) return;
+      const code = pre.querySelector('code');
+      const text = (code?.textContent ?? pre.textContent ?? '').replace(/\n+$/, '');
+      if (!text.trim()) return;
+      const box = document.createElement('div');
+      box.className = 'cmd-box docs-code-box';
+      pre.parentNode?.insertBefore(box, pre);
+      box.appendChild(pre);
+      pre.tabIndex = 0;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'copy-btn';
+      button.dataset.copyText = text;
+      button.dataset.labelCopy = labels.copy;
+      button.dataset.labelCopied = labels.copied;
+      button.dataset.labelFailed = labels.failed;
+      const label = document.createElement('span');
+      label.dataset.copyLabel = '';
+      label.setAttribute('aria-live', 'polite');
+      label.textContent = labels.copy;
+      button.appendChild(label);
+      box.appendChild(button);
+    });
+
+    article.querySelectorAll<HTMLTableElement>('table').forEach((table) => {
+      if (table.parentElement?.classList.contains('table-scroll')) return;
+      const wrap = document.createElement('div');
+      wrap.className = 'table-scroll';
+      wrap.tabIndex = 0;
+      wrap.setAttribute('role', 'region');
+      wrap.setAttribute('aria-label', isZh ? '可横向滚动的表格' : 'Scrollable table');
+      table.parentNode?.insertBefore(wrap, table);
+      wrap.appendChild(table);
+    });
+  }
+
+  const headings = Array.from(
+    document.querySelectorAll<HTMLElement>('.docs-content h2[id], .docs-content h3[id]'),
+  );
+  const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('.toc-list a'));
+  const mobileToc = document.querySelector<HTMLDetailsElement>('.toc-mobile');
+  let ticking = false;
+
+  function updateToc() {
+    ticking = false;
+    let currentId = '';
+    for (const heading of headings) {
+      if (heading.getBoundingClientRect().top <= 120) currentId = heading.id;
+      else break;
+    }
+    links.forEach((link) => {
+      const target = decodeURIComponent((link.getAttribute('href') || '').replace(/^#/, ''));
+      if (currentId && target === currentId) link.setAttribute('aria-current', 'true');
+      else link.removeAttribute('aria-current');
+    });
+  }
+
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (ticking) return;
+      ticking = true;
+      window.requestAnimationFrame(updateToc);
+    },
+    { passive: true },
+  );
+  updateToc();
+
+  mobileToc?.querySelectorAll('a').forEach((link) => {
+    link.addEventListener('click', () => {
+      mobileToc.open = false;
+    });
+  });
+</script>

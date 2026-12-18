@@ -1,0 +1,20 @@
+{
+  "name": "agear-site",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Static marketing and documentation site for Agear (Astro, zero client framework).",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/markdown-remark": "7.2.0",
+    "asciinema-player": "3.19.0",
+    "astro": "6.4.8"
+  },
+  "engines": {
+    "node": ">=20.19.1"
+  }
+}

@@ -1,0 +1,29 @@
+---
+interface Props {
+  lines: string[];
+  label: string;
+}
+
+const { lines, label } = Astro.props;
+
+function lineClass(line: string): string {
+  if (line.startsWith('+++') || line.startsWith('---')) return 'diff-file';
+  if (line.startsWith('@@')) return 'diff-hunk';
+  if (line.startsWith('+')) return 'diff-add';
+  if (line.startsWith('-')) return 'diff-del';
+  if (
+    line.startsWith('Sync preview') ||
+    line.startsWith('同步预览') ||
+    line.startsWith('Press Enter') ||
+    line.startsWith('按 Enter')
+  ) {
+    return 'diff-meta';
+  }
+  if (/^\s+[+~]\s/.test(line)) return 'diff-summary';
+  return 'diff-ctx';
+}
+---
+
+<pre class="diff-block" aria-label={label} tabindex="0">{lines.map((line) => (
+  <span class:list={['diff-line', lineClass(line)]}>{line}</span>
+))}</pre>

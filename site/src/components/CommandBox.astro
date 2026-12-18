@@ -1,0 +1,23 @@
+---
+import { NAV_LABELS, type Locale } from '../config';
+
+interface Props {
+  command: string;
+  locale: Locale;
+}
+
+const { command, locale } = Astro.props;
+const labels = NAV_LABELS[locale];
+---
+
+<div class="cmd-box">
+  <pre tabindex="0"><code>{command}</code></pre>
+  <button
+    type="button"
+    class="copy-btn"
+    data-copy-text={command}
+    data-label-copy={labels.copy}
+    data-label-copied={labels.copied}
+    data-label-failed={labels.copyFailed}
+  ><span data-copy-label aria-live="polite">{labels.copy}</span></button>
+</div>

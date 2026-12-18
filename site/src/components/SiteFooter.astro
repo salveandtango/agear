@@ -1,0 +1,19 @@
+---
+import type { Locale } from '../config';
+import { HOME_COPY } from '../content/home';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const items = HOME_COPY[locale].closing.footer;
+---
+
+<footer class="site-footer">
+  <p class="site-footer-inner">
+    {items.map((item, index) => (
+      <>{index > 0 && <span class="footer-sep"> · </span>}<span>{item}</span></>
+    ))}
+  </p>
+</footer>

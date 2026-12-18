@@ -1,0 +1,298 @@
+---
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import 'asciinema-player/dist/bundle/asciinema-player.css';
+import { DEMO_UI_LABELS, RECORDINGS_BASE, type Locale } from '../config';
+import type { DemoLine } from '../content/home';
+
+interface Props {
+  slug: string;
+  label: string;
+  caption: string;
+  placeholder: DemoLine[];
+  locale: Locale;
+}
+
+const { slug, label, caption, placeholder, locale } = Astro.props;
+const labels = DEMO_UI_LABELS[locale];
+
+// Assets are looked up at build time: dropping files into site/public/recordings/
+// automatically enables the player / posters / mobile keyframes on the next build.
+const recordingsDir = resolve(process.cwd(), 'public', 'recordings');
+const castUrl = `${RECORDINGS_BASE}/${slug}.cast`;
+const hasCast = existsSync(resolve(recordingsDir, `${slug}.cast`));
+const posterLightUrl = `${RECORDINGS_BASE}/${slug}.poster-light.png`;
+const posterDarkUrl = `${RECORDINGS_BASE}/${slug}.poster-dark.png`;
+const hasPosterLight = existsSync(resolve(recordingsDir, `${slug}.poster-light.png`));
+const hasPosterDark = existsSync(resolve(recordingsDir, `${slug}.poster-dark.png`));
+const hasPoster = hasPosterLight || hasPosterDark;
+const mobileFrames = [1, 2, 3]
+  .filter((index) => existsSync(resolve(recordingsDir, `${slug}.mobile-${index}.png`)))
+  .map((index) => ({ url: `${RECORDINGS_BASE}/${slug}.mobile-${index}.png`, index }));
+const hasMobile = mobileFrames.length > 0;
+const frameHeader = `${slug}.cast · 86×24`;
+---
+
+<figure
+  class="demo"
+  data-demo
+  data-locale={locale}
+  data-cast={hasCast ? castUrl : undefined}
+  data-has-poster={hasPoster ? 'true' : 'false'}
+  data-has-mobile={hasMobile ? 'true' : 'false'}
+  data-label-replay={labels.replay}
+  data-label-play={labels.play}
+>
+  <div class="demo-desktop" data-demo-desktop>
+    <div class="demo-frame">
+      <div class="demo-placeholder" data-demo-placeholder>
+        <div class="demo-placeholder-head">
+          <span>{frameHeader}</span>
+          <span>{labels.preview}</span>
+        </div>
+        <div class="demo-placeholder-body">
+          <pre tabindex="0">{placeholder.map((line) => (
+            <span class:list={['demo-line', line.tone ? `tone-${line.tone}` : '']}>{line.text}</span>
+          ))}</pre>
+        </div>
+      </div>
+
+      {hasCast && (
+        <>
+          <div class="demo-player-wrap" data-demo-player hidden>
+            <div class="demo-player-mount" data-demo-player-mount></div>
+          </div>
+          {hasPoster && (
+            <div class="demo-poster" data-demo-poster hidden>
+              {hasPosterLight && hasPosterDark ? (
+                <>
+                  <img class="poster-light" src={posterLightUrl} alt="" decoding="async" />
+                  <img class="poster-dark" src={posterDarkUrl} alt="" decoding="async" />
+                </>
+              ) : (
+                <img
+                  class="poster-single"
+                  src={hasPosterLight ? posterLightUrl : posterDarkUrl}
+                  alt=""
+                  decoding="async"
+                />
+              )}
+            </div>
+          )}
+          <button type="button" class="demo-play" data-demo-play hidden>{labels.play}</button>
+          <button type="button" class="demo-replay" data-demo-replay hidden>{labels.replay}</button>
+        </>
+      )}
+    </div>
+  </div>
+
+  {hasMobile && (
+    <div class="demo-mobile" data-demo-mobile>
+      {mobileFrames.map((frame, index) => (
+        <figure class="demo-keyframe" data-demo-keyframe>
+          <img
+            src={frame.url}
+            alt={`${label} (${index + 1}/${mobileFrames.length}) — ${caption}`}
+            loading="lazy"
+            decoding="async"
+          />
+          <figcaption class="demo-keyframe-fallback">{labels.preview}</figcaption>
+        </figure>
+      ))}
+    </div>
+  )}
+
+  <figcaption class="demo-caption">
+    <span class="demo-caption-label">{label}</span>
+    <span>{caption}</span>
+  </figcaption>
+</figure>
+
+<script>
+  import type { Player } from 'asciinema-player';
+
+  type PlayerModule = typeof import('asciinema-player');
+  let playerModulePromise: Promise<PlayerModule> | null = null;
+  function loadPlayerModule(): Promise<PlayerModule> {
+    if (!playerModulePromise) playerModulePromise = import('asciinema-player');
+    return playerModulePromise;
+  }
+
+  const silentLogger = {
+    log() {},
+    debug() {},
+    info() {},
+    warn() {},
+    error() {},
+  };
+
+  function isValidAsciicast(text: string): boolean {
+    const lines = text.split(/\r?\n/).filter((line) => line.length > 0);
+    if (lines.length === 0) return false;
+    let header: Record<string, any>;
+    try {
+      header = JSON.parse(lines[0]);
+    } catch {
+      return false;
+    }
+    const v2 =
+      header &&
+      header.version === 2 &&
+      Number.isInteger(header.width) &&
+      Number.isInteger(header.height);
+    const v3 =
+      header &&
+      header.version === 3 &&
+      header.term &&
+      Number.isInteger(header.term.cols) &&
+      Number.isInteger(header.term.rows);
+    if (!v2 && !v3) return false;
+    for (let i = 1; i < lines.length; i += 1) {
+      try {
+        const event = JSON.parse(lines[i]);
+        if (!Array.isArray(event) || typeof event[0] !== 'number' || typeof event[1] !== 'string') {
+          return false;
+        }
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const desktopQuery = window.matchMedia('(min-width: 720px)');
+
+  function initDemo(root: HTMLElement) {
+    const castUrl = root.dataset.cast;
+    const mobileFrames = Array.from(root.querySelectorAll<HTMLElement>('[data-demo-keyframe]'));
+
+    // Mobile keyframes: if every image fails to load, fall back to the terminal placeholder.
+    if (mobileFrames.length > 0) {
+      const markMissing = (frame: HTMLElement) => {
+        frame.classList.add('is-missing');
+        const remaining = mobileFrames.filter((item) => !item.classList.contains('is-missing'));
+        if (remaining.length === 0) root.dataset.hasMobile = 'false';
+      };
+      mobileFrames.forEach((frame) => {
+        const img = frame.querySelector('img');
+        if (!img) {
+          markMissing(frame);
+          return;
+        }
+        img.addEventListener('error', () => markMissing(frame), { once: true });
+        if (img.complete && img.naturalWidth === 0) markMissing(frame);
+      });
+    }
+
+    if (!castUrl) return;
+
+    const wrap = root.querySelector<HTMLElement>('[data-demo-player]');
+    const mount = root.querySelector<HTMLElement>('[data-demo-player-mount]');
+    const placeholder = root.querySelector<HTMLElement>('[data-demo-placeholder]');
+    const poster = root.querySelector<HTMLElement>('[data-demo-poster]');
+    const playButton = root.querySelector<HTMLButtonElement>('[data-demo-play]');
+    const replayButton = root.querySelector<HTMLButtonElement>('[data-demo-replay]');
+    if (!wrap || !mount || !placeholder) return;
+
+    const hasPoster = root.dataset.hasPoster === 'true';
+    let player: Player | null = null;
+    let initializing = false;
+    let entered = false;
+    let sawViewport = false;
+
+    function showPlaceholder() {
+      placeholder!.hidden = false;
+      wrap!.hidden = true;
+      if (poster) poster.hidden = true;
+      if (playButton) playButton.hidden = true;
+      if (replayButton) replayButton.hidden = true;
+    }
+
+    async function createPlayer(autoPlay: boolean): Promise<boolean> {
+      if (player) return true;
+      if (initializing) return false;
+      initializing = true;
+      try {
+        const response = await fetch(castUrl, { cache: 'no-cache' });
+        if (!response.ok) throw new Error('cast unavailable');
+        const castText = await response.text();
+        if (!isValidAsciicast(castText)) throw new Error('invalid cast');
+        const module = await loadPlayerModule();
+        wrap!.hidden = false;
+        const created = module.create(
+          { data: castText, parser: 'asciicast' },
+          mount!,
+          {
+            cols: 86,
+            rows: 24,
+            autoPlay,
+            loop: false,
+            preload: true,
+            fit: 'both',
+            controls: false,
+            terminalFontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+            logger: silentLogger,
+          },
+        );
+        player = created;
+        created.addEventListener('ended', () => {
+          if (replayButton) replayButton.hidden = false;
+        });
+        placeholder!.hidden = true;
+        if (poster) poster.hidden = true;
+        if (playButton) playButton.hidden = true;
+        if (replayButton) replayButton.hidden = false;
+        return true;
+      } catch {
+        showPlaceholder();
+        return false;
+      } finally {
+        initializing = false;
+      }
+    }
+
+    function enterDesktop() {
+      if (entered || !desktopQuery.matches) return;
+      entered = true;
+      if (reducedMotionQuery.matches) {
+        if (poster && hasPoster) poster.hidden = false;
+        if (playButton) playButton.hidden = false;
+        return;
+      }
+      void createPlayer(true);
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        sawViewport = true;
+        if (desktopQuery.matches) enterDesktop();
+      },
+      { rootMargin: '200px' },
+    );
+    observer.observe(root);
+
+    desktopQuery.addEventListener('change', () => {
+      if (desktopQuery.matches) {
+        if (sawViewport) enterDesktop();
+      } else if (player) {
+        void player.pause();
+      }
+    });
+
+    playButton?.addEventListener('click', () => {
+      void createPlayer(true);
+    });
+
+    replayButton?.addEventListener('click', () => {
+      if (!player) return;
+      void Promise.resolve(player.seek(0))
+        .then(() => player?.play())
+        .catch(() => {});
+    });
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-demo]').forEach((root) => initDemo(root));
+</script>

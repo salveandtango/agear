@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://agear.cc/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://agear.cc/"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://agear.cc/zh/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://agear.cc/"/>
+  </url>
+  <url>
+    <loc>https://agear.cc/zh/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://agear.cc/"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://agear.cc/zh/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://agear.cc/"/>
+  </url>
+  <url>
+    <loc>https://agear.cc/docs</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://agear.cc/docs"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://agear.cc/zh/docs"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://agear.cc/docs"/>
+  </url>
+  <url>
+    <loc>https://agear.cc/zh/docs</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://agear.cc/docs"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://agear.cc/zh/docs"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://agear.cc/docs"/>
+  </url>
+</urlset>
