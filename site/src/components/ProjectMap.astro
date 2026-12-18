@@ -1,0 +1,62 @@
+---
+import type { Locale } from '../config';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const isEn = locale === 'en';
+const fmt = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/`([^`]+)`/g, '<code>$1</code>');
+
+const copy = {
+  en: {
+    leftTitle: 'In your sync repo',
+    rightTitle: 'In the bound local project',
+    left: `<span class="t-blue">projects/web-app/</span>
+├── <span class="t-hl">skills/</span>
+│   └── api-guard/SKILL.md
+└── AGENTS.md`,
+    right: `<span class="t-blue">~/code/web-app/</span>
+├── <span class="t-hl">.agents/skills/</span>
+│   └── api-guard/SKILL.md
+├── .claude/skills/         <span class="t-dim"># optional subdirs</span>
+└── AGENTS.md`,
+    caption:
+      '`agear project add .` detects `.agents/.claude/.opencode/.cursor` skill directories and imports existing skills. The repo copy is projected into the workspace; one-sided local edits are harvested back on the next `agear sync`, new local skill folders are adopted automatically, and conflicting edits pause with a diff. Customize subdirs with `agear project targets <name> .agents/skills,docs/skills`.',
+  },
+  zh: {
+    leftTitle: '同步仓库里的项目',
+    rightTitle: '本机绑定的项目目录',
+    left: `<span class="t-blue">projects/web-app/</span>
+├── <span class="t-hl">skills/</span>
+│   └── api-guard/SKILL.md
+└── AGENTS.md`,
+    right: `<span class="t-blue">~/code/web-app/</span>
+├── <span class="t-hl">.agents/skills/</span>
+│   └── api-guard/SKILL.md
+├── .claude/skills/         <span class="t-dim"># 可自定义子目录</span>
+└── AGENTS.md`,
+    caption:
+      '`agear project add .` 会自动识别 `.agents/.claude/.opencode/.cursor` 技能目录并导入已有技能。仓库里的副本会投影进项目工作区；下次 `agear sync` 会把单侧的本地修改回采回仓库，本地新增的技能文件夹会自动纳入，冲突修改则暂停并展示 diff。子目录可用 `agear project targets <name> .agents/skills,docs/skills` 自定义。',
+  },
+}[isEn ? 'en' : 'zh'];
+---
+
+<figure class="diagram project-diagram">
+  <div class="diagram-grid">
+    <div class="diagram-panel">
+      <p class="diagram-kicker">{copy.leftTitle}</p>
+      <pre tabindex="0"><code set:html={copy.left}></code></pre>
+    </div>
+    <div class="diagram-arrow project-arrows" aria-hidden="true">
+      <span>→</span>
+      <span>←</span>
+    </div>
+    <div class="diagram-panel">
+      <p class="diagram-kicker">{copy.rightTitle}</p>
+      <pre tabindex="0"><code set:html={copy.right}></code></pre>
+    </div>
+  </div>
+  <figcaption class="diagram-caption" set:html={fmt(copy.caption)} />
+</figure>

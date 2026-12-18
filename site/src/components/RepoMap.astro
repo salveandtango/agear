@@ -1,0 +1,82 @@
+---
+import type { Locale } from '../config';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const isEn = locale === 'en';
+
+const copy = {
+  en: {
+    leftTitle: 'Your Git repo · single source of truth',
+    rightTitle: 'Projected onto this machine',
+    left: `<span class="t-blue">~/.local/state/agear/repo/</span>
+├── <span class="t-hl">skills/</span>
+│   ├── deploy/SKILL.md
+│   └── code-review/SKILL.md
+├── <span class="t-hl">extensions/</span>
+│   └── pi/status-bar/
+└── <span class="t-hl">projects/</span>
+    └── web-app/
+        ├── skills/api-guard/SKILL.md
+        └── AGENTS.md`,
+    right: `<span class="t-dim"># shared skills → symlinks</span>
+~/.agents/skills/deploy → repo/skills/deploy
+~/.claude/skills/deploy → repo/skills/deploy
+~/.config/opencode/skills/deploy → repo/skills/deploy
+
+<span class="t-dim"># host extensions → links</span>
+extensions/pi/status-bar → Pi extension host
+
+<span class="t-dim"># bound project → in-workspace copy</span>
+~/code/web-app/.agents/skills/ ⇄ repo/projects/web-app/`,
+    caption:
+      'Shared skills are symlinked into each tool directory; project-scoped items are copied into bound projects and synced both ways. The repo is plain Git—inspect diffs, commit, or branch whenever you like.',
+  },
+  zh: {
+    leftTitle: '你的 Git 仓库 · 唯一事实源',
+    rightTitle: '投影到本机各处',
+    left: `<span class="t-blue">~/.local/state/agear/repo/</span>
+├── <span class="t-hl">skills/</span>
+│   ├── deploy/SKILL.md
+│   └── code-review/SKILL.md
+├── <span class="t-hl">extensions/</span>
+│   └── pi/status-bar/
+└── <span class="t-hl">projects/</span>
+    └── web-app/
+        ├── skills/api-guard/SKILL.md
+        └── AGENTS.md`,
+    right: `<span class="t-dim"># 共享技能 → 符号链接</span>
+~/.agents/skills/deploy → repo/skills/deploy
+~/.claude/skills/deploy → repo/skills/deploy
+~/.config/opencode/skills/deploy → repo/skills/deploy
+
+<span class="t-dim"># 宿主扩展 → 链接</span>
+extensions/pi/status-bar → Pi 扩展宿主
+
+<span class="t-dim"># 绑定项目 → 工作区副本</span>
+~/code/web-app/.agents/skills/ ⇄ repo/projects/web-app/`,
+    caption:
+      '共享技能以符号链接挂到各工具目录；项目专属内容以副本写入绑定项目并双向同步。整个仓库就是普通 Git，可随时看 diff、提交或切分支。',
+  },
+}[isEn ? 'en' : 'zh'];
+---
+
+<figure class="diagram repo-diagram">
+  <div class="diagram-grid">
+    <div class="diagram-panel">
+      <p class="diagram-kicker">{copy.leftTitle}</p>
+      <pre tabindex="0"><code set:html={copy.left}></code></pre>
+    </div>
+    <div class="diagram-arrow" aria-hidden="true">
+      <span>→</span>
+    </div>
+    <div class="diagram-panel">
+      <p class="diagram-kicker">{copy.rightTitle}</p>
+      <pre tabindex="0"><code set:html={copy.right}></code></pre>
+    </div>
+  </div>
+  <figcaption class="diagram-caption">{copy.caption}</figcaption>
+</figure>

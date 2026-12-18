@@ -1,0 +1,138 @@
+---
+import type { Locale } from '../config';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const isEn = locale === 'en';
+
+const copy = {
+  en: {
+    commandLabel: 'Command',
+    stepsLabel: 'What actually happens',
+    rows: [
+      {
+        command: 'agear init <repo>',
+        steps: ['Clone or init workspace', 'detect installed tools', 'enable skill dirs & extension hosts', 'apply projections'],
+      },
+      {
+        command: 'agear add <source>',
+        steps: ['Fetch skill', 'copy into repo/skills/<id>', 'record source in upstreams.json', 'link into every tool dir'],
+      },
+      {
+        command: 'agear update',
+        steps: ['Check tracked upstreams', 'skip locally modified skills', 'pull newer versions', 'apply'],
+      },
+      {
+        command: 'agear project add .',
+        steps: ['Detect project skill dirs', 'import into repo/projects/<name>/skills', 'copy into the bound project'],
+      },
+      {
+        command: 'agear sync',
+        steps: ['Adopt new', 'harvest project edits', 'secret scan', 'commit', 'fetch & merge', 'push', 'apply'],
+      },
+      {
+        command: 'agear status / diff',
+        steps: ['Read-only preview', 'Git state, adoptions, deletions, project edits, upstream updates, diffs'],
+      },
+      {
+        command: 'agear apply',
+        steps: ['Re-project repo skills, extensions, and bound projects', 'optional --dry-run'],
+      },
+      {
+        command: 'agear env add / setup',
+        steps: ['Declare variable names in env-profiles.json', 'masked TTY input', 'save values to ~/.config/agear/secrets.env (0600)'],
+      },
+      {
+        command: 'agear run --skill <id>',
+        steps: ['Resolve declared env profile', 'inject only those variables into this child process', 'script reads standard env vars'],
+      },
+      {
+        command: 'agear resolve',
+        steps: ['Inspect and merge Git or projection conflicts', 'check conflict markers & secrets before writing'],
+      },
+      {
+        command: 'agear doctor',
+        steps: ['Check Node.js, Git/gh, hosts, skill targets, projects, env', 'print actionable fixes'],
+      },
+    ],
+  },
+  zh: {
+    commandLabel: '命令',
+    stepsLabel: '背后实际执行的事',
+    rows: [
+      {
+        command: 'agear init <repo>',
+        steps: ['克隆或初始化工作区', '识别本机已安装工具', '启用技能目录与扩展宿主', '应用到本机'],
+      },
+      {
+        command: 'agear add <source>',
+        steps: ['拉取技能', '复制进 repo/skills/<id>', '在 upstreams.json 记录来源', '链接到各工具目录'],
+      },
+      {
+        command: 'agear update',
+        steps: ['检查已追踪的上游', '跳过本地改过的技能', '拉取新版本', '重新应用'],
+      },
+      {
+        command: 'agear project add .',
+        steps: ['识别项目技能目录', '导入 repo/projects/<name>/skills', '复制进绑定的本地项目'],
+      },
+      {
+        command: 'agear sync',
+        steps: ['自动纳入新技能', '回采项目改动', '密钥扫描', '提交', '拉取合并', '推送', '应用'],
+      },
+      {
+        command: 'agear status / diff',
+        steps: ['只读预览', 'Git 状态、待纳入、本地删除、项目改动、上游更新与 diff'],
+      },
+      {
+        command: 'agear apply',
+        steps: ['把仓库中的技能、扩展与绑定项目重新投影到本机', '可选 --dry-run'],
+      },
+      {
+        command: 'agear env add / setup',
+        steps: ['在 env-profiles.json 声明变量名', '掩码 TTY 输入', '保存值到 ~/.config/agear/secrets.env（0600）'],
+      },
+      {
+        command: 'agear run --skill <id>',
+        steps: ['解析声明的环境变量配置', '只把这些变量注入当前子进程', '脚本读取标准环境变量'],
+      },
+      {
+        command: 'agear resolve',
+        steps: ['查看并解决 Git 或投影冲突', '落盘前检查冲突标记与密钥'],
+      },
+      {
+        command: 'agear doctor',
+        steps: ['检查 Node.js、Git/gh、宿主、技能目录、项目与凭证', '给出可操作的修复建议'],
+      },
+    ],
+  },
+}[isEn ? 'en' : 'zh'];
+---
+
+<figure class="diagram command-diagram">
+  <div class="command-table-wrap">
+    <table class="command-table">
+      <thead>
+        <tr>
+          <th scope="col">{copy.commandLabel}</th>
+          <th scope="col">{copy.stepsLabel}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {copy.rows.map((row) => (
+          <tr>
+            <td><code>{row.command}</code></td>
+            <td>
+              <ol class="flow-chips">
+                {row.steps.map((step) => <li>{step}</li>)}
+              </ol>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+</figure>

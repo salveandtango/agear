@@ -75,6 +75,29 @@ export const FILMS: Record<string, FilmScene> = {
     ],
   },
 
+  projects: {
+    id: 'projects',
+    steps: [
+      { type: 'type', prompt: '~/code/my-app $ ', text: 'agear project add .', speed: 40 },
+      { type: 'pause', ms: 140 },
+      { type: 'line', html: '<span class="t-ok">✓ Configured project "my-app" → ~/code/my-app</span>' },
+      { type: 'line', html: '<span class="t-dim">  Skill dirs: .agents/skills (custom)</span>' },
+      { type: 'line', html: '<span class="t-ok">✓ Imported 1 skill(s) into repo/projects/my-app/skills:</span> api-guard' },
+      { type: 'line', html: '<span class="t-ok">✓ Projected 1 managed project item(s) into ~/code/my-app.</span>' },
+      { type: 'pause', ms: 420 },
+      { type: 'line', html: '' },
+      { type: 'line', html: '<span class="t-dim"># edit api-guard locally, or add a new skill folder in .agents/skills/</span>' },
+      { type: 'type', prompt: '~/code/my-app $ ', text: 'agear sync', speed: 44 },
+      { type: 'spin', text: 'Checking bound projects for local edits…', ms: 620 },
+      { type: 'line', html: '<span class="t-ok">✓ Adopted 1 new skill(s):</span> project/my-app/release-check' },
+      { type: 'line', html: '<span class="t-ok">✓ Harvested local project edits:</span> project/my-app/skill/api-guard' },
+      { type: 'line', html: '<span class="t-ok">✓ Committed local changes:</span> project/my-app' },
+      { type: 'line', html: '<span class="t-ok">✓ Pushed main to origin.</span>' },
+      { type: 'line', html: '<span class="t-ok">✓ Applied workspace projection:</span>' },
+      { type: 'line', html: '  project/my-app/skill/release-check: copy' },
+    ],
+  },
+
   sync: {
     id: 'sync',
     steps: [

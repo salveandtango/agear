@@ -2,6 +2,10 @@
 import BaseLayout from '../layouts/BaseLayout.astro';
 import CommandBox from './CommandBox.astro';
 import CodeDemo from './CodeDemo.astro';
+import RepoMap from './RepoMap.astro';
+import ProjectMap from './ProjectMap.astro';
+import SyncPipeline from './SyncPipeline.astro';
+import CommandFlow from './CommandFlow.astro';
 import InlineText from './InlineText.astro';
 import { ARCH_LABEL, INSTALL_CMD_ALT, INSTALL_CMD_PRIMARY, type Locale } from '../config';
 import { HOME_COPY } from '../content/home';
@@ -57,7 +61,11 @@ const isEn = locale === 'en';
             <p><InlineText text={paragraph} /></p>
           ))}
         </div>
-        <CodeDemo sceneId={section.id} locale={locale} />
+        {section.visual === 'repoMap' && <RepoMap locale={locale} />}
+        {section.visual === 'projectMap' && <ProjectMap locale={locale} />}
+        {section.visual === 'syncPipeline' && <SyncPipeline locale={locale} />}
+        {section.visual === 'commandFlow' && <CommandFlow locale={locale} />}
+        {section.film && <CodeDemo sceneId={section.film} locale={locale} />}
       </section>
     ))}
 

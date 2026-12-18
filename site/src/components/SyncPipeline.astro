@@ -1,0 +1,99 @@
+---
+import type { Locale } from '../config';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const isEn = locale === 'en';
+const fmt = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/`([^`]+)`/g, '<code>$1</code>');
+
+const copy = {
+  en: {
+    pipelineLabel: 'What `agear sync` executes',
+    steps: [
+      { label: 'Adopt', detail: 'new skills from managed dirs → repo/skills/<id>' },
+      { label: 'Harvest', detail: 'one-sided local project edits → repo/projects/<name>' },
+      { label: 'Secret scan', detail: 'block .env, tokens, keys (exit 3)' },
+      { label: 'Commit', detail: 'local workspace changes' },
+      { label: 'Fetch & merge', detail: 'diff3 auto-merge; conflict pauses (exit 2)' },
+      { label: 'Push', detail: 'to origin/<branch>' },
+      { label: 'Apply', detail: 'symlink/copy skills, extensions, projects' },
+    ],
+    guardLabel: 'When sync pauses instead of guessing',
+    guards: [
+      {
+        title: 'Merge conflict',
+        body: 'Overlapping edits stop with exit 2 and a clear code diff. Resolve with `agear resolve`, or edit the files and run `agear sync` again.',
+      },
+      {
+        title: 'Local deletion',
+        body: 'Deleting a skill locally never resurrects it silently. Choose `--delete-removed` to remove it from the repo or `--restore-removed` to restore it.',
+      },
+      {
+        title: 'Locally modified upstream',
+        body: '`agear update` skips skills you have edited locally. Merge upstream changes yourself, then pin with `agear upstream pin <id> <commit>`; `--force` only when you mean it.',
+      },
+      {
+        title: 'Scripts & AI agents',
+        body: '`agear sync -j` returns versioned JSON and never blocks on a prompt: exit 0 ok, 2 needs action, 3 secret blocked. Same rules for humans and agents.',
+      },
+    ],
+  },
+  zh: {
+    pipelineLabel: '`agear sync` 实际执行的流水线',
+    steps: [
+      { label: '自动纳入', detail: '受管目录中的新技能 → repo/skills/<id>' },
+      { label: '回采项目', detail: '项目工作区单侧改动 → repo/projects/<name>' },
+      { label: '密钥扫描', detail: '拦截 .env、Token、私钥（退出码 3）' },
+      { label: '提交', detail: '本地工作区变更' },
+      { label: '拉取合并', detail: 'diff3 自动合并；冲突暂停（退出码 2）' },
+      { label: '推送', detail: '推送到 origin/<branch>' },
+      { label: '应用', detail: '把技能、扩展、项目链接/复制到本机' },
+    ],
+    guardLabel: '需要决定时，sync 会停下而不是擅自处理',
+    guards: [
+      {
+        title: '合并冲突',
+        body: '两边改动重叠时会以退出码 2 暂停并展示清晰 diff；用 `agear resolve` 解决，或手动改好后重新运行 `agear sync`。',
+      },
+      {
+        title: '本地删除',
+        body: '本地删除的技能不会在下次同步时偷偷复活：用 `--delete-removed` 从仓库移除，或用 `--restore-removed` 在本地恢复。',
+      },
+      {
+        title: '上游技能有本地修改',
+        body: '`agear update` 默认跳过你改过的技能；先自行合并上游变更，再用 `agear upstream pin <id> <commit>` 固定版本，只有确定放弃修改时才用 `--force`。',
+      },
+      {
+        title: '脚本与 AI Agent',
+        body: '`agear sync -j` 返回结构化 JSON 且从不卡在确认提示上：退出码 0 正常、2 需要处理、3 密钥拦截。人与 Agent 遵守同一套规则。',
+      },
+    ],
+  },
+}[isEn ? 'en' : 'zh'];
+---
+
+<figure class="diagram sync-diagram">
+  <p class="diagram-kicker" set:html={fmt(copy.pipelineLabel)} />
+  <ol class="pipeline">
+    {copy.steps.map((step) => (
+      <li class="pipeline-step">
+        <span class="pipeline-label">{step.label}</span>
+        <span class="pipeline-detail" set:html={fmt(step.detail)} />
+      </li>
+    ))}
+  </ol>
+  <div class="guard-block">
+    <p class="diagram-kicker">{copy.guardLabel}</p>
+    <div class="guard-grid">
+      {copy.guards.map((guard) => (
+        <div class="guard-card">
+          <h3>{guard.title}</h3>
+          <p set:html={fmt(guard.body)} />
+        </div>
+      ))}
+    </div>
+  </div>
+</figure>

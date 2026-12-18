@@ -37,6 +37,8 @@ export interface SectionCopy {
   id: string;
   title: string;
   paragraphs: string[];
+  film?: string;
+  visual?: 'repoMap' | 'projectMap' | 'syncPipeline' | 'commandFlow';
 }
 
 export interface HomeCopy {
@@ -99,6 +101,7 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
     {
       id: 'credentials',
       title: 'Per-skill credentials, handled end to end',
+      film: 'credentials',
       paragraphs: [
         'Each skill declares the environment variables it needs—names only, safe to commit. Before anything is committed, adopted, or merged, Agear scans for `.env` files, raw tokens, and private keys and blocks the sync.',
         'Real values stay in a local `0600` file on each machine, never in Git. `agear run --skill deploy -- ./deploy-check.sh` injects only the variables that skill declared, and only into that child process; your script just reads standard environment variables.',
@@ -107,22 +110,46 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
     {
       id: 'machines',
       title: 'One setup across every machine and tool',
+      film: 'machines',
+      visual: 'repoMap',
       paragraphs: [
         'Point Agear at a Git repo you own. `agear init` detects the coding agents installed on the machine and links shared skills, extensions, and bound projects into each tool’s directory.',
         'Set up a second laptop, or switch between Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw without rebuilding anything—no cloud backend, just diffs, commits, and branches.',
       ],
     },
     {
+      id: 'projects',
+      title: 'Project-level skills, bound to the repo',
+      film: 'projects',
+      visual: 'projectMap',
+      paragraphs: [
+        'Bind a local repository with `agear project add .`. Agear detects its skill directories (`.agents/skills`, `.claude/skills`, `.opencode/skills`, `.cursor/skills`), imports existing skills into `projects/<name>/skills/` in your sync repo, and projects them back into the workspace as copies.',
+        'Project skills sync both ways: one-sided local edits are harvested back into the repo on the next `agear sync`, new local skill folders are adopted automatically, and conflicting edits pause with a clear diff. Per-project skill subdirectories can be customized with `agear project targets`.',
+      ],
+    },
+    {
       id: 'sync',
       title: 'Diff-first sync that respects your edits and deletes',
+      film: 'sync',
+      visual: 'syncPipeline',
       paragraphs: [
         'New skills in managed directories are adopted automatically, upstream updates skip locally edited skills, and deleted skills never silently resurrect. Conflicts and local deletions pause with a clear diff.',
         'In the TUI, selecting sync shows an immediate loading state and then one complete preview with the code diff. Press Enter once to commit, merge, push, and apply; press Esc to cancel without side effects.',
+        'Under the hood, `agear sync` runs one pipeline: adopt new skills → harvest project edits → secret scan → commit → fetch and merge → push → apply. If a merge conflict, a local deletion, or a locally modified upstream skill needs a decision, it stops with a clear diff and an exit code instead of guessing.',
+      ],
+    },
+    {
+      id: 'commands',
+      title: 'What runs behind each command',
+      visual: 'commandFlow',
+      paragraphs: [
+        'Every command maps to a small, predictable set of file operations. Here is what actually happens behind the ones you will use most—and all of them accept `-j` for versioned JSON.',
       ],
     },
     {
       id: 'agents',
       title: 'An interactive TUI for you, a strict JSON contract for agents',
+      film: 'agents',
       paragraphs: [
         'Use the interactive dashboard at the keyboard: two-step setup on a fresh machine, searchable browsing, and preview-before-confirm for every mutating action.',
         'When an AI agent calls Agear, core commands return versioned `-j` JSON (`schema_version: 1`) with semantic exit codes and never block on terminal prompts. `agear env check --skill deploy -j` reports missing variable names without ever returning their values.',
@@ -193,6 +220,7 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
     {
       id: 'credentials',
       title: '每个 Skill 独立的凭证管理',
+      film: 'credentials',
       paragraphs: [
         '每个 Skill 只声明自己需要哪些环境变量名——仓库里只有名字，可以放心提交。在提交、自动纳入和解决冲突前，Agear 会自动扫描并拦截 `.env`、明文 Token 与私钥。',
         '真实值只保存在每台机器本地的 `0600` 文件里，永不进 Git。运行 `agear run --skill deploy -- ./deploy-check.sh` 时，只把该 Skill 声明的变量注入这一次子进程；脚本照常读标准环境变量即可。',
@@ -201,22 +229,46 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
     {
       id: 'machines',
       title: '所有机器和工具，共用同一份配置',
+      film: 'machines',
+      visual: 'repoMap',
       paragraphs: [
         '指定一个归你所有的 Git 仓库，`agear init` 会识别本机安装的编码 Agent，把共享 Skills、各工具扩展和绑定项目链接到对应目录。',
         '换一台电脑，或在 Claude Code、Codex、Cursor、OpenCode、OMP、Pi、DSH-TUI、OpenClaw 之间切换，都不用重新拼装配置——不依赖任何云服务，只有你自己的 diff、commit 和分支。',
       ],
     },
     {
+      id: 'projects',
+      title: '项目级 Skill，跟随仓库双向管理',
+      film: 'projects',
+      visual: 'projectMap',
+      paragraphs: [
+        '用 `agear project add .` 绑定本地项目。Agear 会自动识别项目里的技能目录（`.agents/skills`、`.claude/skills`、`.opencode/skills`、`.cursor/skills`），把已有技能导入同步仓库的 `projects/<name>/skills/`，再以副本投影回项目工作区。',
+        '项目技能双向同步：下次 `agear sync` 会把单侧的本地修改回采回仓库，本地新增的技能文件夹自动纳入，冲突修改会暂停并展示清晰 diff；项目内技能子目录可用 `agear project targets` 自定义。',
+      ],
+    },
+    {
       id: 'sync',
       title: '改动和删除，先看清 Diff 再同步',
+      film: 'sync',
+      visual: 'syncPipeline',
       paragraphs: [
         '受管目录中的新技能会自动纳入，上游更新会跳过你改过的版本，删掉的技能不会静默复活；跨机器冲突和本地删除会暂停并展示清晰 diff。',
         '在交互面板里选中 sync，会立刻出现 Loading，随后只展示一次包含完整 code diff 的预览：按 Enter 一次即提交、合并、推送并在本机应用；按 Esc 取消且无副作用。',
+        '`agear sync` 背后只有一条流水线：自动纳入新技能 → 回采项目改动 → 密钥扫描 → 提交 → 拉取合并 → 推送 → 应用到本机。遇到合并冲突、本地删除或上游技能有本地修改时，它不会擅自决定，而是停在清晰的 diff 和退出码上等你确认。',
+      ],
+    },
+    {
+      id: 'commands',
+      title: '每个命令背后实际执行什么',
+      visual: 'commandFlow',
+      paragraphs: [
+        '每个命令背后都对应一组确定、可预期的文件操作。下面是你最常用命令实际执行的事情；它们都支持 `-j` 输出带版本的结构化 JSON。',
       ],
     },
     {
       id: 'agents',
       title: '人用交互面板，Agent 用结构化协议',
+      film: 'agents',
       paragraphs: [
         '自己操作时用交互式 TUI：新机器两步引导、可搜索浏览、所有写操作先预览再确认。',
         '交给 AI Agent 调用时，核心命令返回带版本的 `-j` JSON（`schema_version: 1`）与语义化退出码，且永不阻塞在终端提示上；`agear env check --skill deploy -j` 只报告缺失的变量名，绝不回显密钥值。',

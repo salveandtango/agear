@@ -1756,3 +1756,255 @@ html[lang^="zh"] .docs-content blockquote {
     transition: none;
   }
 }
+
+
+/* --------------------------------------------------------------------------
+   Code-generated structural diagrams (repo tree, projects, sync pipeline, commands)
+   -------------------------------------------------------------------------- */
+
+.diagram {
+  max-width: 880px;
+  margin: 28px auto 0;
+}
+
+.diagram-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+
+.diagram-panel {
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--term-bg);
+  border: 1px solid var(--term-border);
+  border-radius: 8px;
+}
+
+.diagram-kicker {
+  margin: 0 0 10px;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.diagram-panel pre {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: clamp(0.62rem, 1.05vw, 0.78rem);
+  line-height: 1.65;
+  color: var(--term-text);
+  white-space: pre;
+  overflow-x: auto;
+  tab-size: 2;
+}
+
+.diagram-panel pre code {
+  font-family: inherit;
+  font-size: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+}
+
+.diagram-arrow {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 1.15rem;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.project-arrows span:last-child {
+  color: var(--term-palette-12);
+}
+
+.diagram-caption {
+  margin: 12px 0 0;
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.diagram-caption code,
+.guard-card code,
+.pipeline-detail code,
+.diagram-kicker code {
+  font-size: 0.92em;
+}
+
+.sync-diagram .diagram-kicker {
+  margin-bottom: 8px;
+}
+
+.pipeline {
+  list-style: none;
+  margin: 0;
+  padding: 12px 16px;
+  background: var(--term-bg);
+  border: 1px solid var(--term-border);
+  border-radius: 8px;
+}
+
+.pipeline-step {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.pipeline-step:last-child {
+  border-bottom: 0;
+}
+
+.pipeline-label {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pipeline-label::after {
+  content: ' →';
+  color: var(--text-faint);
+  font-weight: 400;
+}
+
+.pipeline-detail {
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.guard-block {
+  margin-top: 22px;
+}
+
+.guard-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.guard-card {
+  padding: 14px 16px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.guard-card h3 {
+  margin: 0 0 6px;
+  font-family: var(--font-sans);
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.guard-card p {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  line-height: 1.58;
+  color: var(--text-muted);
+}
+
+.command-table-wrap {
+  overflow-x: auto;
+  background: var(--term-bg);
+  border: 1px solid var(--term-border);
+  border-radius: 8px;
+}
+
+.command-table {
+  width: 100%;
+  min-width: 560px;
+  border-collapse: collapse;
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+}
+
+.command-table th {
+  padding: 10px 14px;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 500;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.command-table td {
+  padding: 11px 14px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+
+.command-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.command-table td:first-child {
+  width: 34%;
+  white-space: nowrap;
+}
+
+.command-table td code {
+  font-size: 0.76rem;
+  background: var(--surface);
+  padding: 2px 5px;
+  border-radius: 3px;
+}
+
+.flow-chips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+.flow-chips li {
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.flow-chips li:not(:last-child)::after {
+  content: ' →';
+  color: var(--text-faint);
+}
+
+@media (max-width: 860px) {
+  .diagram-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .diagram-arrow {
+    display: none;
+  }
+
+  .guard-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .pipeline-step {
+    grid-template-columns: 104px minmax(0, 1fr);
+    gap: 8px;
+  }
+}
