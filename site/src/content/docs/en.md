@@ -1,5 +1,21 @@
 > **Lead**: Agear keeps your AI agent skills, extensions, and bound projects in one Git repo and links them across machines and tools. This guide covers both **human workflows** (TUI, CLI, local secrets) and **AI agent integration** (companion skill, versioned JSON, semantic exit codes).
 
+
+---
+
+## When to use Agear
+
+| If you… | Agear helps by… |
+| --- | --- |
+| Use more than one AI coding agent | Keeping one shared set of skills and extensions, linked into every tool's directory |
+| Work across multiple machines | Syncing your setup through your own Git repo with `agear init` + `agear sync` |
+| Already keep skills in `~/.agents/skills` or `~/.claude/skills` | Automatically adopting new skills, tracking upstream updates, and protecting local edits |
+| Want skills scoped to a project | Binding projects and syncing their skills/files bidirectionally with explicit diffs |
+| Use API keys or tokens in skills | Keeping secrets local in a `0600` file, injecting them on demand, and blocking accidental commits |
+| Want AI agents to manage skills safely | Shipping a companion skill, versioned `-j` JSON output, and semantic exit codes |
+
+If you only use a single agent on a single machine and keep a handful of static skills, manual symlinks may be enough. Agear is built for people whose agent setup has outgrown one machine or one tool.
+
 ---
 
 ## Part 1: For Humans
@@ -39,6 +55,24 @@ agear
 - **First run**: Automatically opens a 2-step guided setup (`agear onboard`, alias `agear setup`) to connect your Git repo (accepts `owner/repo` shorthand or any Git URL; offers inline `gh auth login` if needed) and confirm detected AI tools.
 - **Daily control center**: View sync status, browse and search skills, extensions, and bound projects, and run sync/apply/import/remove actions.
 - **Preview before confirm**: Every mutating action in the TUI displays a clear preview (including code diff on sync) and waits for confirmation before writing. Read-only checks run immediately.
+
+#### TUI keyboard shortcuts
+
+| Key | What it does |
+| --- | --- |
+| `↑` / `↓` | Move selection; scroll lists and viewers |
+| `←` / `→` / `Tab` | Switch options or tabs (confirm dialogs, browser categories) |
+| `Enter` | Select, confirm, or apply the current preview |
+| `Esc` | Go back, cancel without side effects, or exit the dashboard |
+| `Ctrl+C` | Quit immediately |
+| `/` (or start typing) | Live-filter the current list on searchable screens |
+| `Backspace` | Delete characters while searching or editing an input |
+| `Space` | Toggle or mark items for batch actions (skills, extensions, projects, env profiles) |
+| `a` | Mark all visible items |
+| `u` | Unmark all marked items |
+| `PageUp` / `PageDown` | Scroll long output viewers |
+
+Each screen's footer always shows the keys available on that screen. In the single sync preview, `Enter` executes the sync and `Esc` cancels it.
 
 ---
 

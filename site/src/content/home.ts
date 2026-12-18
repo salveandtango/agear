@@ -58,6 +58,11 @@ export interface HomeCopy {
     installNoteAfter: string;
     arch: string;
   };
+  useCases: {
+    heading: string;
+    items: string[];
+    note: string;
+  };
   sections: SectionCopy[];
   faq: {
     heading: string;
@@ -86,6 +91,17 @@ const EN: HomeCopy = {
        ├── Mac · Linux · Any Machine
        ▼
 Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
+  },
+  useCases: {
+    heading: 'When Agear is a good fit',
+    items: [
+      'You use more than one coding agent and want one shared set of skills and extensions.',
+      'You work across multiple machines and want your setup in a Git repo you own.',
+      'You already keep skills in `~/.agents/skills` or `~/.claude/skills` and want versioning, upstream updates, and safe sync.',
+      'Your skills need API keys or tokens and you do not want secrets in Git.',
+      'You want AI agents to inspect, troubleshoot, and sync your setup safely.',
+    ],
+    note: 'If you only use one agent on one machine and keep a handful of static skills, manual symlinks may be enough.',
   },
   sections: [
     {
@@ -267,6 +283,17 @@ const ZH: HomeCopy = {
        ├── Mac · Linux · 多台机器
        ▼
 Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
+  },
+  useCases: {
+    heading: '什么时候适合用 Agear',
+    items: [
+      '同时使用多个 AI 编码 Agent，希望共享同一套 Skills 与扩展。',
+      '在多台机器之间切换，希望配置放在自己的 Git 仓库里。',
+      '已经在 `~/.agents/skills` 或 `~/.claude/skills` 积累技能，希望有版本记录、上游更新与安全同步。',
+      '技能需要 API Key 或 Token，但不想把密钥写进 Git。',
+      '希望 AI Agent 也能安全地检查、排障并同步你的配置。',
+    ],
+    note: '如果只在单台机器上使用单个 Agent，只维护少量固定技能，手动软链接可能就够了。',
   },
   sections: [
     {

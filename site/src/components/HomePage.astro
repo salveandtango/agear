@@ -39,6 +39,18 @@ const isEn = locale === 'en';
       </div>
     </section>
 
+    <section class="home-section use-cases" id="when">
+      <div class="prose-col">
+        <h2 class="section-heading">{copy.useCases.heading}</h2>
+        <ul class="use-cases-list">
+          {copy.useCases.items.map((item) => (
+            <li><InlineText text={item} /></li>
+          ))}
+        </ul>
+        <p class="use-cases-note">{copy.useCases.note}</p>
+      </div>
+    </section>
+
     {copy.sections.map((section) => (
       <section class="home-section" id={section.id}>
         <div class="prose-col">

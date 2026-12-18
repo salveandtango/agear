@@ -490,6 +490,21 @@ html[lang^="zh"] .section-heading {
   margin-bottom: 0;
 }
 
+.use-cases-list {
+  margin: 0 0 1.15em;
+  padding-left: 1.4rem;
+}
+
+.use-cases-list li {
+  margin: 0.45em 0;
+}
+
+.home-section .use-cases-note {
+  color: var(--text-muted);
+  font-size: 0.95em;
+  margin-bottom: 0;
+}
+
 /* --------------------------------------------------------------------------
    Command / copy boxes
    -------------------------------------------------------------------------- */
