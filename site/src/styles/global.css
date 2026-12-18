@@ -1560,3 +1560,199 @@ html[lang^="zh"] .docs-content blockquote {
     scroll-behavior: auto !important;
   }
 }
+
+
+/* --------------------------------------------------------------------------
+   Code-generated terminal films
+   -------------------------------------------------------------------------- */
+
+.film {
+  max-width: 880px;
+  margin: 28px auto 0;
+  background: var(--term-bg);
+  border: 1px solid var(--term-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.film-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--text-faint);
+}
+
+.film-dots {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.film-dots span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+
+.film-title {
+  flex: 1;
+  letter-spacing: 0.02em;
+}
+
+.film-replay {
+  appearance: none;
+  padding: 4px 9px;
+  font-family: var(--font-sans);
+  font-size: 0.72rem;
+  line-height: 1.2;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.film-replay:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.film-screen {
+  height: 372px;
+  overflow-y: auto;
+  padding: 13px 16px 12px;
+  font-family: var(--font-mono);
+  font-size: clamp(0.64rem, 1.15vw, 0.8125rem);
+  line-height: 1.58;
+  color: var(--term-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  scrollbar-width: thin;
+}
+
+.film-screen::-webkit-scrollbar {
+  width: 6px;
+}
+
+.film-screen::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 3px;
+}
+
+.t-line {
+  min-height: 1.58em;
+}
+
+.t-prompt {
+  color: var(--text-muted);
+}
+
+.t-cmd {
+  color: var(--term-text);
+}
+
+.t-dim {
+  color: var(--text-muted);
+}
+
+.t-ok {
+  color: var(--diff-add-text);
+}
+
+.t-err {
+  color: var(--diff-del-text);
+}
+
+.t-warn {
+  color: var(--term-palette-11);
+}
+
+.t-blue {
+  color: var(--term-palette-12);
+}
+
+.t-purple {
+  color: var(--term-palette-13);
+}
+
+.t-cyan {
+  color: var(--term-palette-14);
+}
+
+.t-hl {
+  color: var(--term-text);
+  font-weight: 600;
+}
+
+.t-add {
+  color: var(--diff-add-text);
+  background: var(--diff-add-bg);
+}
+
+.t-del {
+  color: var(--diff-del-text);
+  background: var(--diff-del-bg);
+}
+
+.cur {
+  display: inline-block;
+  width: 0.55em;
+  height: 1.05em;
+  margin-left: 1px;
+  vertical-align: -0.16em;
+  background: var(--term-text);
+  animation: film-blink 1s steps(1) infinite;
+}
+
+@keyframes film-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.film-progress {
+  height: 2px;
+  background: var(--border);
+}
+
+.film-progress span {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--border-strong);
+  transition: width 0.15s linear;
+}
+
+@media (max-width: 719.98px) {
+  .film {
+    margin-top: 22px;
+  }
+
+  .film-screen {
+    height: 318px;
+    padding: 11px 12px 10px;
+    font-size: 0.62rem;
+    line-height: 1.55;
+  }
+
+  .film-head {
+    padding: 8px 10px;
+    font-size: 0.62rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cur {
+    animation: none;
+  }
+
+  .film-replay,
+  .film-progress span {
+    transition: none;
+  }
+}

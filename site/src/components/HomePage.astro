@@ -1,9 +1,7 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
 import CommandBox from './CommandBox.astro';
-import Demo from './Demo.astro';
-import DiffBlock from './DiffBlock.astro';
-import ComparisonBlock from './ComparisonBlock.astro';
+import CodeDemo from './CodeDemo.astro';
 import InlineText from './InlineText.astro';
 import { ARCH_LABEL, INSTALL_CMD_ALT, INSTALL_CMD_PRIMARY, type Locale } from '../config';
 import { HOME_COPY } from '../content/home';
@@ -54,36 +52,12 @@ const isEn = locale === 'en';
     {copy.sections.map((section) => (
       <section class="home-section" id={section.id}>
         <div class="prose-col">
-          <h2 class="section-heading">
-            <span class="section-num">{section.number}</span>{isEn ? ' ' : ''}<span class="section-sep">{section.separator}</span>{isEn ? ' ' : ''}{section.title}
-          </h2>
+          <h2 class="section-heading">{section.title}</h2>
           {section.paragraphs.map((paragraph) => (
             <p><InlineText text={paragraph} /></p>
           ))}
-          {section.command && <CommandBox command={section.command} locale={locale} />}
         </div>
-        {section.demo && (
-          <Demo
-            slug={section.demo.slug}
-            label={section.demo.label}
-            caption={section.demo.caption}
-            placeholder={section.demo.placeholder}
-            locale={locale}
-          />
-        )}
-        {section.diff && (
-          <div class="wide-col">
-            <DiffBlock
-              lines={section.diff}
-              label={isEn ? 'Static diff preview' : '静态 diff 示意'}
-            />
-          </div>
-        )}
-        {section.comparison && (
-          <div class="wide-col">
-            <ComparisonBlock copy={section.comparison} locale={locale} />
-          </div>
-        )}
+        <CodeDemo sceneId={section.id} locale={locale} />
       </section>
     ))}
 

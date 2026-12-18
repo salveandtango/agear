@@ -1,0 +1,181 @@
+---
+import { DEMO_UI_LABELS, type Locale } from '../config';
+
+interface Props {
+  sceneId: string;
+  locale: Locale;
+}
+
+const { sceneId, locale } = Astro.props;
+const labels = DEMO_UI_LABELS[locale];
+---
+
+<div class="film" data-film data-scene={sceneId}>
+  <div class="film-head">
+    <div class="film-dots" aria-hidden="true">
+      <span></span><span></span><span></span>
+    </div>
+    <span class="film-title">agear</span>
+    <button type="button" class="film-replay" data-film-replay>{labels.replay}</button>
+  </div>
+  <div
+    class="film-screen"
+    data-film-screen
+    role="log"
+    aria-live="off"
+    aria-label={locale === 'zh' ? '终端演示' : 'Terminal demo'}
+  ></div>
+  <div class="film-progress" aria-hidden="true"><span data-film-progress></span></div>
+</div>
+
+<script>
+  import { FILMS } from '../content/demos';
+
+  const spinners = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const prefersReduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function mountFilm(root) {
+    const sceneId = root.dataset.scene;
+    const scene = sceneId ? FILMS[sceneId] : null;
+    if (!scene) return;
+
+    const screen = root.querySelector('[data-film-screen]');
+    const progress = root.querySelector('[data-film-progress]');
+    const replayBtn = root.querySelector('[data-film-replay]');
+    if (!screen) return;
+
+    let runToken = 0;
+    let played = false;
+
+    function scrollToBottom() {
+      screen.scrollTop = screen.scrollHeight;
+    }
+
+    function appendLine(html) {
+      const div = document.createElement('div');
+      div.className = 't-line';
+      div.innerHTML = html;
+      screen.appendChild(div);
+      scrollToBottom();
+      return div;
+    }
+
+    function setProgress(value) {
+      if (progress) progress.style.width = `${value}%`;
+    }
+
+    function renderInstant() {
+      screen.innerHTML = '';
+      for (const step of scene.steps) {
+        if (step.type === 'clear') {
+          screen.innerHTML = '';
+        } else if (step.type === 'type') {
+          appendLine(
+            '<span class="t-prompt"></span><span class="t-cmd"></span>'
+          );
+          const line = screen.lastElementChild;
+          line.querySelector('.t-prompt').textContent = step.prompt;
+          line.querySelector('.t-cmd').textContent = step.text;
+        } else if (step.type === 'line') {
+          appendLine(step.html);
+        }
+      }
+      setProgress(100);
+    }
+
+    async function play(forceAnimate) {
+      const token = ++runToken;
+      setProgress(0);
+
+      if (prefersReduced() && !forceAnimate) {
+        renderInstant();
+        return;
+      }
+
+      screen.innerHTML = '';
+      const total = scene.steps.length;
+
+      for (let i = 0; i < total; i += 1) {
+        if (token !== runToken) return;
+        const step = scene.steps[i];
+        setProgress(Math.round(((i + 0.3) / total) * 100));
+
+        if (step.type === 'clear') {
+          screen.innerHTML = '';
+        } else if (step.type === 'pause') {
+          await sleep(step.ms);
+        } else if (step.type === 'line') {
+          appendLine(step.html);
+          await sleep(48);
+        } else if (step.type === 'type') {
+          const line = document.createElement('div');
+          line.className = 't-line';
+          const promptSpan = document.createElement('span');
+          promptSpan.className = 't-prompt';
+          promptSpan.textContent = step.prompt || '';
+          const cmdSpan = document.createElement('span');
+          cmdSpan.className = 't-cmd';
+          const cursor = document.createElement('span');
+          cursor.className = 'cur';
+          line.append(promptSpan, cmdSpan, cursor);
+          screen.appendChild(line);
+          scrollToBottom();
+
+          const text = step.text || '';
+          for (let c = 0; c < text.length; c += 1) {
+            if (token !== runToken) return;
+            cmdSpan.textContent += text[c];
+            scrollToBottom();
+            const jitter = c % 3 === 0 ? 16 : 0;
+            await sleep((step.speed || 40) + jitter);
+          }
+          cursor.remove();
+        } else if (step.type === 'spin') {
+          const line = appendLine(
+            `<span class="t-cyan">${spinners[0]}</span> <span class="t-dim">${step.text}</span>`
+          );
+          const glyph = line.querySelector('.t-cyan');
+          const started = performance.now();
+          let frame = 0;
+          while (performance.now() - started < step.ms) {
+            if (token !== runToken) return;
+            if (glyph) glyph.textContent = spinners[frame % spinners.length];
+            frame += 1;
+            await sleep(75);
+          }
+          line.remove();
+        }
+
+        if (token !== runToken) return;
+        setProgress(Math.round(((i + 1) / total) * 100));
+      }
+    }
+
+    if (replayBtn) {
+      replayBtn.addEventListener('click', () => {
+        play(true);
+      });
+    }
+
+    if ('IntersectionObserver' in window) {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting && !played) {
+              played = true;
+              observer.disconnect();
+              play(false);
+            }
+          }
+        },
+        { threshold: 0.3, rootMargin: '0px 0px -8% 0px' }
+      );
+      observer.observe(root);
+    } else {
+      play(false);
+    }
+  }
+
+  document.querySelectorAll('[data-film]').forEach(mountFilm);
+</script>

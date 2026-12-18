@@ -55,18 +55,18 @@ export const SEO: Record<RouteKey, Record<Locale, RouteMeta>> = {
       altPath: '/zh/',
       lang: 'en',
       altLang: 'zh-CN',
-      title: 'Agear — One Git repo for all your AI agent gear',
+      title: 'Agear — One Git repo for your agent skills, extensions, and credentials',
       description:
-        'Sync AI agent skills, extensions, and project configs across machines through a single Git repo. Works with Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw.',
+        'Sync AI agent skills, extensions, and project configs across machines through a single Git repo—with per-skill credential handling for Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw.',
     },
     zh: {
       path: '/zh/',
       altPath: '/',
       lang: 'zh-CN',
       altLang: 'en',
-      title: 'Agear — 用一个 Git 仓库同步你所有的 AI Agent 配置',
+      title: 'Agear — 一份 Git 仓库，管好你所有的 Agent 配置与凭证',
       description:
-        '用一个 Git 仓库跨机器同步 AI Agent 的 Skills、扩展与项目配置，自动链接到 Claude Code、Codex、Cursor、OpenCode、OMP、Pi、DSH-TUI 与 OpenClaw。',
+        '用一个 Git 仓库跨机器同步 AI Agent 的 Skills、扩展与项目配置，为每个 Skill 独立管理所需密钥，自动链接到 Claude Code、Codex、Cursor、OpenCode、OMP、Pi、DSH-TUI 与 OpenClaw。',
     },
   },
   docs: {

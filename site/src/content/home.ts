@@ -1,8 +1,6 @@
 import {
   INSTALL_CMD_PRIMARY,
-  INIT_CMD,
   TUI_CMD,
-  RUN_CMD,
   GITHUB_URL,
   ISSUES_URL,
   FOOTER_COPYRIGHT,
@@ -37,14 +35,8 @@ export interface ComparisonCopy {
 
 export interface SectionCopy {
   id: string;
-  number: string;
-  separator: string;
   title: string;
   paragraphs: string[];
-  command?: string;
-  demo?: DemoCopy;
-  diff?: string[];
-  comparison?: ComparisonCopy;
 }
 
 export interface HomeCopy {
@@ -78,12 +70,12 @@ export interface HomeCopy {
 
 const EN: HomeCopy = {
   hero: {
-    h1Line1: 'Many agents. Many machines.',
-    h1Line2Before: 'One setup, always ',
-    h1Line2Strong: 'yours',
+    h1Line1: 'One Git repo for your agent skills,',
+    h1Line2Before: 'extensions, and ',
+    h1Line2Strong: 'credentials',
     h1Line2After: '.',
     subtitle:
-      'Agear syncs your AI agent skills, extensions, and project configs through a single Git repo—and links them cleanly to every tool.',
+      'Sync your setup across machines and link it to Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw—with per-skill credential handling built in.',
     installNoteBefore: 'Or try without installing: ',
     installNoteAfter: ' · Requires Node.js >= 20 & Git · Zero dependencies',
     arch: `Your Git Repo (skills / extensions / projects)
@@ -105,135 +97,36 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
   },
   sections: [
     {
-      id: 'connect',
-      number: '01',
-      separator: '|',
-      title: 'One command to connect every machine and tool',
+      id: 'credentials',
+      title: 'Per-skill credentials, handled end to end',
       paragraphs: [
-        "Point Agear at a Git repo you control. It detects the AI tools installed on your machine, links shared skills and extensions into each tool's directory, and keeps bound project configs in sync.",
-        'Bring up a second laptop or switch between Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw without rebuilding your setup. No cloud backend, no proprietary format—just diffs, commits, and branches in your own repo.',
+        'Each skill declares the environment variables it needs—names only, safe to commit. Before anything is committed, adopted, or merged, Agear scans for `.env` files, raw tokens, and private keys and blocks the sync.',
+        'Real values stay in a local `0600` file on each machine, never in Git. `agear run --skill deploy -- ./deploy-check.sh` injects only the variables that skill declared, and only into that child process; your script just reads standard environment variables.',
       ],
-      command: INIT_CMD,
-      demo: {
-        slug: 'demo-01-init',
-        label: 'Demo 01',
-        caption:
-          'Initialize on a fresh machine—detect tools, pull your repo, and link every directory in one pass.',
-        placeholder: [
-          { text: '$ agear init demo/agent-gear', tone: 'strong' },
-          { text: 'Detected tools: Claude Code, Codex, Cursor, Pi' },
-          { text: 'Cloning demo/agent-gear ...', tone: 'dim' },
-          { text: 'Linked 14 skills · 2 extensions', tone: 'ok' },
-          { text: '$ agear status', tone: 'strong' },
-          { text: 'main · up to date · clean', tone: 'ok' },
-        ],
-      },
+    },
+    {
+      id: 'machines',
+      title: 'One setup across every machine and tool',
+      paragraphs: [
+        'Point Agear at a Git repo you own. `agear init` detects the coding agents installed on the machine and links shared skills, extensions, and bound projects into each tool’s directory.',
+        'Set up a second laptop, or switch between Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw without rebuilding anything—no cloud backend, just diffs, commits, and branches.',
+      ],
     },
     {
       id: 'sync',
-      number: '02',
-      separator: '|',
-      title: 'Daily sync: auto-adds new skills, confirms every edit and delete',
+      title: 'Diff-first sync that respects your edits and deletes',
       paragraphs: [
-        'Agear only watches directories you manage—it never scans your whole disk. Drop in a community skill or let an agent write one on the fly, and the next sync adds it to your repo automatically. Upstream updates skip your local edits instead of overwriting them.',
-        'When two machines collide or you delete a skill locally, Agear pauses with a clear diff and asks before acting. Deleted skills never silently resurrect.',
-      ],
-      command: TUI_CMD,
-      demo: {
-        slug: 'demo-02-sync-tui',
-        label: 'Demo 02',
-        caption:
-          'Open the TUI, press Enter on sync, inspect one clear diff preview, and confirm.',
-        placeholder: [
-          { text: '$ agear', tone: 'strong' },
-          { text: 'agear · main (up to date) · 14 skills · 3 projects' },
-          { text: '' },
-          { text: '  › Sync now             (1 new skill to add)' },
-          { text: '    Browse skills & extensions' },
-          { text: '    Manage bound projects' },
-          { text: '' },
-          { text: '  sync preview: 2 changes (1 adopt, 1 modify)', tone: 'dim' },
-          { text: '  Press Enter to confirm · Esc to cancel', tone: 'dim' },
-        ],
-      },
-      diff: [
-        'Sync preview (2 changes)',
-        '  + adopt   skills/code-review        (~/.agents/skills/code-review → repo)',
-        '  ~ modify  skills/deploy/SKILL.md    (+3 -1 lines)',
-        '',
-        '--- a/skills/deploy/SKILL.md',
-        '+++ b/skills/deploy/SKILL.md',
-        '@@ -12,2 +12,4 @@',
-        '-Run checks before shipping.',
-        '+Run `npm test` and verify build output before shipping.',
-        '+Never push directly to main without review.',
-        '',
-        'Press Enter to sync · Esc to cancel',
+        'New skills in managed directories are adopted automatically, upstream updates skip locally edited skills, and deleted skills never silently resurrect. Conflicts and local deletions pause with a clear diff.',
+        'In the TUI, selecting sync shows an immediate loading state and then one complete preview with the code diff. Press Enter once to commit, merge, push, and apply; press Esc to cancel without side effects.',
       ],
     },
     {
-      id: 'secrets',
-      number: '03',
-      separator: '|',
-      title: 'Secrets stay local. Credentials never hit Git.',
+      id: 'agents',
+      title: 'An interactive TUI for you, a strict JSON contract for agents',
       paragraphs: [
-        'Every sync, adoption, and conflict resolution runs a built-in secret scan first—blocking plaintext tokens, `.env` files, private keys, and credential files before anything is committed.',
-        'Real secret values live only in a local `0600` file on each machine. Skill scripts read ordinary environment variables with zero Agear coupling, and runtime injection passes only what the skill declares.',
+        'Use the interactive dashboard at the keyboard: two-step setup on a fresh machine, searchable browsing, and preview-before-confirm for every mutating action.',
+        'When an AI agent calls Agear, core commands return versioned `-j` JSON (`schema_version: 1`) with semantic exit codes and never block on terminal prompts. `agear env check --skill deploy -j` reports missing variable names without ever returning their values.',
       ],
-      command: RUN_CMD,
-      demo: {
-        slug: 'demo-03-secret-guard',
-        label: 'Demo 03',
-        caption:
-          'Accidental .env or API key blocked before commit (exit 3), refactored to a declared env profile, and synced cleanly.',
-        placeholder: [
-          { text: '$ agear sync', tone: 'strong' },
-          { text: '! SECRET_DETECTED (exit 3)', tone: 'err' },
-          { text: '  skills/demo/.env  — sensitive filename', tone: 'err' },
-          { text: '  blocked before commit', tone: 'dim' },
-          { text: '' },
-          { text: '$ rm skills/demo/.env', tone: 'strong' },
-          { text: '$ agear env add demo API_TOKEN', tone: 'strong' },
-          { text: '$ agear sync', tone: 'strong' },
-          { text: 'main · up to date · clean', tone: 'ok' },
-        ],
-      },
-    },
-    {
-      id: 'humans-and-agents',
-      number: '04',
-      separator: '|',
-      title: 'Built for humans and AI agents',
-      paragraphs: [
-        "Use the interactive TUI when you're at the keyboard—guided setup, searchable browsing, and preview-before-confirm on every change. When an AI agent runs Agear for you, every core command returns versioned JSON with semantic exit codes and never blocks on interactive prompts.",
-      ],
-      comparison: {
-        leftTitle: 'For Humans (TUI & CLI)',
-        rightTitle: 'For AI Agents (',
-        rightTitleCode: '-j',
-        rightTitleAfter: ' JSON + exit codes)',
-        leftLines: [
-          '$ agear',
-          'agear · main (up to date) · 14 skills · 3 projects',
-          '',
-          '  › Sync now             (1 new skill to add)',
-          '    Browse skills & extensions',
-          '    Manage bound projects',
-          '    Run doctor check',
-        ],
-        rightLines: [
-          '$ agear status --no-fetch -j',
-          '{',
-          '  "schema_version": 1,',
-          '  "ok": true,',
-          '  "code": "OK",',
-          '  "will_adopt": ["skills/release-check"],',
-          '  "next_actions": ["Run `agear sync -j`"]',
-          '}',
-        ],
-        ctaLabel: 'Read the Docs: For Humans & AI Agents →',
-        ctaHref: '/docs',
-      },
     },
   ],
   faq: {
@@ -271,11 +164,12 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
 
 const ZH: HomeCopy = {
   hero: {
-    h1Line1: '多台机器，多个 Agent。',
-    h1Line2Before: '你的配置，只维护',
-    h1Line2Strong: '一份',
+    h1Line1: '一份 Git 仓库，',
+    h1Line2Before: '管好你所有的 ',
+    h1Line2Strong: 'Agent 配置与凭证',
     h1Line2After: '。',
-    subtitle: 'Agear 用一个 Git 仓库跨机器同步 AI Agent 的 Skills、扩展与项目配置，自动链接到本机的每个工具。',
+    subtitle:
+      '跨机器同步 Skills、扩展和项目配置，为每个 Skill 独立管理所需密钥，并自动链接到 Claude Code、Codex、Cursor、Pi 等本机工具。',
     installNoteBefore: '免安装直接体验：',
     installNoteAfter: ' · 需要 Node.js >= 20 与 Git · 零外部依赖',
     arch: `你的 Git 仓库（skills / extensions / projects）
@@ -297,132 +191,36 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
   },
   sections: [
     {
-      id: 'connect',
-      number: '01',
-      separator: '｜',
-      title: '一条命令，接入多台机器与所有工具',
+      id: 'credentials',
+      title: '每个 Skill 独立的凭证管理',
       paragraphs: [
-        '指定一个归你所有的 Git 仓库。Agear 会自动识别本机已安装的 AI 工具，把共享 Skills 和各工具扩展链接到位，并保持绑定项目的专属配置同步。',
-        '换一台新电脑，或在 Claude Code、Codex、Cursor、OpenCode、OMP、Pi、DSH-TUI、OpenClaw 之间切换，都不用重新拼装配置。不依赖任何云服务，也没有专有格式——随时像普通代码一样看 diff、提交、切分支。',
+        '每个 Skill 只声明自己需要哪些环境变量名——仓库里只有名字，可以放心提交。在提交、自动纳入和解决冲突前，Agear 会自动扫描并拦截 `.env`、明文 Token 与私钥。',
+        '真实值只保存在每台机器本地的 `0600` 文件里，永不进 Git。运行 `agear run --skill deploy -- ./deploy-check.sh` 时，只把该 Skill 声明的变量注入这一次子进程；脚本照常读标准环境变量即可。',
       ],
-      command: INIT_CMD,
-      demo: {
-        slug: 'demo-01-init',
-        label: '演示 01',
-        caption: '新机器一条命令完成工具识别、拉取仓库并链接全部目录。',
-        placeholder: [
-          { text: '$ agear init demo/agent-gear', tone: 'strong' },
-          { text: '已识别工具：Claude Code、Codex、Cursor、Pi' },
-          { text: '正在克隆 demo/agent-gear ...', tone: 'dim' },
-          { text: '已链接 14 个技能 · 2 个扩展', tone: 'ok' },
-          { text: '$ agear status', tone: 'strong' },
-          { text: 'main · 已同步 · clean', tone: 'ok' },
-        ],
-      },
+    },
+    {
+      id: 'machines',
+      title: '所有机器和工具，共用同一份配置',
+      paragraphs: [
+        '指定一个归你所有的 Git 仓库，`agear init` 会识别本机安装的编码 Agent，把共享 Skills、各工具扩展和绑定项目链接到对应目录。',
+        '换一台电脑，或在 Claude Code、Codex、Cursor、OpenCode、OMP、Pi、DSH-TUI、OpenClaw 之间切换，都不用重新拼装配置——不依赖任何云服务，只有你自己的 diff、commit 和分支。',
+      ],
     },
     {
       id: 'sync',
-      number: '02',
-      separator: '｜',
-      title: '日常同步：自动纳入新技能，改动与删除先看 diff 再确认',
+      title: '改动和删除，先看清 Diff 再同步',
       paragraphs: [
-        'Agear 只关注你托管的目录，不扫描整块硬盘。新装进来的社区技能，或者 Agent 现场替你写好的技能，下次同步自动纳入仓库；更新上游技能时默认跳过你改过的版本，不静默覆盖。',
-        '遇到跨机器冲突，或你在本地主动删掉了某个技能，Agear 会立即暂停并展示清晰 diff，等你确认再执行。本地删掉的技能不会在下次同步时被悄悄「复活」。',
-      ],
-      command: TUI_CMD,
-      demo: {
-        slug: 'demo-02-sync-tui',
-        label: '演示 02',
-        caption: '打开交互式面板，选中 sync，一次看清 code diff 后回车确认完成。',
-        placeholder: [
-          { text: '$ agear', tone: 'strong' },
-          { text: 'agear · main（已同步）· 14 个技能 · 3 个项目' },
-          { text: '' },
-          { text: '  › 立即同步             （发现 1 个待纳入新技能）' },
-          { text: '    浏览技能与扩展' },
-          { text: '    管理绑定项目' },
-          { text: '' },
-          { text: '  同步预览：2 项变更（1 新增，1 修改）', tone: 'dim' },
-          { text: '  按 Enter 确认同步 · 按 Esc 取消', tone: 'dim' },
-        ],
-      },
-      diff: [
-        '同步预览（2 项变更）',
-        '  + 新增纳入  skills/code-review        (~/.agents/skills/code-review → repo)',
-        '  ~ 文件修改  skills/deploy/SKILL.md    (+3 -1 行)',
-        '',
-        '--- a/skills/deploy/SKILL.md',
-        '+++ b/skills/deploy/SKILL.md',
-        '@@ -12,2 +12,4 @@',
-        '-发布前运行检查。',
-        '+发布前先执行 `npm test` 并核对构建产物。',
-        '+未经评审不要直接推送到 main 分支。',
-        '',
-        '按 Enter 确认同步 · 按 Esc 取消',
+        '受管目录中的新技能会自动纳入，上游更新会跳过你改过的版本，删掉的技能不会静默复活；跨机器冲突和本地删除会暂停并展示清晰 diff。',
+        '在交互面板里选中 sync，会立刻出现 Loading，随后只展示一次包含完整 code diff 的预览：按 Enter 一次即提交、合并、推送并在本机应用；按 Esc 取消且无副作用。',
       ],
     },
     {
-      id: 'secrets',
-      number: '03',
-      separator: '｜',
-      title: '密钥留在本地，敏感文件提交前自动拦截',
+      id: 'agents',
+      title: '人用交互面板，Agent 用结构化协议',
       paragraphs: [
-        '每次同步、自动纳入和冲突解决前，都会先执行内置密钥扫描——命中明文 Token、`.env`、私钥或凭证文件直接拦截，不给误提交到远程仓库留机会。',
-        '真实密钥只保存在每台机器本地的 `0600` 权限文件中，永不入库。技能脚本只需读取标准环境变量，零 Agear 耦合；运行时按需注入已声明的变量即可。',
+        '自己操作时用交互式 TUI：新机器两步引导、可搜索浏览、所有写操作先预览再确认。',
+        '交给 AI Agent 调用时，核心命令返回带版本的 `-j` JSON（`schema_version: 1`）与语义化退出码，且永不阻塞在终端提示上；`agear env check --skill deploy -j` 只报告缺失的变量名，绝不回显密钥值。',
       ],
-      command: RUN_CMD,
-      demo: {
-        slug: 'demo-03-secret-guard',
-        label: '演示 03',
-        caption: '误放 .env 或明文密钥在提交前被标红拦截（exit 3），改用环境变量声明后安全同步通过。',
-        placeholder: [
-          { text: '$ agear sync', tone: 'strong' },
-          { text: '! SECRET_DETECTED（exit 3）', tone: 'err' },
-          { text: '  skills/demo/.env  — 命中敏感文件名', tone: 'err' },
-          { text: '  已在提交前拦截', tone: 'dim' },
-          { text: '' },
-          { text: '$ rm skills/demo/.env', tone: 'strong' },
-          { text: '$ agear env add demo API_TOKEN', tone: 'strong' },
-          { text: '$ agear sync', tone: 'strong' },
-          { text: 'main · 已同步 · clean', tone: 'ok' },
-        ],
-      },
-    },
-    {
-      id: 'humans-and-agents',
-      number: '04',
-      separator: '｜',
-      title: '既给人用，也给 Agent 用',
-      paragraphs: [
-        '自己操作时用交互式 TUI：两步引导初始化、全局搜索、所有修改操作先预览再确认。交给 AI Agent 调用时，所有核心命令都原生输出结构化 JSON 与语义化退出码，非交互环境绝不卡在终端提示上。',
-      ],
-      comparison: {
-        leftTitle: '人工操作（TUI 与 CLI）',
-        rightTitle: 'Agent 调用（',
-        rightTitleCode: '-j',
-        rightTitleAfter: ' JSON 与退出码）',
-        leftLines: [
-          '$ agear',
-          'agear · main（已同步）· 14 个技能 · 3 个项目',
-          '',
-          '  › 立即同步             （发现 1 个待纳入新技能）',
-          '    浏览技能与扩展',
-          '    管理绑定项目',
-          '    运行环境自检 doctor',
-        ],
-        rightLines: [
-          '$ agear status --no-fetch -j',
-          '{',
-          '  "schema_version": 1,',
-          '  "ok": true,',
-          '  "code": "OK",',
-          '  "will_adopt": ["skills/release-check"],',
-          '  "next_actions": ["Run `agear sync -j`"]',
-          '}',
-        ],
-        ctaLabel: '阅读完整文档：人工操作 & Agent 支持 →',
-        ctaHref: '/zh/docs',
-      },
     },
   ],
   faq: {
@@ -459,4 +257,4 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
 };
 
 export const HOME_COPY: Record<'en' | 'zh', HomeCopy> = { en: EN, zh: ZH };
-export { INSTALL_CMD_PRIMARY };
+export { INSTALL_CMD_PRIMARY, TUI_CMD };
