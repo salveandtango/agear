@@ -1,5 +1,7 @@
 # agear
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 **Git-backed multi-machine sync and declarative host projector for Agent Skills & Extensions** (Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, OpenClaw).
 
 ## Quick Start
@@ -66,8 +68,9 @@ or an AI agent writing `~/.claude/skills/<id>/`) or in a bound project's skill d
 To keep a skill local-only on one machine, add it to the machine-local ignore list (stored as `ignoredSkills`
 in `~/.config/agear/v2-config.json`, never committed): `agear ignore <id>` (every managed dir) or
 `agear ignore project/<name>/<id>` (one project), `agear ignore --list`, `agear unignore <id>`. Ignored skills
-are no longer reported as untracked by `status`, `doctor`, or the TUI. In the TUI sync preview, press Space on
-an item to ignore it and Enter to confirm.
+are no longer reported as untracked by `status`, `doctor`, or the TUI. Local deletions listed in the single
+sync preview can be restored with `agear sync --restore-removed`; press Enter once on the preview to sync,
+or Esc to cancel without side effects.
 
 ### Declaring a project takes one path
 

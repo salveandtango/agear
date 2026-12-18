@@ -103,7 +103,7 @@ test('npm pack --dry-run --json includes only minimal runtime files and zero sec
   assert.ok(packedPaths.includes('src/cli.mjs'));
   assert.ok(packedPaths.includes('skills/agear/SKILL.md'));
 
-  const allowedPattern = /^(?:package\.json|README\.md|LICENSE|bin\/agear\.mjs|src\/.+\.mjs|skills\/agear\/SKILL\.md)$/;
+  const allowedPattern = /^(?:package\.json|README(?:\.zh-CN)?\.md|LICENSE|bin\/agear\.mjs|src\/.+\.mjs|skills\/agear\/SKILL\.md)$/;
   for (const relPath of packedPaths) {
     assert.match(relPath, allowedPattern, `unexpected packaged file: ${relPath}`);
   }
