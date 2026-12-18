@@ -11,7 +11,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 test('package.json and LICENSE satisfy public MIT npmjs release metadata', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.name, 'agear');
+  assert.equal(pkg.name, '@salveandtango/agear');
   assert.equal(pkg.version, '0.1.0');
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.type, 'module');
@@ -45,11 +45,11 @@ test('README.md documents public npmjs installation, all CLI commands, and exclu
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
   assert.match(readme, /^# agear/m);
 
-  // Leads with npm install -g agear and npx agear quick start
-  const npmInstallIdx = readme.indexOf('npm install -g agear');
-  const npxIdx = readme.indexOf('npx agear');
-  assert.ok(npmInstallIdx > 0, 'README must include `npm install -g agear`');
-  assert.ok(npxIdx > 0, 'README must include `npx agear`');
+  // Leads with scoped npm install and npx quick start
+  const npmInstallIdx = readme.indexOf('npm install -g @salveandtango/agear');
+  const npxIdx = readme.indexOf('npx @salveandtango/agear');
+  assert.ok(npmInstallIdx > 0, 'README must include `npm install -g @salveandtango/agear`');
+  assert.ok(npxIdx > 0, 'README must include `npx @salveandtango/agear`');
   assert.ok(npmInstallIdx < 1200 && npxIdx < 1200, 'README must lead with npmjs quick start');
 
   const requiredCommands = [

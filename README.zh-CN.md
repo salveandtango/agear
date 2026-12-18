@@ -11,14 +11,14 @@
 ### 从 npm 全局安装
 
 ```sh
-npm install -g agear
+npm install -g @salveandtango/agear
 ```
 
 ### 或使用 `npx` 直接运行
 
 ```sh
-npx agear --help
-npx agear doctor
+npx @salveandtango/agear --help
+npx @salveandtango/agear doctor
 ```
 
 ### 交互式 TUI 与引导初始化（最简单）
@@ -148,7 +148,7 @@ agear config set ignoredSkills +scratch-skill   # 本机忽略列表（等同于
 ### 诊断与维护
 
 - `agear doctor [--no-fetch] [-j|--json]` — 对 Node.js 运行时、Git/`gh` 远端连通性、检测到的宿主 CLI、`skillTargets`、本地技能卫生、绑定项目与 `env` 凭证运行健康诊断，并给出可操作的修复提示。
-- `agear self-update [--check] [-j|--json]`（别名 `agear upgrade`）— 检查或安装最新 `agear` 版本（npm 安装使用 `npm install -g agear@latest`，Git 检出使用 `git pull --ff-only` + 全局重装）。
+- `agear self-update [--check] [-j|--json]`（别名 `agear upgrade`）— 检查或安装最新 `agear` 版本（npm 安装使用 `npm install -g @salveandtango/agear@latest`，Git 检出使用 `git pull --ff-only` + 全局重装）。
 
 ## 环境变量覆盖
 

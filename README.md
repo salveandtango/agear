@@ -11,7 +11,7 @@ Requires **Node.js >= 20** and **git** (zero external npm dependencies).
 ### Install globally from npm
 
 ```sh
-npm install -g agear
+npm install -g @salveandtango/agear
 ```
 
 This installs `agear` globally.
@@ -19,8 +19,8 @@ This installs `agear` globally.
 ### Or run directly with `npx`
 
 ```sh
-npx agear --help
-npx agear doctor
+npx @salveandtango/agear --help
+npx @salveandtango/agear doctor
 ```
 
 ### Interactive TUI & Guided Setup (Easiest)
@@ -162,7 +162,7 @@ agear config set ignoredSkills +scratch-skill   # machine-local ignore list (sam
 ### Diagnostics & Maintenance
 
 - `agear doctor [--no-fetch] [-j|--json]` — Run health diagnostics across Node.js runtime, Git/`gh` remote connectivity, detected host CLIs, `skillTargets`, local skills hygiene, bound projects, and `env` credentials with actionable remediation hints.
-- `agear self-update [--check] [-j|--json]` (alias: `agear upgrade`) — Check for or install the latest `agear` version (`npm install -g agear@latest` for npm installs, or `git pull --ff-only` + global reinstall for Git checkouts).
+- `agear self-update [--check] [-j|--json]` (alias: `agear upgrade`) — Check for or install the latest `agear` version (`npm install -g @salveandtango/agear@latest` for npm installs, or `git pull --ff-only` + global reinstall for Git checkouts).
 
 ## Environment Overrides
 
