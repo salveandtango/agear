@@ -122,8 +122,8 @@ recordings/（补录后的 .cast / poster / 关键帧，及现有 README.md）
 
 | 占位符 / 配置 | 当前值 | 用途 |
 | --- | --- | --- |
-| `INSTALL_CMD_PRIMARY` | `npm install -g agear` | 首屏与结尾 CTA 主安装命令（带 Copy） |
-| `INSTALL_CMD_ALT` | `npx agear` | 免安装备选命令（首页小字） |
+| `INSTALL_CMD_PRIMARY` | `npm install -g @salveandtango/agear` | 首屏与结尾 CTA 主安装命令（带 Copy） |
+| `INSTALL_CMD_ALT` | `npx @salveandtango/agear` | 免安装备选命令（首页小字） |
 | `TUI_CMD` | `agear` | 02 段启动交互面板 |
 | `INIT_CMD` | `agear init <owner/repo>` | 01 段初始化 / 新机接入 |
 | `SYNC_CMD` | `agear sync` | 预留：双向同步 |
@@ -136,7 +136,7 @@ recordings/（补录后的 .cast / poster / 关键帧，及现有 README.md）
 
 **发版前必须逐项核对：**
 
-- [ ] **npm 包尚未发布**：确认 `agear` 包已发布且 `npm install -g agear`、`npx agear` 实际可用；若发布方式变化（例如改用 `install.sh` 一行脚本），更新 `src/config.ts` 中的 `INSTALL_CMD_PRIMARY` / `INSTALL_CMD_ALT` 并重新构建。
+- [ ] **npm 包尚未发布**：确认 `@salveandtango/agear` 包已发布且 `npm install -g @salveandtango/agear`、`npx @salveandtango/agear` 实际可用；若发布方式变化（例如改用 `install.sh` 一行脚本），更新 `src/config.ts` 中的 `INSTALL_CMD_PRIMARY` / `INSTALL_CMD_ALT` 并重新构建。
 - [ ] **迁仓后链接**：`GITHUB_URL`、`ISSUES_URL` 当前按文案 v3 指向 `salveandtango/agear`；仓库迁到正式组织后更新这两项（根 `package.json` 的 `repository` 目前为 `progressive-2026/agear`，以最终发布决策为准）。
 - [ ] **真实 CLI 命令**：对照当前 CLI `--help` 与文档，确认 `INIT_CMD`、`TUI_CMD`、`RUN_CMD`、`SYNC_CMD`、`STATUS_CMD` 的语法与参数未变；文档正文中的命令（`agear doctor`、`agear env add`、`agear project add`、`agear upgrade` 等）也需与 CLI 保持一致。
 - [ ] **版权署名**：确认 `FOOTER_COPYRIGHT`（`salveandtango & Contributors`）无误。

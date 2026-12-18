@@ -6,8 +6,8 @@
 export const SITE_URL = 'https://agear.cc';
 
 // Release placeholders (see site/README.md "Pre-release checklist").
-export const INSTALL_CMD_PRIMARY = 'npm install -g agear';
-export const INSTALL_CMD_ALT = 'npx agear';
+export const INSTALL_CMD_PRIMARY = 'npm install -g @salveandtango/agear';
+export const INSTALL_CMD_ALT = 'npx @salveandtango/agear';
 export const TUI_CMD = 'agear';
 export const INIT_CMD = 'agear init <owner/repo>';
 export const SYNC_CMD = 'agear sync';
