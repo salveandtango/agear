@@ -137,7 +137,7 @@ recordings/（补录后的 .cast / poster / 关键帧，及现有 README.md）
 **发版前必须逐项核对：**
 
 - [ ] **npm 包尚未发布**：确认 `@salveandtango/agear` 包已发布且 `npm install -g @salveandtango/agear`、`npx @salveandtango/agear` 实际可用；若发布方式变化（例如改用 `install.sh` 一行脚本），更新 `src/config.ts` 中的 `INSTALL_CMD_PRIMARY` / `INSTALL_CMD_ALT` 并重新构建。
-- [ ] **迁仓后链接**：`GITHUB_URL`、`ISSUES_URL` 当前按文案 v3 指向 `salveandtango/agear`；仓库迁到正式组织后更新这两项（根 `package.json` 的 `repository` 目前为 `progressive-2026/agear`，以最终发布决策为准）。
+- [x] **迁仓后链接**：仓库已迁至 `https://github.com/salveandtango/agear`，站内 `GITHUB_URL`、`ISSUES_URL` 与根 `package.json` 的 `repository` / `homepage` / `bugs` 均已指向 `salveandtango/agear`。
 - [ ] **真实 CLI 命令**：对照当前 CLI `--help` 与文档，确认 `INIT_CMD`、`TUI_CMD`、`RUN_CMD`、`SYNC_CMD`、`STATUS_CMD` 的语法与参数未变；文档正文中的命令（`agear doctor`、`agear env add`、`agear project add`、`agear upgrade` 等）也需与 CLI 保持一致。
 - [ ] **版权署名**：确认 `FOOTER_COPYRIGHT`（`salveandtango & Contributors`）无误。
 - [ ] **域名与绝对 URL**：当前假设站点为 `https://agear.cc`。若域名变化，需同时更新 `src/config.ts` 的 `SITE_URL`、`public/robots.txt` 的 `Sitemap:`、`public/sitemap-index.xml`、`public/sitemap-0.xml` 中的全部 URL。

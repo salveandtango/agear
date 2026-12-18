@@ -33,11 +33,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/progressive-2026/agear.git"
+    "url": "https://github.com/salveandtango/agear.git"
   },
-  "homepage": "https://github.com/progressive-2026/agear#readme",
+  "homepage": "https://github.com/salveandtango/agear#readme",
   "bugs": {
-    "url": "https://github.com/progressive-2026/agear/issues"
+    "url": "https://github.com/salveandtango/agear/issues"
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs"
