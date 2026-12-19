@@ -28,7 +28,7 @@ function serializeConflict(c, { includeStages = false } = {}) {
   return base;
 }
 
-export function runResolve(args = [], opts = {}) {
+export async function runResolve(args = [], opts = {}) {
   const cfg = loadConfig();
   if (!isGitRepo(cfg.repoPath)) {
     throw new AgearError(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`, {
@@ -44,6 +44,36 @@ export function runResolve(args = [], opts = {}) {
     const conflicts = collectConflicts(cfg, ledger);
     const serialized = conflicts.map(c => serializeConflict(c, { includeStages: Boolean(opts.json) }));
     const hasConflicts = serialized.length > 0;
+
+    const interactive = !opts.json
+      && !opts.dryRun
+      && !opts.abort
+      && (opts.interactive !== undefined
+        ? Boolean(opts.interactive)
+        : (opts.io ? Boolean(opts.io.interactive) : Boolean(process.stdin.isTTY && process.stdout.isTTY)));
+    if (interactive && hasConflicts) {
+      const { runConflictResolver } = await import('../tui/conflict-flow.mjs');
+      const io = opts.io ?? (await import('../tui/terminal.mjs')).createTuiIO();
+      if (io.interactive) {
+        const flow = await runConflictResolver({
+          io,
+          envOpts: {
+            env: opts.env,
+            secretsFile: opts.secretsFile,
+            checkGhAuth: opts.checkGhAuth,
+          },
+          syncDeps: opts.syncDeps,
+          backLabel: opts.backLabel ?? 'Exit',
+        });
+        const remaining = collectConflicts(cfg, loadApplied()).map(c => serializeConflict(c));
+        if (flow.action === 'finished' || flow.action === 'aborted') {
+          return { text: flow.text ?? '', conflicts: remaining, exitCode: flow.exitCode ?? EXIT_CODES.OK };
+        }
+        const exitCode = remaining.length > 0 ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
+        return { text: flow.text ?? '', conflicts: remaining, exitCode };
+      }
+    }
+
     const exitCode = hasConflicts ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
     const nextActions = hasConflicts
       ? serialized.map(c => ({
