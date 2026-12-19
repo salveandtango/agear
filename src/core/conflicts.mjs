@@ -281,7 +281,7 @@ function hasNonSkillMdDivergence(localDir, repoTargetDir) {
   return directoryHash(localDir, { ignoreRelPaths }) !== directoryHash(repoTargetDir, { ignoreRelPaths });
 }
 
-function validateTextResolution(content, repoRel, repoDir, { fullPath = null } = {}) {
+export function validateTextResolution(content, repoRel, repoDir, { fullPath = null } = {}) {
   if (hasConflictMarkers(content)) {
     throw new AgearError(
       'Cannot resolve conflict: resolved content still contains unresolved Git conflict markers (<<<<<<<, =======, >>>>>>>).',
@@ -345,9 +345,8 @@ function parseStrategy(strategyRaw) {
 /**
  * Apply a resolution to one conflict (`git-merge`, `skill-unmanaged`, or `project-unmanaged`).
  */
-export function resolveConflictById(cfg, ledger, conflictId, strategyRaw, { stdinText } = {}) {
-  const conflicts = collectConflicts(cfg, ledger);
-  const conflict = findConflict(conflicts, conflictId);
+export function resolveConflictById(cfg, ledger, conflictId, strategyRaw, { stdinText, snapshot = null } = {}) {
+  const conflict = snapshot ?? findConflict(collectConflicts(cfg, ledger), conflictId);
   const strategy = parseStrategy(strategyRaw);
 
   if (conflict.kind === 'git-merge') {

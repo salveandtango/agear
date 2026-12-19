@@ -376,6 +376,7 @@ export async function selectMenu({
   submitMarkedLabel = n => `Enter Delete ${n} marked`,
   submitCurrentLabel = 'Enter Delete current',
   searchPlaceholder = 'press / to search',
+  hotkeys = {},
   io,
 }) {
   let query = searchable ? String(initialQuery ?? '') : '';
@@ -644,6 +645,14 @@ export async function selectMenu({
     }
     if (multiMark && marked.size > 0 && key.name === 'char' && key.char === 'u') {
       marked.clear();
+      continue;
+    }
+    if (hotkeys && key.name === 'char' && key.char && Object.prototype.hasOwnProperty.call(hotkeys, key.char)) {
+      const targetValue = hotkeys[key.char];
+      const targetItem = visibleItems.find(it => !it.separator && !it.disabled && it.value === targetValue);
+      if (targetItem) {
+        return { type: 'select', value: targetItem.value, item: targetItem, index: items.indexOf(targetItem), query, markedValues: [...marked], hotkey: key.char };
+      }
       continue;
     }
     if (key.name === 'up') {
