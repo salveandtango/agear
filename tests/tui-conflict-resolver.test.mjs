@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
-  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCli, runCliResult } from '../src/cli.mjs';
@@ -21,16 +21,54 @@ import { stripAnsi } from '../src/core/ui.mjs';
 import { createScriptedTuiIO } from '../src/tui/terminal.mjs';
 
 const BIN_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agear.mjs');
-const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+
+function resolveRealGit() {
+  if (process.env.AGEAR_GIT_BIN && existsSync(process.env.AGEAR_GIT_BIN)) {
+    return process.env.AGEAR_GIT_BIN;
+  }
+  if (process.platform === 'win32') {
+    try {
+      const out = execFileSync('where.exe', ['git'], { encoding: 'utf8' });
+      const candidates = out.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+      const preferred = candidates.find(p => /\.exe$/iu.test(p) && existsSync(p))
+        ?? candidates.find(p => existsSync(p));
+      if (preferred) return preferred;
+    } catch {
+      // fall through to PATH scan
+    }
+    const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+    const pathVar = process.env[pathKey] || '';
+    const pathext = (process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM')
+      .split(';')
+      .map(entry => entry.trim())
+      .filter(Boolean);
+    for (const rawDir of pathVar.split(delimiter)) {
+      const dir = rawDir.trim().replace(/^"|"$/gu, '');
+      if (!dir) continue;
+      for (const ext of pathext) {
+        for (const candidate of [join(dir, `git${ext.toLowerCase()}`), join(dir, `git${ext}`)]) {
+          if (existsSync(candidate)) return candidate;
+        }
+      }
+    }
+    return 'git';
+  }
+  return execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+}
+
+const REAL_GIT = resolveRealGit();
 
 const ISOLATED_KEYS = [
   'HOME',
+  'USERPROFILE',
   'XDG_CONFIG_HOME',
   'XDG_STATE_HOME',
   'AGEAR_REPO',
   'AGEAR_SKILLS_DIR',
   'AGEAR_SECRETS_FILE',
   'AGEAR_GIT_BIN',
+  'GIT_CONFIG_NOSYSTEM',
+  'GIT_CONFIG_GLOBAL',
   'OMP_BIN',
   'PI_BIN',
   'DSH_BIN',
@@ -40,15 +78,32 @@ const ISOLATED_KEYS = [
   'EDITOR',
 ];
 
+function ensureDirOnPath(envObj, dir) {
+  if (!dir) return;
+  const pathKey = Object.keys(envObj).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const current = String(envObj[pathKey] ?? '');
+  const parts = current ? current.split(delimiter).filter(Boolean) : [];
+  const norm = p => {
+    const clean = p.trim().replace(/^"|"$/gu, '');
+    return process.platform === 'win32' ? clean.toLowerCase() : clean;
+  };
+  const target = norm(dir);
+  if (parts.some(p => norm(p) === target)) return;
+  envObj[pathKey] = [dir, ...parts].join(delimiter);
+}
+
 function makeMachineEnv(home) {
   return {
     HOME: home,
+    USERPROFILE: home,
     XDG_CONFIG_HOME: join(home, '.config'),
     XDG_STATE_HOME: join(home, '.local', 'state'),
     AGEAR_REPO: undefined,
     AGEAR_SKILLS_DIR: undefined,
     AGEAR_SECRETS_FILE: undefined,
     AGEAR_GIT_BIN: REAL_GIT,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: join(home, '.gitconfig'),
     OMP_BIN: '/nonexistent/omp',
     PI_BIN: '/nonexistent/pi',
     DSH_BIN: '/nonexistent/dsh',
@@ -63,6 +118,9 @@ function applyEnv(vars) {
   for (const [key, value] of Object.entries(vars)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
+  }
+  if (REAL_GIT !== 'git') {
+    ensureDirOnPath(process.env, dirname(REAL_GIT));
   }
 }
 
@@ -81,10 +139,21 @@ function buildSubprocessEnv(overrides) {
   const env = { ...process.env, NO_COLOR: '1' };
   delete env.FORCE_COLOR;
   for (const [key, value] of Object.entries(overrides)) {
-    if (value === undefined) delete env[key];
-    else env[key] = value;
+    const targetKey = process.platform === 'win32'
+      ? (Object.keys(env).find(k => k.toLowerCase() === key.toLowerCase()) || key)
+      : key;
+    if (value === undefined) delete env[targetKey];
+    else env[targetKey] = value;
+  }
+  if (REAL_GIT !== 'git') {
+    ensureDirOnPath(env, dirname(REAL_GIT));
   }
   return env;
+}
+
+function createNodeEditorCommand(scriptPath, source) {
+  writeFileSync(scriptPath, source, 'utf8');
+  return `"${process.execPath}" "${scriptPath}"`;
 }
 
 function runBin(args, env, opts = {}) {
@@ -102,13 +171,15 @@ function repoPathFor(home) {
 
 async function initTwoMachines(t, prefix) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const homeA = join(root, 'home-a');
   const homeB = join(root, 'home-b');
   mkdirSync(homeA, { recursive: true });
   mkdirSync(homeB, { recursive: true });
   const remote = join(root, 'remote.git');
-  runGit(['init', '--bare', '-b', 'main', remote]);
+  runGit(['init', '--bare', '-b', 'main', remote], {
+    env: { AGEAR_GIT_BIN: REAL_GIT, GIT_CONFIG_NOSYSTEM: '1' },
+  });
   const envA = makeMachineEnv(homeA);
   const envB = makeMachineEnv(homeB);
   const repoA = repoPathFor(homeA);
@@ -337,23 +408,26 @@ test('manual edit is blocked for conflict markers and plaintext secrets without 
 
   // 2. Editor writes leftover conflict markers: blocked in-page, nothing staged.
   // Also move down to [e] first to confirm hunk-only hint and verify seed file has no comment header.
-  const markerEditor = join(root, 'editor-markers.sh');
   const markerInfoFile = join(root, 'editor-info.txt');
   const seedCaptureFile = join(root, 'editor-seed.txt');
-  writeFileSync(
-    markerEditor,
-    `#!/bin/sh\ncp "$1" "${seedCaptureFile}"\nprintf '%s\\n%s' "$1" "$TEST_EDITOR_ENV" > "${markerInfoFile}"\ncat > "$1" <<'EOF'\n<<<<<<< HEAD\nlocal\n=======\nremote\n>>>>>>> origin/main\nEOF\n`,
+  const markerEditor = createNodeEditorCommand(
+    join(root, 'editor-markers.mjs'),
+    `import { copyFileSync, writeFileSync } from 'node:fs';
+const target = process.argv[2];
+copyFileSync(target, ${JSON.stringify(seedCaptureFile)});
+writeFileSync(${JSON.stringify(markerInfoFile)}, \`\${target}\\n\${process.env.TEST_EDITOR_ENV ?? ''}\`, 'utf8');
+writeFileSync(target, '<<<<<<< HEAD\\nlocal\\n=======\\nremote\\n>>>>>>> origin/main\\n', 'utf8');
+`,
   );
-  chmodSync(markerEditor, 0o755);
   process.env.VISUAL = '';
   process.env.EDITOR = markerEditor;
   const markerIO = createScriptedTuiIO(['enter', 'down', 'down', 'down', 'enter', 'escape', 'escape']);
   const markerRes = await runCliResult(['resolve'], { tuiIO: markerIO, env: { TEST_EDITOR_ENV: 'from-env' } });
   assert.equal(markerRes.exitCode, 2);
-  const [editedPath, editorEnv] = readFileSync(markerInfoFile, 'utf8').split('\n');
+  const [editedPath, editorEnv] = readFileSync(markerInfoFile, 'utf8').split(/\r?\n/u);
   assert.match(editedPath, /merge\.md$/u, 'editor temp file should keep the conflicted file extension');
   assert.equal(editorEnv, 'from-env', 'ctx.envOpts.env should be passed to the editor process');
-  const seedContent = readFileSync(seedCaptureFile, 'utf8');
+  const seedContent = readFileSync(seedCaptureFile, 'utf8').replace(/\r\n/gu, '\n');
   assert.equal(seedContent, 'value: local\nvalue: remote\n', 'hunk editor seed should contain only hunk lines with no comment header');
   const markerText = stripAnsi(markerIO.frames.join('\n'));
   assert.match(markerText, /only this conflict hunk/);
@@ -366,12 +440,12 @@ test('manual edit is blocked for conflict markers and plaintext secrets without 
   assert.match(readFileSync(conflictedFile, 'utf8'), /<<<<<<< /);
 
   // 3. Editor writes a plaintext secret: blocked with SECRET_DETECTED, never printed, nothing staged.
-  const secretEditor = join(root, 'editor-secret.sh');
-  writeFileSync(
-    secretEditor,
-    '#!/bin/sh\ncat > "$1" <<\'EOF\'\nvalue: local\nconst apiKey = "AKIA1234567890ABCDEF";\nEOF\n',
+  const secretEditor = createNodeEditorCommand(
+    join(root, 'editor-secret.mjs'),
+    `import { writeFileSync } from 'node:fs';
+writeFileSync(process.argv[2], 'value: local\\nconst apiKey = "AKIA1234567890ABCDEF";\\n', 'utf8');
+`,
   );
-  chmodSync(secretEditor, 0o755);
   process.env.EDITOR = secretEditor;
   const secretIO = createScriptedTuiIO(['enter', 'e', 'escape', 'escape']);
   const secretRes = await runCliResult(['resolve'], { tuiIO: secretIO });
@@ -427,7 +501,10 @@ test('Abort in-progress merge via confirmAction restores the working tree and le
   assert.match(text, /Merge Aborted/);
 
   assert.equal(mergeInProgress(repoB), false);
-  assert.equal(readFileSync(join(repoB, 'skills', 'abort-me', 'SKILL.md'), 'utf8'), '---\nname: abort-me\n---\nvalue: local\n');
+  assert.equal(
+    readFileSync(join(repoB, 'skills', 'abort-me', 'SKILL.md'), 'utf8').replace(/\r\n/gu, '\n'),
+    '---\nname: abort-me\n---\nvalue: local\n',
+  );
   assert.equal(runGit(['status', '--porcelain'], { cwd: repoB }).stdout.trim(), '');
   assert.equal(runGit(['rev-parse', 'refs/heads/main'], { cwd: remote }).stdout.trim(), remoteHeadBefore);
   const resolveCheck = await runCliResult(['resolve', '-j']);
@@ -552,7 +629,7 @@ test('staged files stay in the Level 1 list and can be re-entered to revise choi
 test('projection-only conflicts resolve through Keep local / Use repo and finish with Apply projections', async t => {
   isolateProcessEnv(t);
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-conflict-projection-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const home = join(root, 'home');
   mkdirSync(home, { recursive: true });
   const env = makeMachineEnv(home);
@@ -581,7 +658,7 @@ test('projection-only conflicts resolve through Keep local / Use repo and finish
   assert.match(text, /✓ applied \(local\)/);
   assert.match(text, /✓ Applied skill:skill-u/);
   assert.match(text, /Finish apply/);
-  assert.match(text, /Local path\(s\): ~\/\.agents\/skills\/skill-u/);
+  assert.match(text, /Local path\(s\): ~[\\/]\.agents[\\/]skills[\\/]skill-u/);
   assert.match(text, /unmanaged skill · unresolved/);
   assert.match(text, /Keep local \(this machine\)/);
   assert.match(text, /Use repo version \(GitHub\)/);
@@ -670,7 +747,7 @@ test('Keep both preview warns about conflicting same-key edits and points to man
 test('core rejects re-resolving an applied projection with Keep local and preserves repo content', async t => {
   isolateProcessEnv(t);
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-conflict-core-guard-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const home = join(root, 'home');
   mkdirSync(home, { recursive: true });
   const env = makeMachineEnv(home);
