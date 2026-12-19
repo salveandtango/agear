@@ -129,6 +129,17 @@ test('parseConflictHunks degrades gracefully for marker-less, binary, and malfor
   assert.equal(malformed.malformed, true);
   assert.equal(malformed.parseable, false);
   assert.equal(malformed.hunks.length, 0);
+
+  const orphanMid = parseConflictHunks('<<<<<<< HEAD\nlocal\n=======\nremote\n>>>>>>> origin/main\nmiddle\n=======\ntrailing\n');
+  assert.equal(orphanMid.hasMarkers, true);
+  assert.equal(orphanMid.malformed, true);
+  assert.equal(orphanMid.parseable, false);
+  assert.equal(orphanMid.hunks.length, 0);
+
+  const orphanEnd = parseConflictHunks('>>>>>>> stray\nplain text\n');
+  assert.equal(orphanEnd.hasMarkers, true);
+  assert.equal(orphanEnd.malformed, true);
+  assert.equal(orphanEnd.parseable, false);
 });
 
 test('getHunkBothText and detectKeepBothRisks flag duplicate keys and conflicting JSON objects', () => {
@@ -160,4 +171,26 @@ test('getHunkBothText and detectKeepBothRisks flag duplicate keys and conflictin
   const json = parseConflictHunks(jsonText);
   const jsonRisks = detectKeepBothRisks(json.hunks[0]);
   assert.ok(jsonRisks.some(w => /JSON object/u.test(w)), `expected JSON warning, got: ${jsonRisks.join('; ')}`);
+
+  const urlText = [
+    '<<<<<<< HEAD',
+    'https://local.example/one',
+    '=======',
+    'https://remote.example/two',
+    '>>>>>>> origin/main',
+    '',
+  ].join('\n');
+  const urls = parseConflictHunks(urlText);
+  assert.deepEqual(detectKeepBothRisks(urls.hunks[0]), []);
+
+  const nonJsonText = [
+    '<<<<<<< HEAD',
+    '{ not valid json',
+    '=======',
+    '{ also not valid json',
+    '>>>>>>> origin/main',
+    '',
+  ].join('\n');
+  const nonJson = parseConflictHunks(nonJsonText);
+  assert.deepEqual(detectKeepBothRisks(nonJson.hunks[0]), []);
 });

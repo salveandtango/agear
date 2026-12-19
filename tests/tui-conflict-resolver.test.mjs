@@ -14,6 +14,8 @@ import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCli, runCliResult } from '../src/cli.mjs';
+import { loadApplied, loadConfig } from '../src/core/config.mjs';
+import { collectConflicts, resolveConflictById } from '../src/core/conflicts.mjs';
 import { mergeInProgress, runGit } from '../src/core/git.mjs';
 import { stripAnsi } from '../src/core/ui.mjs';
 import { createScriptedTuiIO } from '../src/tui/terminal.mjs';
@@ -193,6 +195,10 @@ test('two-file nested conflict flow resolves 2 hunks (Keep both preview + Use re
     '2', // hunk 2: [2] Use remote (GitHub)
     'enter', // auto-focused next unresolved file: skills/dual/notes.md
     '1', // deleted-remotely: [1] Keep local (modified file)
+    'down', // auto-focused Finish sync -> Preview merged diff
+    'enter', // open Preview Merged Diff viewer
+    'enter', // close viewer (back to conflicts)
+    'up', // back to Commit merge & push
     'enter', // auto-focused Finish sync: Commit merge & push to origin/main
     'enter', // dismiss Sync Result viewer
   ]);
@@ -215,7 +221,15 @@ test('two-file nested conflict flow resolves 2 hunks (Keep both preview + Use re
   assert.match(text, /✓ staged \(both \+ remote\)/);
   assert.match(text, /Staged skills\/dual\/SKILL\.md/);
   assert.match(text, /Commit merge & push to origin\/main/);
+  assert.doesNotMatch(text, /preview \+ confirm/);
   assert.match(text, /✓ Sync Result/);
+
+  const previewFrame = stripAnsi(frames.find(frame => /Preview Merged Diff/.test(frame)) ?? '');
+  assert.match(previewFrame, /Resolved in this session:/);
+  assert.match(previewFrame, /skills\/dual\/SKILL\.md\s+staged \(both \+ remote\)/);
+  assert.match(previewFrame, /skills\/dual\/notes\.md\s+staged \(local\) · matches HEAD \(no diff below\)/);
+  assert.doesNotMatch(previewFrame, /Next steps/);
+  assert.doesNotMatch(text.slice(text.indexOf('Preview Merged Diff')), /Next steps/);
   assert.equal(mergeInProgress(repoB), false);
 
   const mergedSkill = readFileSync(join(repoB, 'skills', 'dual', 'SKILL.md'), 'utf8');
@@ -317,25 +331,30 @@ test('manual edit is blocked for conflict markers and plaintext secrets without 
   // 1. No $VISUAL / $EDITOR configured: friendly notice, no crash.
   process.env.VISUAL = '';
   process.env.EDITOR = '';
-  const noticeIO = createScriptedTuiIO(['enter', 'e', 'escape', 'escape']);
+  const noticeIO = createScriptedTuiIO(['enter', 'E', 'escape', 'escape']);
   await runCliResult(['resolve'], { tuiIO: noticeIO });
   assertFrameText(noticeIO.frames, /No \$VISUAL or \$EDITOR configured/, 'missing editor should show a friendly notice');
 
   // 2. Editor writes leftover conflict markers: blocked in-page, nothing staged.
   const markerEditor = join(root, 'editor-markers.sh');
+  const markerInfoFile = join(root, 'editor-info.txt');
   writeFileSync(
     markerEditor,
-    '#!/bin/sh\ncat > "$1" <<\'EOF\'\n<<<<<<< HEAD\nlocal\n=======\nremote\n>>>>>>> origin/main\nEOF\n',
+    `#!/bin/sh\nprintf '%s\\n%s' "$1" "$TEST_EDITOR_ENV" > "${markerInfoFile}"\ncat > "$1" <<'EOF'\n<<<<<<< HEAD\nlocal\n=======\nremote\n>>>>>>> origin/main\nEOF\n`,
   );
   chmodSync(markerEditor, 0o755);
   process.env.VISUAL = '';
   process.env.EDITOR = markerEditor;
   const markerIO = createScriptedTuiIO(['enter', 'e', 'escape', 'escape']);
-  const markerRes = await runCliResult(['resolve'], { tuiIO: markerIO });
+  const markerRes = await runCliResult(['resolve'], { tuiIO: markerIO, env: { TEST_EDITOR_ENV: 'from-env' } });
   assert.equal(markerRes.exitCode, 2);
+  const [editedPath, editorEnv] = readFileSync(markerInfoFile, 'utf8').split('\n');
+  assert.match(editedPath, /merge\.md$/u, 'editor temp file should keep the conflicted file extension');
+  assert.equal(editorEnv, 'from-env', 'ctx.envOpts.env should be passed to the editor process');
   const markerText = stripAnsi(markerIO.frames.join('\n'));
   assert.match(markerText, /CONFLICT_MARKERS_PRESENT/);
   assert.match(markerText, /conflict markers/i);
+  assert.match(markerText, /<<<<<<< \/ ======= \/\n\s+>>>>>>>\)\./);
   assert.equal(runGit(['rev-parse', 'HEAD'], { cwd: repoB }).stdout.trim(), headBefore);
   assert.equal(mergeInProgress(repoB), true);
   assert.match(readFileSync(conflictedFile, 'utf8'), /<<<<<<< /);
@@ -354,6 +373,8 @@ test('manual edit is blocked for conflict markers and plaintext secrets without 
   const secretText = stripAnsi(secretIO.frames.join('\n'));
   assert.match(secretText, /SECRET_DETECTED/);
   assert.match(secretText, /aws-access-key/);
+  assert.match(secretText, /skills\/edit-me\/SKILL\.md:2/);
+  assert.doesNotMatch(secretText, /at skills\/edit-me\/SKILL…/);
   assert.equal(secretText.includes('AKIA1234567890ABCDEF'), false, 'blocked secret value must not be echoed');
   assert.equal(runGit(['rev-parse', 'HEAD'], { cwd: repoB }).stdout.trim(), headBefore);
   assert.equal(mergeInProgress(repoB), true);
@@ -383,7 +404,10 @@ test('Abort in-progress merge via confirmAction restores the working tree and le
   const io = createScriptedTuiIO([
     'down', // from conflict file to Actions -> Abort in-progress merge
     'enter', // select Abort
-    'enter', // Confirm Merge Abort (default confirm)
+    'enter', // default focus is Cancel: pressing Enter must NOT abort
+    'enter', // reopen Abort confirm (cursor remembered on Abort row)
+    'up', // switch focus to Abort merge (--abort)
+    'enter', // confirm abort
     'enter', // dismiss Merge Aborted viewer
   ]);
   const result = await runCliResult(['sync'], { tuiIO: io });
@@ -391,6 +415,7 @@ test('Abort in-progress merge via confirmAction restores the working tree and le
   const text = stripAnsi(io.frames.join('\n'));
   assert.match(text, /Abort in-progress merge \(--abort\)/);
   assert.match(text, /Confirm Merge Abort/);
+  assert.match(text, /❯ Cancel \(back to conflicts\)/);
   assert.match(text, /What will NOT be touched/);
   assert.match(text, /Remote repository/);
   assert.match(text, /Merge Aborted/);
@@ -545,10 +570,19 @@ test('projection-only conflicts resolve through Keep local / Use repo and finish
   assert.equal(result.exitCode, 0, stripAnsi(io.frames.join('\n')).slice(-2000));
   const text = stripAnsi(io.frames.join('\n'));
   assert.match(text, /Projection conflicts · local machine vs sync repo/);
+  assert.match(text, /Projection Conflicts \(0\/1 resolved\)/);
+  assert.match(text, /Projection Conflicts Resolved \(1\/1 applied\)/);
+  assert.match(text, /✓ applied \(local\)/);
+  assert.match(text, /✓ Applied skill:skill-u/);
+  assert.match(text, /Finish apply/);
+  assert.match(text, /Local path\(s\): ~\/\.agents\/skills\/skill-u/);
   assert.match(text, /unmanaged skill · unresolved/);
   assert.match(text, /Keep local \(this machine\)/);
   assert.match(text, /Use repo version \(GitHub\)/);
   assert.match(text, /Apply projections/);
+  assert.doesNotMatch(text, /Merge Conflicts/);
+  assert.doesNotMatch(text, /✓ staged/);
+  assert.doesNotMatch(text, /preview \+ confirm/);
   assert.doesNotMatch(text, /Commit merge & push/);
   assert.match(text, /✓ Sync Result/);
   assert.match(readFileSync(join(repo, 'skills', 'skill-u', 'SKILL.md'), 'utf8'), /local version/);
@@ -624,4 +658,228 @@ test('Keep both preview warns about conflicting same-key edits and points to man
   assert.match(text, /same key "value"/);
   assert.match(text, /Edit manually/);
   assert.equal(mergeInProgress(repoB), true);
+});
+
+test('core rejects re-resolving an applied projection with Keep local and preserves repo content', async t => {
+  isolateProcessEnv(t);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-conflict-core-guard-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  const env = makeMachineEnv(home);
+  applyEnv(env);
+  await runCli(['init']);
+  const repo = repoPathFor(home);
+  writeSkill(repo, 'guard-me', { 'SKILL.md': '---\nname: guard-me\n---\nrepo version\n' });
+  const localSkill = join(home, '.agents', 'skills', 'guard-me');
+  mkdirSync(localSkill, { recursive: true });
+  writeFileSync(join(localSkill, 'SKILL.md'), '---\nname: guard-me\n---\nlocal version\n');
+  const applyConflict = await runCliResult(['apply', '-j']);
+  assert.equal(applyConflict.exitCode, 2);
+
+  const cfg = loadConfig();
+  const ledger = loadApplied();
+  const conflict = collectConflicts(cfg, ledger).find(item => item.id === 'skill:guard-me');
+  assert.ok(conflict);
+  resolveConflictById(cfg, ledger, conflict.id, 'local', { snapshot: conflict });
+  assert.match(readFileSync(join(repo, 'skills', 'guard-me', 'SKILL.md'), 'utf8'), /local version/);
+
+  assert.throws(
+    () => resolveConflictById(loadConfig(), loadApplied(), conflict.id, 'local', { snapshot: conflict }),
+    /already points to the sync repo skill directory/,
+  );
+  assert.match(readFileSync(join(repo, 'skills', 'guard-me', 'SKILL.md'), 'utf8'), /local version/);
+});
+
+test('re-entering a staged deletion and accepting deletion again does not crash with git rm exit 128', async t => {
+  isolateProcessEnv(t);
+  const { remote, envA, envB, repoA, repoB } = await initTwoMachines(t, 'agear-conflict-delete-reenter-');
+  applyEnv(envA);
+  writeSkill(repoA, 'del-reenter', {
+    'SKILL.md': '---\nname: del-reenter\n---\n# v1\n',
+    'notes.md': 'v1\n',
+  });
+  await runCli(['sync']);
+  applyEnv(envB);
+  await runCli(['init', remote]);
+  await runCli(['apply']);
+  applyEnv(envA);
+  rmSync(join(repoA, 'skills', 'del-reenter', 'notes.md'));
+  await runCli(['sync']);
+  applyEnv(envB);
+  writeFileSync(join(repoB, 'skills', 'del-reenter', 'notes.md'), 'local edit\n');
+  const paused = await runCliResult(['sync', '-j']);
+  assert.equal(paused.exitCode, 2);
+
+  const io = createScriptedTuiIO([
+    'enter', // open deleted-remotely file
+    '2', // Accept deletion (remote)
+    'up', // from finish back to the staged entry
+    'enter', // re-enter stages deletion
+    '2', // Accept deletion (remote) again (--ignore-unmatch)
+    'enter', // Commit merge & push
+    'enter', // dismiss Sync Result viewer
+  ]);
+  const result = await runCliResult(['resolve'], { tuiIO: io });
+  const text = stripAnsi(io.frames.join('\n'));
+  assert.equal(result.exitCode, 0, text.slice(-2000));
+  assert.match(text, /✓ staged \(deleted\)/);
+  assert.doesNotMatch(text, /pathspec did not match/i);
+  assert.doesNotMatch(text, /exit 128/i);
+  assert.equal(mergeInProgress(repoB), false);
+  assert.equal(runGit(['show', 'refs/heads/main:skills/del-reenter/notes.md'], { cwd: remote, allowFailure: true }).status === 0, false);
+  assert.equal(runGit(['diff', '--name-only', '--diff-filter=U'], { cwd: repoB }).stdout.trim(), '');
+});
+
+test('interactive exits and Ctrl+C return exit 2 while merge is unresolved or staged uncommitted', async t => {
+  isolateProcessEnv(t);
+  const { remote, envA, envB, repoA, repoB } = await initTwoMachines(t, 'agear-conflict-exitcode-');
+  applyEnv(envA);
+  writeSkill(repoA, 'exit-me', { 'SKILL.md': '---\nname: exit-me\n---\nvalue: v1\n' });
+  await runCli(['sync']);
+  applyEnv(envB);
+  await runCli(['init', remote]);
+  await runCli(['apply']);
+  applyEnv(envA);
+  writeFileSync(join(repoA, 'skills', 'exit-me', 'SKILL.md'), '---\nname: exit-me\n---\nvalue: remote\n');
+  await runCli(['sync']);
+  applyEnv(envB);
+  writeFileSync(join(repoB, 'skills', 'exit-me', 'SKILL.md'), '---\nname: exit-me\n---\nvalue: local\n');
+  const paused = await runCliResult(['sync', '-j']);
+  assert.equal(paused.exitCode, 2);
+  const headBefore = runGit(['rev-parse', 'HEAD'], { cwd: repoB }).stdout.trim();
+
+  const ctrlResolve = await runCliResult(['resolve'], { tuiIO: createScriptedTuiIO(['ctrl-c']) });
+  assert.equal(ctrlResolve.exitCode, 2);
+  const ctrlSync = await runCliResult(['sync'], { tuiIO: createScriptedTuiIO(['ctrl-c']) });
+  assert.equal(ctrlSync.exitCode, 2);
+  assert.equal(mergeInProgress(repoB), true);
+
+  const escIO = createScriptedTuiIO(['enter', '1', 'escape']);
+  const escRes = await runCliResult(['resolve'], { tuiIO: escIO });
+  assert.equal(escRes.exitCode, 2, stripAnsi(escIO.frames.join('\n')).slice(-1200));
+  const escText = stripAnsi(escIO.frames.join('\n'));
+  assert.match(escText, /Merge Conflicts Resolved \(1\/1 staged\)/);
+  assert.ok(
+    escIO.frames.some(frame => /Commit merge & push to origin\/main/.test(stripAnsi(frame))),
+    'staged merge must still show finish prompt',
+  );
+  assert.equal(mergeInProgress(repoB), true);
+  assert.equal(runGit(['rev-parse', 'HEAD'], { cwd: repoB }).stdout.trim(), headBefore);
+  assert.equal(runGit(['diff', '--name-only', '--diff-filter=U'], { cwd: repoB }).stdout.trim(), '');
+});
+
+test('--no-push relabels Finish as Commit merge (local only) and skips pushing', async t => {
+  isolateProcessEnv(t);
+  const { remote, envA, envB, repoA, repoB } = await initTwoMachines(t, 'agear-conflict-nopush-');
+  applyEnv(envA);
+  writeSkill(repoA, 'nopush-me', { 'SKILL.md': '---\nname: nopush-me\n---\nvalue: v1\n' });
+  await runCli(['sync']);
+  applyEnv(envB);
+  await runCli(['init', remote]);
+  await runCli(['apply']);
+  applyEnv(envA);
+  writeFileSync(join(repoA, 'skills', 'nopush-me', 'SKILL.md'), '---\nname: nopush-me\n---\nvalue: remote\n');
+  await runCli(['sync']);
+  const remoteHeadBefore = runGit(['rev-parse', 'refs/heads/main'], { cwd: remote }).stdout.trim();
+  applyEnv(envB);
+  writeFileSync(join(repoB, 'skills', 'nopush-me', 'SKILL.md'), '---\nname: nopush-me\n---\nvalue: local\n');
+
+  const io = createScriptedTuiIO([
+    'enter', // conflict list: open nopush-me
+    '2', // Use remote hunk
+    'enter', // Commit merge (local only)
+    'enter', // dismiss Sync Result viewer
+  ]);
+  const result = await runCliResult(['sync', '--no-push'], { tuiIO: io });
+  const text = stripAnsi(io.frames.join('\n'));
+  assert.equal(result.exitCode, 0, text.slice(-2000));
+  assert.match(text, /Commit merge \(local only\)/);
+  assert.doesNotMatch(text, /Commit merge & push/);
+  assert.equal(mergeInProgress(repoB), false);
+  assert.equal(runGit(['rev-parse', 'refs/heads/main'], { cwd: remote }).stdout.trim(), remoteHeadBefore);
+  assert.notEqual(runGit(['rev-parse', 'HEAD'], { cwd: repoB }).stdout.trim(), remoteHeadBefore);
+});
+
+test('orphan conflict markers outside a valid hunk degrade to whole-file resolution without locking the hunk UI', async t => {
+  isolateProcessEnv(t);
+  const { remote, envA, envB, repoA, repoB } = await initTwoMachines(t, 'agear-conflict-orphan-');
+  applyEnv(envA);
+  writeSkill(repoA, 'orphan-me', { 'SKILL.md': '---\nname: orphan-me\n---\nvalue: v1\n' });
+  await runCli(['sync']);
+  applyEnv(envB);
+  await runCli(['init', remote]);
+  await runCli(['apply']);
+  applyEnv(envA);
+  writeFileSync(join(repoA, 'skills', 'orphan-me', 'SKILL.md'), '---\nname: orphan-me\n---\nvalue: remote\n');
+  await runCli(['sync']);
+  applyEnv(envB);
+  writeFileSync(join(repoB, 'skills', 'orphan-me', 'SKILL.md'), '---\nname: orphan-me\n---\nvalue: local\n');
+  const paused = await runCliResult(['sync', '-j']);
+  assert.equal(paused.exitCode, 2);
+  const conflicted = join(repoB, 'skills', 'orphan-me', 'SKILL.md');
+  writeFileSync(conflicted, `${readFileSync(conflicted, 'utf8')}=======\n`);
+
+  const io = createScriptedTuiIO([
+    'enter', // open orphan-marker conflict
+    '2', // whole-file: Use remote (GitHub)
+    'enter', // Commit merge & push
+    'enter', // dismiss Sync Result viewer
+  ]);
+  const result = await runCliResult(['resolve'], { tuiIO: io });
+  const text = stripAnsi(io.frames.join('\n'));
+  assert.equal(result.exitCode, 0, text.slice(-2000));
+  assert.match(text, /Conflict markers are incomplete or malformed — resolve the whole file\./);
+  assert.doesNotMatch(text, /Hunk 1\//);
+  assert.match(text, /\[e\] Edit manually/);
+  assert.equal(mergeInProgress(repoB), false);
+  assert.doesNotMatch(readFileSync(conflicted, 'utf8'), /^=======$/mu);
+  assert.match(readFileSync(conflicted, 'utf8'), /value: remote/);
+});
+
+test('multi-hunk final validation failure keeps choices and lets the user revise an earlier hunk', async t => {
+  isolateProcessEnv(t);
+  const { remote, envA, envB, repoA, repoB } = await initTwoMachines(t, 'agear-conflict-revise-hunk-');
+  applyEnv(envA);
+  writeSkill(repoA, 'revise-me', { 'SKILL.md': DUAL_INITIAL });
+  await runCli(['sync']);
+  applyEnv(envB);
+  await runCli(['init', remote]);
+  await runCli(['apply']);
+
+  // Commit the secret-containing local side directly so the merge conflict stage holds it
+  // (agear sync's own secret scan would block a dirty file before the merge).
+  const localWithSecret = DUAL_LOCAL
+    .replace(/dual/g, 'revise-me')
+    .replace('local-2\n', 'apiKey = "AKIA1234567890ABCDEF"\n');
+  writeFileSync(join(repoB, 'skills', 'revise-me', 'SKILL.md'), localWithSecret);
+  runGit(['add', 'skills/revise-me/SKILL.md'], { cwd: repoB });
+  runGit(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'local secret edit'], { cwd: repoB });
+
+  applyEnv(envA);
+  writeFileSync(join(repoA, 'skills', 'revise-me', 'SKILL.md'), DUAL_REMOTE.replace(/dual/g, 'revise-me'));
+  await runCli(['sync']);
+  applyEnv(envB);
+  runGit(['fetch', 'origin'], { cwd: repoB });
+  const merged = runGit(['merge', '--no-edit', 'origin/main'], { cwd: repoB, allowFailure: true });
+  assert.notEqual(merged.status, 0, 'setup should create a conflicted merge');
+  assert.equal(mergeInProgress(repoB), true);
+
+  const io = createScriptedTuiIO([
+    'enter', // open revise-me file
+    '1', // hunk 1 Keep local (contains secret)
+    '2', // hunk 2 Use remote -> final validation fails, back to hunk 1 with error
+    '2', // hunk 1 Use remote (no secret)
+    '2', // hunk 2 Use remote again -> stages cleanly
+    'enter', // Commit merge & push
+    'enter', // dismiss Sync Result viewer
+  ]);
+  const result = await runCliResult(['resolve'], { tuiIO: io });
+  const text = stripAnsi(io.frames.join('\n'));
+  assert.equal(result.exitCode, 0, text.slice(-2000));
+  assert.match(text, /SECRET_DETECTED: 2 potential secret\(s\) \[aws-access-key, generic-secret\]/);
+  assert.match(text, /Hunk 1\/2/);
+  assert.match(text, /Merge Conflicts Resolved \(1\/1 staged\)/);
+  assert.match(readFileSync(join(repoB, 'skills', 'revise-me', 'SKILL.md'), 'utf8'), /remote-2/);
+  assert.doesNotMatch(readFileSync(join(repoB, 'skills', 'revise-me', 'SKILL.md'), 'utf8'), /AKIA1234567890ABCDEF/);
 });

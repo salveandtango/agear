@@ -1,13 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import { runApply } from '../commands/apply.mjs';
 import { runDiff } from '../commands/inspect.mjs';
 import { runSync } from '../commands/sync.mjs';
 import { loadApplied, loadConfig } from '../core/config.mjs';
 import { collectConflicts, resolveConflictById, validateTextResolution } from '../core/conflicts.mjs';
-import { currentBranch, mergeInProgress } from '../core/git.mjs';
+import { currentBranch, getRemoteUrl, mergeInProgress, runGit } from '../core/git.mjs';
 import { callout, icon, truncateVisible } from '../core/ui.mjs';
 import {
   buildResolvedText,
@@ -22,6 +22,22 @@ import { t } from './theme.mjs';
 
 function displayPath(conflict) {
   return conflict.file || conflict.id;
+}
+
+function shortenHomePath(input) {
+  const value = String(input ?? '');
+  const home = process.env.HOME || process.env.USERPROFILE || '';
+  if (!home) return value;
+  if (value === home) return '~';
+  if (value.startsWith(`${home}/`) || value.startsWith(`${home}\\`)) {
+    return `~${value.slice(home.length)}`;
+  }
+  return value;
+}
+
+function hunkCalloutLimit(io, fallback = 12) {
+  const rows = Number(io?.rows) || 30;
+  return Math.max(2, Math.min(fallback, Math.floor((rows - 14) / 2)));
 }
 
 function splitDiffLines(text) {
@@ -57,10 +73,10 @@ function formatResolutionError(err) {
   if (err?.code === 'SECRET_DETECTED') {
     const findings = Array.isArray(err.details?.findings) ? err.details.findings : [];
     const rules = [...new Set(findings.map(finding => finding.rule).filter(Boolean))];
-    const where = findings
-      .slice(0, 2)
+    const where = [...new Set(findings
       .map(finding => `${finding.file}${finding.line ? `:${finding.line}` : ''}`)
-      .filter(Boolean)
+      .filter(Boolean))]
+      .slice(0, 2)
       .join(', ');
     const count = findings.length || 1;
     return `SECRET_DETECTED: ${count} potential secret(s) [${rules.join(', ') || 'secret'}]${where ? ` at ${where}` : ''}.`;
@@ -71,7 +87,8 @@ function formatResolutionError(err) {
   return `${code}${parts.slice(0, 3).join(' | ')}`;
 }
 
-function splitCommandLine(input) {
+export function splitCommandLine(input, { platform = process.platform } = {}) {
+  const windows = platform === 'win32';
   const parts = [];
   let current = '';
   let quote = null;
@@ -80,7 +97,10 @@ function splitCommandLine(input) {
     if (quote) {
       if (ch === quote) {
         quote = null;
-      } else if (ch === '\\' && quote === '"' && i + 1 < input.length) {
+      } else if (ch === '\\' && quote === '"' && input[i + 1] === '"') {
+        i += 1;
+        current += '"';
+      } else if (!windows && ch === '\\' && quote === '"' && i + 1 < input.length) {
         i += 1;
         current += input[i];
       } else {
@@ -99,7 +119,7 @@ function splitCommandLine(input) {
       }
       continue;
     }
-    if (ch === '\\' && i + 1 < input.length) {
+    if (!windows && ch === '\\' && i + 1 < input.length) {
       i += 1;
       current += input[i];
       continue;
@@ -110,8 +130,91 @@ function splitCommandLine(input) {
   return parts;
 }
 
-async function editWithExternalEditor(io, initialText, { validate }) {
-  const rawEditor = String(process.env.VISUAL || process.env.EDITOR || '').trim();
+function quoteCmdArgument(token) {
+  const value = String(token ?? '');
+  if (!value) return '""';
+  if (!/[\s"&()<>^|]/u.test(value)) return value;
+  return `"${value.replace(/"/gu, '""')}"`;
+}
+
+function buildCmdInvocation(parts, filePath, env) {
+  const comspec = env.ComSpec || env.COMSPEC || env.comspec || 'cmd.exe';
+  const line = [parts[0], ...parts.slice(1), filePath].map(quoteCmdArgument).join(' ');
+  return { command: comspec, args: ['/d', '/s', '/c', `"${line}"`] };
+}
+
+function windowsJoin(dir, name) {
+  if (!dir) return name;
+  return /[\\/]$/u.test(dir) ? `${dir}${name}` : `${dir}\\${name}`;
+}
+
+/**
+ * Resolve the executable/args used to launch an external editor. On Windows,
+ * `.cmd` / `.bat` scripts (or PATHEXT-resolved scripts) are launched through
+ * `cmd.exe`; `.exe` and POSIX commands stay direct argv spawns.
+ */
+export function resolveEditorInvocation(editorRaw, filePath, {
+  platform = process.platform,
+  env = process.env,
+  exists = existsSync,
+} = {}) {
+  const parts = splitCommandLine(String(editorRaw ?? ''), { platform });
+  if (!parts.length) return { command: '', args: [] };
+  if (platform !== 'win32') {
+    return { command: parts[0], args: [...parts.slice(1), filePath] };
+  }
+  const envVars = env ?? {};
+  const baseName = parts[0].split(/[\\/]/u).pop() || parts[0];
+  const dotIndex = baseName.lastIndexOf('.');
+  const directExt = dotIndex > 0 ? baseName.slice(dotIndex).toLowerCase() : '';
+  const isCmdScript = ext => ext === '.cmd' || ext === '.bat';
+  const pathext = String(envVars.PATHEXT || envVars.Pathext || '.COM;.EXE;.BAT;.CMD')
+    .split(';')
+    .map(entry => entry.trim())
+    .filter(Boolean);
+  let resolvedCommand = parts[0];
+  let resolvedExt = directExt;
+
+  if (!directExt) {
+    const pathVar = envVars.PATH || envVars.Path || envVars.path || '';
+    const dirs = String(pathVar).split(';').filter(Boolean);
+    let found = null;
+    for (const dir of dirs) {
+      for (const ext of pathext) {
+        const candidates = [
+          windowsJoin(dir, `${parts[0]}${ext.toLowerCase()}`),
+          windowsJoin(dir, `${parts[0]}${ext}`),
+        ];
+        for (const candidate of candidates) {
+          if (exists(candidate)) {
+            found = { path: candidate, ext: ext.toLowerCase() };
+            break;
+          }
+        }
+        if (found) break;
+      }
+      if (found) break;
+    }
+    if (found) {
+      resolvedCommand = found.path;
+      resolvedExt = found.ext;
+    } else {
+      const pathextHasCmd = pathext.some(ext => isCmdScript(ext.toLowerCase()));
+      if (pathextHasCmd) return buildCmdInvocation(parts, filePath, envVars);
+    }
+  }
+
+  if (isCmdScript(resolvedExt)) return buildCmdInvocation(parts, filePath, envVars);
+  return { command: resolvedCommand, args: [...parts.slice(1), filePath] };
+}
+
+async function editWithExternalEditor(io, initialText, {
+  validate,
+  fileExtension = '',
+  env = undefined,
+}) {
+  const effectiveEnv = { ...process.env, ...(env ?? {}) };
+  const rawEditor = String(effectiveEnv.VISUAL || effectiveEnv.EDITOR || '').trim();
   if (!rawEditor) {
     return {
       ok: false,
@@ -119,48 +222,64 @@ async function editWithExternalEditor(io, initialText, { validate }) {
       message: 'No $VISUAL or $EDITOR configured. Set one (for example: export EDITOR=vim) to edit manually.',
     };
   }
-  const parts = splitCommandLine(rawEditor);
-  if (!parts.length) {
+  const extension = fileExtension && fileExtension.startsWith('.') ? fileExtension : (fileExtension ? `.${fileExtension}` : '.txt');
+  const tmpDir = mkdtempSync(join(tmpdir(), 'agear-conflict-edit-'));
+  const editFile = join(tmpDir, `merge${extension || '.txt'}`);
+  const resolvedInvocation = resolveEditorInvocation(rawEditor, editFile, {
+    platform: process.platform,
+    env: effectiveEnv,
+  });
+  if (!resolvedInvocation.command) {
+    rmSync(tmpDir, { recursive: true, force: true });
     return { ok: false, kind: 'notice', message: 'Configured $VISUAL / $EDITOR is empty.' };
   }
-  const tmpDir = mkdtempSync(join(tmpdir(), 'agear-conflict-edit-'));
-  const tmpFile = join(tmpDir, 'merge.txt');
-  writeFileSync(tmpFile, initialText ?? '', 'utf8');
   let result;
+  let exitedRaw = false;
+  let fileText = null;
+  let thrown = null;
   try {
+    writeFileSync(editFile, initialText ?? '', 'utf8');
     io.exitRaw();
-    result = spawnSync(parts[0], [...parts.slice(1), tmpFile], { stdio: 'inherit', env: process.env });
+    exitedRaw = true;
+    result = spawnSync(resolvedInvocation.command, resolvedInvocation.args, { stdio: 'inherit', env: effectiveEnv });
+    if (!result?.error && result?.status === 0) {
+      fileText = readFileSync(editFile, 'utf8');
+      if (validate) validate(fileText);
+    }
   } catch (err) {
-    result = { error: err };
+    thrown = err;
   } finally {
-    try {
-      io.enterRaw();
-    } catch {
-      // restoring raw mode must never crash the resolver
+    if (exitedRaw) {
+      try {
+        io.enterRaw();
+      } catch {
+        // restoring raw mode must never crash the resolver
+      }
     }
-  }
-  try {
-    if (result?.error) {
-      const detail = result.error.code === 'ENOENT'
-        ? 'command not found'
-        : (result.error.message || String(result.error));
-      return { ok: false, kind: 'error', message: `Could not launch editor "${parts[0]}": ${detail}.` };
-    }
-    if (result?.status !== 0) {
-      return {
-        ok: false,
-        kind: 'notice',
-        message: `Editor exited with status ${result?.status ?? 'unknown'}; changes were not applied.`,
-      };
-    }
-    const text = readFileSync(tmpFile, 'utf8');
-    if (validate) validate(text);
-    return { ok: true, text };
-  } catch (err) {
-    return { ok: false, kind: 'error', message: formatResolutionError(err) };
-  } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
+
+  if (thrown) {
+    if (result && !result.error && result.status === 0) {
+      return { ok: false, kind: 'error', message: formatResolutionError(thrown) };
+    }
+    const detail = thrown.code === 'ENOENT' ? 'command not found' : (thrown.message || String(thrown));
+    return { ok: false, kind: 'error', message: `Could not launch editor "${resolvedInvocation.command}": ${detail}.` };
+  }
+  if (result?.error) {
+    const detail = result.error.code === 'ENOENT'
+      ? 'command not found'
+      : (result.error.message || String(result.error));
+    return { ok: false, kind: 'error', message: `Could not launch editor "${resolvedInvocation.command}": ${detail}.` };
+  }
+  if (result?.status !== 0) {
+    return {
+      ok: false,
+      kind: 'notice',
+      message: `Editor exited with status ${result?.status ?? 'unknown'}; changes were not applied.`,
+    };
+  }
+  return { ok: true, text: fileText ?? '' };
 }
 
 function resolveWithStrategy(ctx, entry, strategyRaw, extra = {}) {
@@ -174,7 +293,8 @@ function resolveWithStrategy(ctx, entry, strategyRaw, extra = {}) {
 
 function statusForEntry(entry) {
   if (entry.resolved) {
-    return { text: `✓ staged (${entry.summary || 'resolved'})`, tone: 'ok' };
+    const verb = entry.conflict.kind === 'git-merge' ? 'staged' : 'applied';
+    return { text: `✓ ${verb} (${entry.summary || 'resolved'})`, tone: 'ok' };
   }
   const conflict = entry.conflict;
   if (conflict.kind === 'git-merge') {
@@ -197,7 +317,10 @@ function statusForEntry(entry) {
 
 function describeEntry(entry) {
   if (entry.resolved) {
-    return 'Staged for commit. Press Enter to reopen resolution choices before finishing.';
+    if (entry.conflict.kind === 'git-merge') {
+      return 'Staged for commit. Press Enter to reopen resolution choices before finishing.';
+    }
+    return 'Applied to the sync repo. Re-entry is disabled to protect the synced copy.';
   }
   const conflict = entry.conflict;
   if (conflict.kind === 'git-merge') {
@@ -231,7 +354,7 @@ function describeEntry(entry) {
   return 'Review the conflict diff and resolve it manually.';
 }
 
-function buildHunkHeaderLines(conflict, hunk, index, total) {
+function buildHunkHeaderLines(conflict, hunk, index, total, io) {
   const lines = [
     `  ${t.err('!')} ${t.heading(`Merge Conflicts › ${displayPath(conflict)}`)}`,
     `  ${t.muted(`Hunk ${index + 1}/${total} · local: ${hunk.localLabel} · remote: ${hunk.remoteLabel}`)}`,
@@ -239,8 +362,9 @@ function buildHunkHeaderLines(conflict, hunk, index, total) {
   if (hunk.contextBefore.length) {
     lines.push('', ...hunk.contextBefore.map(line => `  ${t.muted(line)}`));
   }
-  lines.push('', ...calloutLines('Local', textLines(hunk.local, 12), 'info', 12).map(line => `  ${line}`));
-  lines.push('', ...calloutLines('Remote', textLines(hunk.remote, 12), 'info', 12).map(line => `  ${line}`));
+  const maxCallout = hunkCalloutLimit(io, 12);
+  lines.push('', ...calloutLines('Local', textLines(hunk.local, maxCallout), 'info', maxCallout).map(line => `  ${line}`));
+  lines.push('', ...calloutLines('Remote', textLines(hunk.remote, maxCallout), 'info', maxCallout).map(line => `  ${line}`));
   if (hunk.contextAfter.length) {
     lines.push('', ...hunk.contextAfter.map(line => `  ${t.muted(line)}`));
   }
@@ -269,8 +393,8 @@ async function resolveGitContentEntry(ctx, entry) {
         return { status: 'resolved' };
       } catch (err) {
         statusBanner = `${icon.err()} ${t.err(formatResolutionError(err))}`;
-        resolutions[total - 1] = null;
-        hunkIndex = total - 1;
+        // Keep prior choices and restart from the first hunk so users can revise any hunk.
+        hunkIndex = 0;
         continue;
       }
     }
@@ -303,7 +427,7 @@ async function resolveGitContentEntry(ctx, entry) {
       },
     ];
 
-    const headerLines = buildHunkHeaderLines(conflict, hunk, hunkIndex, total);
+    const headerLines = buildHunkHeaderLines(conflict, hunk, hunkIndex, total, ctx.io);
     const pick = await selectMenu({
       headerLines,
       items,
@@ -353,6 +477,8 @@ async function resolveGitContentEntry(ctx, entry) {
       const seed = getHunkBothText(parsed, hunk);
       const editRes = await editWithExternalEditor(ctx.io, seed, {
         validate: text => validateTextResolution(text, conflict.file, loadConfig().repoPath),
+        fileExtension: extname(conflict.file),
+        env: ctx.envOpts?.env,
       });
       if (!editRes.ok) {
         statusBanner = editRes.kind === 'notice'
@@ -360,8 +486,9 @@ async function resolveGitContentEntry(ctx, entry) {
           : `${icon.err()} ${t.err(editRes.message)}`;
         continue;
       }
-      let edited = editRes.text;
-      if (edited && !edited.endsWith('\n')) edited += parsed.eol || '\n';
+      const targetEol = parsed.eol === '\r\n' ? '\r\n' : '\n';
+      let edited = editRes.text.replace(/\r\n|\n/gu, targetEol);
+      if (edited && !edited.endsWith(targetEol)) edited += targetEol;
       resolutions[hunkIndex] = { choice: 'edited', text: edited };
       hunkIndex += 1;
       continue;
@@ -382,7 +509,7 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
     `  ${t.muted(`[${conflict.kind}${conflict.subkind ? ` · ${conflict.subkind}` : ''}]`)}`,
     `  ${t.warn('!')} ${t.warn(reason)}`,
     '',
-    ...conflictDiffBlock(conflict, 10).map(line => `  ${line}`),
+    ...conflictDiffBlock(conflict, hunkCalloutLimit(ctx.io, 10)).map(line => `  ${line}`),
   ];
   const items = [
     {
@@ -397,21 +524,27 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
       description: 'Use the remote version of the whole file.',
       safetyNote: 'Rewrites the file and stages it.',
     },
-    {
+    ...(parsed.binary ? [] : [{
       value: 'edit',
       label: '[e] Edit manually',
       description: 'Open $VISUAL / $EDITOR to edit the merged file content.',
       safetyNote: 'Validated for conflict markers and secrets before staging.',
-    },
+    }]),
   ];
+  const hotkeys = parsed.binary
+    ? { 1: 'local', 2: 'remote', l: 'local', r: 'remote' }
+    : { 1: 'local', 2: 'remote', e: 'edit', l: 'local', r: 'remote' };
+  const footerHint = parsed.binary
+    ? '↑/↓ Move · Enter Select · 1/2 Shortcut · Esc Back to conflicts'
+    : '↑/↓ Move · Enter Select · 1/2/e Shortcut · Esc Back to conflicts';
 
   while (true) {
     const pick = await selectMenu({
       headerLines,
       items,
       statusBanner,
-      footerHint: '↑/↓ Move · Enter Select · 1/2/e Shortcut · Esc Back to conflicts',
-      hotkeys: { 1: 'local', 2: 'remote', e: 'edit', l: 'local', r: 'remote' },
+      footerHint,
+      hotkeys,
       io: ctx.io,
     });
     statusBanner = '';
@@ -435,6 +568,8 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
       const seed = conflict.stages?.working ?? conflict.stages?.ours ?? conflict.stages?.theirs ?? '';
       const editRes = await editWithExternalEditor(ctx.io, seed, {
         validate: text => validateTextResolution(text, conflict.file, loadConfig().repoPath),
+        fileExtension: extname(conflict.file),
+        env: ctx.envOpts?.env,
       });
       if (!editRes.ok) {
         statusBanner = editRes.kind === 'notice'
@@ -442,8 +577,11 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
           : `${icon.err()} ${t.err(editRes.message)}`;
         continue;
       }
+      const fileEol = parsed.eol === '\r\n' ? '\r\n' : '\n';
+      let edited = editRes.text.replace(/\r\n|\n/gu, fileEol);
+      if (edited && !edited.endsWith(fileEol)) edited += fileEol;
       try {
-        resolveWithStrategy(ctx, entry, '-', { stdinText: editRes.text });
+        resolveWithStrategy(ctx, entry, '-', { stdinText: edited });
         entry.resolved = true;
         entry.choices = ['edited'];
         entry.summary = 'edited';
@@ -469,7 +607,7 @@ async function resolveDeleteModifyEntry(ctx, entry) {
     `  ${t.err('!')} ${t.heading(`Merge Conflicts › ${displayPath(conflict)}`)}`,
     `  ${t.warn('!')} ${t.warn(scenario)}`,
     '',
-    ...conflictDiffBlock(conflict, 8).map(line => `  ${line}`),
+    ...conflictDiffBlock(conflict, hunkCalloutLimit(ctx.io, 8)).map(line => `  ${line}`),
   ];
   const options = subkind === 'deleted-remotely'
     ? [
@@ -511,13 +649,14 @@ async function resolveDeleteModifyEntry(ctx, entry) {
         ];
   const hotkeys = {};
   options.forEach((opt, idx) => { hotkeys[String(idx + 1)] = opt.value; });
+  const shortcutHint = options.length > 1 ? '1/2 Shortcut' : '1 Shortcut';
 
   while (true) {
     const pick = await selectMenu({
       headerLines,
       items: options,
       statusBanner,
-      footerHint: '↑/↓ Move · Enter Select · 1/2 Shortcut · Esc Back to conflicts',
+      footerHint: `↑/↓ Move · Enter Select · ${shortcutHint} · Esc Back to conflicts`,
       hotkeys,
       io: ctx.io,
     });
@@ -546,24 +685,25 @@ async function resolveDeleteModifyEntry(ctx, entry) {
 async function resolveProjectionEntry(ctx, entry) {
   const conflict = entry.conflict;
   let statusBanner = '';
+  const merging = mergeInProgress(loadConfig().repoPath);
   const kindLine = conflict.kind === 'skill-unmanaged'
     ? `Unmanaged local skill differs from repo: ${conflict.id}`
     : `Unmanaged local project item differs from repo: ${conflict.id}`;
   const headerLines = [
-    `  ${t.err('!')} ${t.heading(`Merge Conflicts › ${displayPath(conflict)}`)}`,
+    `  ${t.err('!')} ${t.heading(`${merging ? 'Merge Conflicts' : 'Projection Conflicts'} › ${displayPath(conflict)}`)}`,
     `  ${t.warn('!')} ${t.warn(kindLine)}`,
     ...(conflict.localPaths?.length
-      ? [`  ${t.muted(`Local path(s): ${conflict.localPaths.join(', ')}`)}`]
+      ? [`  ${t.muted(`Local path(s): ${conflict.localPaths.map(shortenHomePath).join(', ')}`)}`]
       : []),
     '',
-    ...conflictDiffBlock(conflict, 10).map(line => `  ${line}`),
+    ...conflictDiffBlock(conflict, hunkCalloutLimit(ctx.io, 10)).map(line => `  ${line}`),
   ];
   const items = [
     {
       value: 'local',
       label: '[1] Keep local (this machine)',
       description: 'Keep the local copy and write it into the sync repo.',
-      safetyNote: 'Scans for secrets and conflict markers before staging.',
+      safetyNote: 'Scans for secrets and conflict markers before applying.',
     },
     {
       value: 'repo',
@@ -590,7 +730,7 @@ async function resolveProjectionEntry(ctx, entry) {
       resolveWithStrategy(ctx, entry, pick.value === 'local' ? 'local' : 'repo');
       entry.resolved = true;
       entry.choices = [pick.value];
-      entry.summary = pick.value === 'local' ? 'local' : 'remote';
+      entry.summary = pick.value === 'local' ? 'local' : 'repo';
       return { status: 'resolved' };
     } catch (err) {
       statusBanner = `${icon.err()} ${t.err(formatResolutionError(err))}`;
@@ -600,11 +740,12 @@ async function resolveProjectionEntry(ctx, entry) {
 
 async function resolveUnsupportedEntry(ctx, entry) {
   const conflict = entry.conflict;
+  const merging = mergeInProgress(loadConfig().repoPath);
   const headerLines = [
-    `  ${t.err('!')} ${t.heading(`Merge Conflicts › ${displayPath(conflict)}`)}`,
+    `  ${t.err('!')} ${t.heading(`${merging ? 'Merge Conflicts' : 'Projection Conflicts'} › ${displayPath(conflict)}`)}`,
     `  ${t.warn('!')} ${t.warn('This conflict cannot be auto-resolved from the TUI.')}`,
     '',
-    ...conflictDiffBlock(conflict, 10).map(line => `  ${line}`),
+    ...conflictDiffBlock(conflict, hunkCalloutLimit(ctx.io, 10)).map(line => `  ${line}`),
   ];
   const pick = await selectMenu({
     headerLines,
@@ -624,6 +765,9 @@ async function resolveUnsupportedEntry(ctx, entry) {
 
 function resolveEntry(ctx, entry) {
   const conflict = entry.conflict;
+  if (entry.resolved && conflict.kind !== 'git-merge') {
+    return Promise.resolve({ status: 'cancelled' });
+  }
   if (conflict.kind === 'git-merge') {
     if (['deleted-locally', 'deleted-remotely', 'both-deleted'].includes(conflict.subkind)) {
       return resolveDeleteModifyEntry(ctx, entry);
@@ -637,12 +781,35 @@ function resolveEntry(ctx, entry) {
 }
 
 async function previewMergedDiff(ctx, entries) {
-  const res = runDiff([]);
-  let content = res.text;
-  if (!content || /No uncommitted workspace/u.test(content)) {
-    content = entries
-      .map(entry => `${entry.resolved ? '✓' : '!'} ${displayPath(entry.conflict)}  ${entry.resolved ? `staged (${entry.summary})` : 'unresolved'}`)
-      .join('\n');
+  const cfg = loadConfig();
+  const res = runDiff([], { includeNextSteps: false });
+  const summaryLines = ['Resolved in this session:'];
+  for (const entry of entries) {
+    const path = displayPath(entry.conflict);
+    if (!entry.resolved) {
+      summaryLines.push(`  ! ${path}  unresolved`);
+      continue;
+    }
+    const summary = entry.summary || 'resolved';
+    if (entry.conflict.kind === 'git-merge') {
+      let matchesHead = false;
+      try {
+        const diffRes = runGit(['diff', '--quiet', 'HEAD', '--', entry.conflict.file], {
+          cwd: cfg.repoPath,
+          allowFailure: true,
+        });
+        matchesHead = diffRes.status === 0;
+      } catch {
+        matchesHead = false;
+      }
+      summaryLines.push(`  ✓ ${path}  staged (${summary})${matchesHead ? ' · matches HEAD (no diff below)' : ''}`);
+    } else {
+      summaryLines.push(`  ✓ ${path}  applied (${summary})`);
+    }
+  }
+  let content = summaryLines.join('\n');
+  if (res.text && !/No uncommitted workspace/u.test(res.text)) {
+    content += `\n\n${res.text}`;
   }
   return outputViewer({
     title: 'Preview Merged Diff',
@@ -668,6 +835,7 @@ async function finishFlow(ctx) {
       task: setMessage => executeSyncWithProgress(syncOpts, setMessage),
     });
     const ok = res.status !== 'conflicts' && (res.exitCode ?? 0) === 0;
+    const exitCode = res.exitCode ?? (ok ? 0 : 2);
     const viewer = await outputViewer({
       title: 'Sync Result',
       content: res.text,
@@ -675,17 +843,20 @@ async function finishFlow(ctx) {
       backLabel: viewerBack,
       io,
     });
-    if (viewer.action === 'quit') return { action: 'quit', exitCode: 0 };
+    if (viewer.action === 'quit') {
+      return { action: 'quit', exitCode, text: res.text, status: res.status };
+    }
     return {
       action: 'finished',
-      exitCode: res.exitCode ?? 0,
+      exitCode,
       text: res.text,
       status: res.status,
     };
   }
 
-  const res = runApply({ adopt: true, migrateLegacy: true, ...ctx.envOpts });
+  const res = runApply({ adopt: true, migrateLegacy: true, ...ctx.envOpts, ...ctx.syncDeps });
   const ok = !(res.conflicts?.length) && (res.exitCode ?? 0) === 0;
+  const exitCode = res.exitCode ?? (ok ? 0 : 2);
   const viewer = await outputViewer({
     title: 'Sync Result',
     content: res.text,
@@ -693,10 +864,12 @@ async function finishFlow(ctx) {
     backLabel: viewerBack,
     io,
   });
-  if (viewer.action === 'quit') return { action: 'quit', exitCode: 0 };
+  if (viewer.action === 'quit') {
+    return { action: 'quit', exitCode, text: res.text, status: ok ? 'synced' : 'conflicts' };
+  }
   return {
     action: 'finished',
-    exitCode: res.exitCode ?? (ok ? 0 : 2),
+    exitCode,
     text: res.text,
     status: ok ? 'synced' : 'conflicts',
   };
@@ -735,6 +908,16 @@ export async function runConflictResolver({
   const ctx = { io, envOpts, syncDeps, backLabel, entries };
   let statusBanner = '';
   let preferredValue = null;
+  const pendingExitCode = () => {
+    const hasUnresolved = entries.some(entry => !entry.resolved);
+    let merging = false;
+    try {
+      merging = mergeInProgress(loadConfig().repoPath);
+    } catch {
+      merging = false;
+    }
+    return hasUnresolved || merging ? 2 : 0;
+  };
 
   try {
     while (true) {
@@ -748,9 +931,13 @@ export async function runConflictResolver({
 
       const headerLines = [];
       if (allStaged) {
-        headerLines.push(`  ${t.ok('✓')} ${t.heading(`Merge Conflicts Resolved (${resolvedCount}/${entries.length} staged)`)}`);
+        headerLines.push(merging
+          ? `  ${t.ok('✓')} ${t.heading(`Merge Conflicts Resolved (${resolvedCount}/${entries.length} staged)`)}`
+          : `  ${t.ok('✓')} ${t.heading(`Projection Conflicts Resolved (${resolvedCount}/${entries.length} applied)`)}`);
       } else {
-        headerLines.push(`  ${t.err('!')} ${t.heading(`Merge Conflicts (${resolvedCount}/${entries.length} resolved)`)}`);
+        headerLines.push(merging
+          ? `  ${t.err('!')} ${t.heading(`Merge Conflicts (${resolvedCount}/${entries.length} resolved)`)}`
+          : `  ${t.err('!')} ${t.heading(`Projection Conflicts (${resolvedCount}/${entries.length} resolved)`)}`);
       }
       headerLines.push(
         merging
@@ -763,15 +950,19 @@ export async function runConflictResolver({
       items.push({ separator: 'Conflicts' });
       for (const entry of entries) {
         const status = statusForEntry(entry);
+        const reentryDisabled = entry.resolved && entry.conflict.kind !== 'git-merge';
         entryItemIndex.set(entry.conflict.id, items.length);
         items.push({
           value: `entry:${entry.conflict.id}`,
           label: displayPath(entry.conflict),
           badge: status.text,
           badgeTone: status.tone,
+          ...(reentryDisabled ? { disabled: true } : {}),
           description: describeEntry(entry),
           safetyNote: entry.resolved
-            ? 'Already staged; pressing Enter reopens choices without committing.'
+            ? (entry.conflict.kind === 'git-merge'
+              ? 'Already staged; pressing Enter reopens choices without committing.'
+              : 'Already applied; re-entry is disabled to protect the synced copy.')
             : entry.conflict.kind === 'git-merge'
               ? 'No changes are staged until this file is resolved.'
               : 'Asks before writing or deleting local files.',
@@ -780,21 +971,26 @@ export async function runConflictResolver({
 
       let finishItemIndex = -1;
       if (allStaged) {
-        items.push({ separator: 'Finish sync' });
+        items.push({ separator: merging ? 'Finish sync' : 'Finish apply' });
         finishItemIndex = items.length;
+        const remoteUrl = merging ? getRemoteUrl(cfg.repoPath, remoteName, { env: ctx.envOpts?.env }) : null;
+        const canPush = Boolean(remoteUrl) && !ctx.syncDeps?.noPush;
         items.push({
           value: '__finish__',
           label: merging
-            ? `Commit merge & push to ${remoteName}/${branch}`
+            ? (canPush ? `Commit merge & push to ${remoteName}/${branch}` : 'Commit merge (local only)')
             : 'Apply projections',
-          mode: 'confirm',
           recommended: true,
           description: merging
-            ? `Scan for secrets, create the merge commit, push to ${remoteName}/${branch}, and apply projections.`
+            ? (canPush
+              ? `Scan for secrets, create the merge commit, push to ${remoteName}/${branch}, and apply projections.`
+              : 'Scan for secrets, create the merge commit, and apply projections (no remote push).')
             : 'Apply resolved projections to this machine.',
           safetyNote: merging
-            ? 'Runs secret scan before committing and pushing.'
-            : 'Offline apply; no remote changes.',
+            ? (canPush
+              ? 'Runs immediately; Preview merged diff first if you want to inspect.'
+              : 'Runs immediately (no push); Preview merged diff first to inspect.')
+            : 'Applies immediately; Preview merged diff first to inspect.',
         });
         items.push({
           value: '__preview__',
@@ -819,8 +1015,12 @@ export async function runConflictResolver({
         value: '__back__',
         label: backLabel,
         mode: 'read-only',
-        description: 'Leave remaining conflicts unresolved and return.',
-        safetyNote: 'Makes no changes.',
+        description: merging && allStaged
+          ? 'Merge is staged but not committed yet. Commit merge & push before leaving.'
+          : 'Leave remaining conflicts unresolved and return.',
+        safetyNote: merging && allStaged
+          ? 'The merge stays uncommitted until you finish sync.'
+          : 'Makes no changes.',
       });
 
       let initialIndex = preferredValue
@@ -843,10 +1043,10 @@ export async function runConflictResolver({
         io,
       });
 
-      if (pick.type === 'quit') return { action: 'quit', exitCode: 0 };
+      if (pick.type === 'quit') return { action: 'quit', exitCode: pendingExitCode() };
       if (pick.type === 'cancel') {
         const unresolved = entries.filter(entry => !entry.resolved).map(entry => conflictSummary(entry.conflict));
-        return { action: 'back', exitCode: unresolved.length ? 2 : 0, conflicts: unresolved };
+        return { action: 'back', exitCode: pendingExitCode(), conflicts: unresolved };
       }
 
       const value = pick.value;
@@ -855,9 +1055,10 @@ export async function runConflictResolver({
         const entry = entries.find(candidate => candidate.conflict.id === id);
         if (!entry) continue;
         const result = await resolveEntry(ctx, entry);
-        if (result.status === 'quit') return { action: 'quit', exitCode: 0 };
+        if (result.status === 'quit') return { action: 'quit', exitCode: pendingExitCode() };
         if (result.status === 'resolved') {
-          statusBanner = `${t.ok('✓')} ${t.ok(`Staged ${displayPath(entry.conflict)}`)}`;
+          const verb = entry.conflict.kind === 'git-merge' ? 'Staged' : 'Applied';
+          statusBanner = `${t.ok('✓')} ${t.ok(`${verb} ${displayPath(entry.conflict)}`)}`;
           const next = entries.find(candidate => !candidate.resolved);
           preferredValue = next ? `entry:${next.conflict.id}` : '__finish__';
         } else {
@@ -868,7 +1069,7 @@ export async function runConflictResolver({
 
       if (value === '__preview__') {
         const viewer = await previewMergedDiff(ctx, entries);
-        if (viewer.action === 'quit') return { action: 'quit', exitCode: 0 };
+        if (viewer.action === 'quit') return { action: 'quit', exitCode: pendingExitCode() };
         preferredValue = '__preview__';
         continue;
       }
@@ -881,6 +1082,7 @@ export async function runConflictResolver({
           confirmLabel: 'Abort merge (--abort)',
           cancelLabel: 'Cancel (back to conflicts)',
           dangerous: true,
+          defaultConfirm: false,
           io,
         });
         if (!ok) {
@@ -903,7 +1105,9 @@ export async function runConflictResolver({
           backLabel: ctx.backLabel === 'Exit' ? 'Exit' : 'Back to dashboard',
           io,
         });
-        if (viewer.action === 'quit') return { action: 'quit', exitCode: 0 };
+        if (viewer.action === 'quit') {
+          return { action: 'quit', exitCode: aborted.exitCode ?? 0, text: aborted.text };
+        }
         return { action: 'aborted', exitCode: aborted.exitCode ?? 0, text: aborted.text };
       }
 
@@ -913,7 +1117,7 @@ export async function runConflictResolver({
 
       if (value === '__back__') {
         const unresolved = entries.filter(entry => !entry.resolved).map(entry => conflictSummary(entry.conflict));
-        return { action: 'back', exitCode: unresolved.length ? 2 : 0, conflicts: unresolved };
+        return { action: 'back', exitCode: pendingExitCode(), conflicts: unresolved };
       }
     }
   } finally {
