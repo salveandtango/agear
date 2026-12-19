@@ -2,6 +2,8 @@
    Agear site — single stylesheet, zero framework, light/dark tokens.
    ========================================================================== */
 
+@import './demos.css';
+
 :root {
   color-scheme: light;
 
@@ -349,7 +351,7 @@ code {
    -------------------------------------------------------------------------- */
 
 .page-container {
-  max-width: 928px;
+  max-width: 1088px;
   margin: 0 auto;
   padding: 0 24px;
 }
@@ -1538,6 +1540,32 @@ html[lang^="zh"] .docs-content blockquote {
   .theme-toggle button {
     font-size: 0.625rem;
     padding: 7px 4px;
+  }
+}
+
+@media (max-width: 640px) {
+  .home-hero .cmd-box pre,
+  .closing .cmd-box pre {
+    padding: 12px 4.6rem 12px 12px;
+    font-size: 0.72rem;
+  }
+
+  .home-hero .copy-btn,
+  .closing .copy-btn {
+    top: 8px;
+    right: 8px;
+    min-width: 3.4rem;
+    padding: 6px 8px;
+    font-size: 0.7rem;
+  }
+
+  .arch pre {
+    padding: 14px 12px;
+    font-size: 0.6875rem;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    word-break: normal;
+    overflow-wrap: break-word;
   }
 }
 
