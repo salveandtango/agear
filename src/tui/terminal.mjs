@@ -6,6 +6,7 @@ import {
   stripAnsi,
   truncateVisible as clipVisible,
   visibleLength,
+  wrapVisible,
   style,
 } from '../core/ui.mjs';
 import { modeLabel, t } from './theme.mjs';
@@ -376,6 +377,7 @@ export async function selectMenu({
   submitMarkedLabel = n => `Enter Delete ${n} marked`,
   submitCurrentLabel = 'Enter Delete current',
   searchPlaceholder = 'press / to search',
+  hotkeys = {},
   io,
 }) {
   let query = searchable ? String(initialQuery ?? '') : '';
@@ -433,7 +435,15 @@ export async function selectMenu({
 
     let activeHeaderLines = headerLines;
     if (statusBanner) {
-      activeHeaderLines = [...activeHeaderLines, '', `  ${statusBanner}`];
+      const bannerWidth = Math.max(12, maxWidth - 2);
+      const wrapped = String(statusBanner)
+        .split(/\r?\n/u)
+        .flatMap(line => wrapVisible(line, bannerWidth));
+      const bannerLines = wrapped.slice(0, 3);
+      if (wrapped.length > 3 && bannerLines.length > 0) {
+        bannerLines[bannerLines.length - 1] = `${bannerLines[bannerLines.length - 1]}${t.muted('…')}`;
+      }
+      activeHeaderLines = [...activeHeaderLines, '', ...bannerLines.map(line => `  ${line}`)];
     }
     if (searchable) {
       let searchBar;
@@ -645,6 +655,19 @@ export async function selectMenu({
     if (multiMark && marked.size > 0 && key.name === 'char' && key.char === 'u') {
       marked.clear();
       continue;
+    }
+    if (hotkeys && key.name === 'char' && key.char) {
+      const hotkeyKey = Object.prototype.hasOwnProperty.call(hotkeys, key.char)
+        ? key.char
+        : key.char.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(hotkeys, hotkeyKey)) {
+        const targetValue = hotkeys[hotkeyKey];
+        const targetItem = visibleItems.find(it => !it.separator && !it.disabled && it.value === targetValue);
+        if (targetItem) {
+          return { type: 'select', value: targetItem.value, item: targetItem, index: items.indexOf(targetItem), query, markedValues: [...marked], hotkey: hotkeyKey };
+        }
+        continue;
+      }
     }
     if (key.name === 'up') {
       const firstIdx = visibleItems.findIndex(it => !it.separator && !it.disabled);

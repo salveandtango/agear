@@ -19,12 +19,20 @@ import { runAddSkill, runUpdateSkills, runUpstream } from './commands/update.mjs
 import { AgearError, EXIT_CODES, jsonEnvelope } from './core/errors.mjs';
 import { checkGitInstalled } from './core/git.mjs';
 import { callout, renderAsciiBrandLines, section, stripAnsi, style } from './core/ui.mjs';
+import { runConflictResolver } from './tui/conflict-flow.mjs';
 import { runTui } from './tui/index.mjs';
 import { runOnboardWizard } from './tui/onboard.mjs';
+import { createTuiIO } from './tui/terminal.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 export const VERSION = pkg.version;
+
+function isInteractiveTerminal(deps = {}) {
+  if (deps.tuiIO) return Boolean(deps.tuiIO.interactive);
+  if (deps.interactive !== undefined) return Boolean(deps.interactive);
+  return Boolean(process.stdin.isTTY && process.stdout.isTTY);
+}
 
 export function renderMainHelp() {
   const row = (cmd, desc) => `  ${style.cmd(cmd.padEnd(28))} ${style.dim(desc)}`;
@@ -812,11 +820,7 @@ export async function runCliResult(argv, deps = {}) {
     return { text: resolveHelp(command === 'help' ? rest : []), exitCode: EXIT_CODES.OK };
   }
   if (!command) {
-    const isInteractive = deps.tuiIO
-      ? Boolean(deps.tuiIO.interactive)
-      : deps.interactive !== undefined
-        ? Boolean(deps.interactive)
-        : Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    const isInteractive = isInteractiveTerminal(deps);
     if (isInteractive) {
       const res = await runTui({ ...deps, io: deps.tuiIO });
       return { text: res.text ?? '', exitCode: EXIT_CODES.OK };
@@ -985,12 +989,59 @@ export async function runCliResult(argv, deps = {}) {
         json: flags.json,
         ...deps,
       });
+      if (
+        res.status === 'conflicts'
+        && !flags.json
+        && !flags.dryRun
+        && !flags.abort
+        && isInteractiveTerminal(deps)
+      ) {
+        const io = deps.tuiIO ?? createTuiIO();
+        const syncDeps = { ...(deps.syncDeps ?? {}) };
+        for (const key of ['noPush', 'noApply', 'noPrune', 'noAdoptNew', 'adopt', 'noAdopt', 'migrateLegacy', 'noMigrateLegacy']) {
+          if (flags[key] !== undefined) syncDeps[key] = flags[key];
+        }
+        if (flags.message) syncDeps.message = flags.message;
+        if (flags.host) syncDeps.host = flags.host;
+        const flow = await runConflictResolver({
+          io,
+          envOpts: {
+            env: deps.env,
+            secretsFile: deps.secretsFile,
+            checkGhAuth: deps.checkGhAuth,
+          },
+          syncDeps,
+          backLabel: 'Exit',
+        });
+        if (flow.action === 'finished' || flow.action === 'aborted') {
+          return { text: flow.text ?? '', exitCode: flow.exitCode ?? EXIT_CODES.OK, data: flow };
+        }
+        if (flow.action === 'quit') {
+          return { text: flow.text ?? '', exitCode: flow.exitCode ?? res.exitCode ?? EXIT_CODES.ACTION_REQUIRED, data: flow };
+        }
+        return { text: flow.text ?? res.text, exitCode: flow.exitCode ?? res.exitCode ?? EXIT_CODES.ACTION_REQUIRED, data: res };
+      }
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
     case 'resolve':
-      res = runResolve(rest, {
-        json: flags.json,
-        stdinText: deps.stdinText,
-      });
+      {
+        const interactive = isInteractiveTerminal(deps)
+          && !flags.json
+          && !flags.dryRun
+          && !flags.abort;
+        res = await runResolve(rest, {
+          json: flags.json,
+          dryRun: flags.dryRun,
+          abort: flags.abort,
+          stdinText: deps.stdinText,
+          io: interactive ? (deps.tuiIO ?? createTuiIO()) : deps.tuiIO,
+          interactive,
+          env: deps.env,
+          secretsFile: deps.secretsFile,
+          checkGhAuth: deps.checkGhAuth,
+          syncDeps: deps.syncDeps,
+          backLabel: 'Exit',
+        });
+      }
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
     case 'run':
       if (flags.json) {

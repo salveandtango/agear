@@ -108,6 +108,68 @@ export function truncateVisible(text, maxWidth) {
   return `${out}…${hasSgr ? ANSI.reset : ''}`;
 }
 
+/**
+ * Wrap a potentially ANSI-styled line to a visible width, preferring spaces as
+ * break points. Returns an array of lines (without adding trailing newlines).
+ */
+export function wrapVisible(text, width, { maxLines = Infinity } = {}) {
+  const max = Math.max(1, Math.floor(Number(width) || 1));
+  const raw = String(text ?? '');
+  if (!raw) return [''];
+  const ansiRe = /^\x1b\[[0-9;]*m$/u;
+  const out = [];
+  const renderChars = (chars) => {
+    let result = '';
+    let currentStyle = '';
+    for (const ch of chars) {
+      if (ch.style !== currentStyle) {
+        result += `\x1b[0m${ch.style}`;
+        currentStyle = ch.style;
+      }
+      result += ch.text;
+    }
+    if (currentStyle) result += ANSI.reset;
+    return result;
+  };
+
+  for (const segment of raw.split(/\r?\n/u)) {
+    if (out.length >= maxLines) break;
+    if (stripAnsi(segment).length <= max) {
+      out.push(segment);
+      continue;
+    }
+    const chars = [];
+    let style = '';
+    for (const match of segment.matchAll(/\x1b\[[0-9;]*m|[\s\S]/gu)) {
+      const token = match[0];
+      if (ansiRe.test(token)) {
+        if (token === ANSI.reset || token === '\x1b[m') style = '';
+        else style += token;
+        continue;
+      }
+      chars.push({ text: token, style });
+    }
+    let idx = 0;
+    while (idx < chars.length && out.length < maxLines) {
+      let end = Math.min(chars.length, idx + max);
+      if (end < chars.length && !/\s/u.test(chars[end].text)) {
+        let space = -1;
+        for (let j = end - 1; j > idx; j -= 1) {
+          if (/\s/u.test(chars[j].text)) {
+            space = j;
+            break;
+          }
+        }
+        if (space > idx) end = space;
+      }
+      out.push(renderChars(chars.slice(idx, end)));
+      idx = end;
+      while (idx < chars.length && /\s/u.test(chars[idx].text)) idx += 1;
+    }
+  }
+  return out.length ? out : [''];
+}
+
 export const style = {
   bold: text => wrap(ANSI.bold, text),
   dim: text => wrap(ANSI.dim, text),

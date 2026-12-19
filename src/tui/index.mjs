@@ -8,7 +8,6 @@ import { runDiff } from '../commands/inspect.mjs';
 import { runList } from '../commands/list.mjs';
 import { runRemove } from '../commands/remove.mjs';
 import { runSelfUpdate } from '../commands/self-update.mjs';
-import { runSync } from '../commands/sync.mjs';
 import { runAddSkill, runUpdateSkills } from '../commands/update.mjs';
 import {
   deriveTargetsFromTools,
@@ -29,6 +28,7 @@ import {
 import { icon } from '../core/ui.mjs';
 import { auditLocalSkills } from '../hosts/skills.mjs';
 import { runSkillBrowser } from './browser.mjs';
+import { runConflictResolver } from './conflict-flow.mjs';
 import {
   buildDashboardMenuItems,
   buildDashboardState,
@@ -132,74 +132,13 @@ export async function runTui(opts = {}) {
         }
 
         if (action === 'conflicts') {
-          const mergePick = await selectMenu({
-            headerLines: [
-              `  ${t.err('Merge Conflict In Progress')}`,
-              `  ${t.muted(`Unresolved file(s): ${state.conflicts.join(', ') || '(none)'}`)}`,
-              `  ${t.muted('Ask AI: "Run agear resolve -j, merge the conflicting changes, then run agear sync -j."')}`,
-            ],
-            items: [
-              {
-                value: 'continue',
-                label: 'Continue merge if resolved (or inspect conflicts)',
-                mode: 'confirm',
-                description: 'Auto-stages files without conflict markers and finishes sync, or lists remaining `agear resolve` targets.',
-              },
-              {
-                value: 'abort',
-                label: 'Abort in-progress merge',
-                mode: 'confirm',
-                description: 'Cancels the paused merge and restores the local Git working tree.',
-              },
-              {
-                value: 'back',
-                label: 'Back to dashboard',
-                mode: 'read-only',
-                description: 'Return without changing merge state.',
-              },
-            ],
-            footerHint: '↑/↓ Move · Enter Select · Esc Back',
+          const flow = await runConflictResolver({
             io,
+            envOpts,
+            syncDeps: opts.syncDeps,
+            backLabel: 'Back to dashboard',
           });
-          if (mergePick.type === 'quit') return { text: '' };
-          if (mergePick.type !== 'select' || mergePick.value === 'back') continue;
-
-          if (mergePick.value === 'abort') {
-            const ok = await confirmAction({
-              title: 'Confirm Merge Abort',
-              willDo: ['Abort the paused Git merge and restore pre-merge working tree'],
-              willNotTouch: ['Remote repository'],
-              confirmLabel: 'Abort merge',
-              dangerous: true,
-              io,
-            });
-            if (ok) {
-              const out = await runSync({ abort: true, ...envOpts });
-              await outputViewer({ title: 'Merge Aborted', content: out.text, tone: 'warn', io });
-            }
-          } else {
-            const ok = await confirmAction({
-              title: 'Continue Merge',
-              willDo: [
-                'Auto-stage conflicted files that no longer contain conflict markers',
-                'Scan for secrets, complete the merge commit, push, and apply',
-              ],
-              willNotTouch: ['Files that still contain conflict markers'],
-              confirmLabel: 'Run sync now',
-              io,
-            });
-            if (ok) {
-              io.exitRaw();
-              let out;
-              try {
-                io.clear();
-                out = await runSync({ ...envOpts });
-              } finally {
-                io.enterRaw();
-              }
-              await outputViewer({ title: 'Sync Result', content: out.text, tone: out.status === 'conflicts' ? 'warn' : 'ok', io });
-            }
-          }
+          if (flow.action === 'quit') return { text: '' };
           continue;
         }
 
@@ -274,6 +213,16 @@ export async function runTui(opts = {}) {
               initialMessage: 'Loading sync…',
               task: setMessage => executeSyncWithProgress(syncOpts, setMessage),
             });
+            if (res.status === 'conflicts') {
+              const flow = await runConflictResolver({
+                io,
+                envOpts,
+                syncDeps: opts.syncDeps,
+                backLabel: 'Back to dashboard',
+              });
+              if (flow.action === 'quit') return { text: '' };
+              continue;
+            }
             const v = await outputViewer({ title: 'Sync Complete', content: res.text, tone: res.status === 'conflicts' ? 'warn' : 'ok', io });
             if (v.action === 'quit') return { text: '' };
           }
