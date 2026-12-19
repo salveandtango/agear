@@ -10,6 +10,7 @@ import {
   isLinkUnavailableError,
   linkMatchesTarget,
   normalizeLinkTarget,
+  pathKey,
   probeDirectoryLinkSupport,
   replaceManagedCopyWithLink,
   replaceDirectoryWithCopy,
@@ -135,29 +136,48 @@ export function inspectSkillsForTarget(repoDir, targetBase, recordedForTarget = 
   return items;
 }
 
-export function dedupeSkillTargets(targets = [skillsTargetDir()]) {
+export function groupSkillTargets(targets = [skillsTargetDir()], { platform = process.platform } = {}) {
   const seen = new Map();
   const ordered = [];
   for (const t of targets) {
     if (!t) continue;
     const st = safeLstat(t);
-    const phys = safeRealpath(t) ?? (st?.isSymbolicLink() ? resolve(dirname(t), readlinkSync(t)) : resolve(t));
-    if (!seen.has(phys)) {
-      const entry = { target: t, isSym: Boolean(st?.isSymbolicLink()) };
-      seen.set(phys, ordered.length);
-      ordered.push(entry);
+    let physRaw = safeRealpath(t);
+    if (!physRaw) {
+      if (st?.isSymbolicLink()) {
+        try {
+          physRaw = normalizeLinkTarget(readlinkSync(t), t, { platform });
+        } catch {
+          physRaw = resolve(t);
+        }
+      } else {
+        physRaw = resolve(t);
+      }
+    }
+    const key = pathKey(physRaw, { platform });
+    if (!seen.has(key)) {
+      seen.set(key, ordered.length);
+      ordered.push({ target: t, isSym: Boolean(st?.isSymbolicLink()), aliases: [t] });
     } else {
-      const idx = seen.get(phys);
+      const idx = seen.get(key);
+      if (!ordered[idx].aliases.includes(t)) {
+        ordered[idx].aliases.push(t);
+      }
       if (ordered[idx].isSym && !st?.isSymbolicLink()) {
-        ordered[idx] = { target: t, isSym: false };
+        ordered[idx].target = t;
+        ordered[idx].isSym = false;
       }
     }
   }
-  return ordered.map(e => e.target);
+  return ordered.map(({ target, aliases }) => ({ target, aliases }));
+}
+
+export function dedupeSkillTargets(targets = [skillsTargetDir()], opts = {}) {
+  return groupSkillTargets(targets, opts).map(e => e.target);
 }
 
 export function inspectSkills(repoDir, ledger, targets = [skillsTargetDir()], opts = {}) {
-  const canonicalTargets = dedupeSkillTargets(targets);
+  const canonicalTargets = dedupeSkillTargets(targets, { platform: opts.platform });
   const normalized = normalizeSkillLedger(ledger.skills, canonicalTargets[0] ?? targets[0]);
   const all = [];
   for (const targetBase of canonicalTargets) {
@@ -185,9 +205,13 @@ export function replaceSymlinkAtomic(target, linkPath, options = {}) {
     const tmp = join(dir, `.agear-${randomBytes(8).toString('hex')}`);
     try {
       ops.createLink(target, tmp, ops);
-      renameSync(tmp, linkPath);
+      ops.renameSync(tmp, linkPath);
     } finally {
-      if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+      try {
+        if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+      } catch {
+        // Best-effort cleanup so temp removal failure never masks the original error.
+      }
     }
     return;
   }
@@ -205,16 +229,20 @@ export function replaceSymlinkAtomic(target, linkPath, options = {}) {
     // the previous projection untouched.
     ops.createLink(target, tmp, ops);
   } catch (error) {
-    if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    try {
+      if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    } catch {
+      // Best-effort cleanup so temp removal failure never masks the original error.
+    }
     throw error;
   }
   let movedOld = false;
   try {
     // Move the old link aside so a failed swap can restore it (Windows cannot rename over
     // an existing directory link). The previous projection is only removed after success.
-    renameSync(linkPath, backup);
+    ops.renameSync(linkPath, backup);
     movedOld = true;
-    renameSync(tmp, linkPath);
+    ops.renameSync(tmp, linkPath);
   } catch (error) {
     try {
       if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
@@ -223,14 +251,18 @@ export function replaceSymlinkAtomic(target, linkPath, options = {}) {
     }
     if (movedOld) {
       try {
-        renameSync(backup, linkPath);
+        ops.renameSync(backup, linkPath);
       } catch {
         if (error && typeof error === 'object') error.backupPath = backup;
       }
     }
     throw error;
   } finally {
-    if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    try {
+      if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    } catch {
+      // Best-effort cleanup so temp removal failure never masks the original error or rollback.
+    }
   }
   if (movedOld && safeLstat(backup)) {
     try {
@@ -282,12 +314,12 @@ export function adoptDirectoryAsSymlink(target, dirPath, expectedHash, options =
   if (ops.platform !== 'win32') {
     const parent = dirname(dirPath);
     const backup = join(parent, `.agear-adopt-${randomBytes(8).toString('hex')}`);
-    renameSync(dirPath, backup);
+    ops.renameSync(dirPath, backup);
     try {
       ops.createLink(target, dirPath, ops);
     } catch (error) {
       // Restore original directory if creating symlink fails.
-      renameSync(backup, dirPath);
+      ops.renameSync(backup, dirPath);
       throw error;
     }
     rmSync(backup, { recursive: true, force: true });
@@ -298,25 +330,38 @@ export function adoptDirectoryAsSymlink(target, dirPath, expectedHash, options =
   try {
     ops.createLink(target, tmp, ops);
   } catch (error) {
-    if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    try {
+      if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    } catch {
+      // Best-effort cleanup so temp removal failure never masks the original error.
+    }
     if (!isLinkUnavailableError(error)) throw error;
     // Keep the original directory in place and let the caller record a managed copy.
     return { mode: 'copy', fallbackError: error };
   }
   const backup = join(parent, `.agear-adopt-${randomBytes(8).toString('hex')}`);
-  renameSync(dirPath, backup);
+  ops.renameSync(dirPath, backup);
   try {
-    renameSync(tmp, dirPath);
+    ops.renameSync(tmp, dirPath);
   } catch (error) {
-    if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
     try {
-      renameSync(backup, dirPath);
-    } catch (restoreError) {
-      throw restoreError;
+      if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    } catch {
+      // Best-effort cleanup so temp removal failure never blocks backup rollback.
+    }
+    try {
+      ops.renameSync(backup, dirPath);
+    } catch {
+      // Preserve the original error and point at the backup so nothing is silently lost.
+      if (error && typeof error === 'object') error.backupPath = backup;
     }
     throw error;
   }
-  rmSync(backup, { recursive: true, force: true });
+  try {
+    rmSync(backup, { recursive: true, force: true });
+  } catch {
+    // Best-effort cleanup of the replaced directory backup.
+  }
   return { mode: 'link' };
 }
 
@@ -342,7 +387,7 @@ export function applySkills(repoDir, ledger, {
   linkOps = {},
 } = {}) {
   const ops = resolveLinkOps({ platform, ...(linkOps ?? {}) });
-  const canonicalTargets = dedupeSkillTargets(targets);
+  const canonicalTargets = dedupeSkillTargets(targets, { platform: ops.platform });
   const normalized = normalizeSkillLedger(ledger.skills, canonicalTargets[0] ?? targets[0]);
   const actions = [];
   const inspected = [];

@@ -16,7 +16,6 @@ import {
   linkMatchesTarget,
   probeDirectoryLinkSupport,
   replaceManagedCopyWithLink,
-  removeEntrySync,
   replaceDirectoryWithCopy,
   resolveLinkOps,
 } from './links.mjs';

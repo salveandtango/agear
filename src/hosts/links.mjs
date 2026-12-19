@@ -1,13 +1,26 @@
 import { randomBytes } from 'node:crypto';
 import { readlinkSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, win32 } from 'node:path';
 import { copyTreeDereference, safeLstat, safeRealpath } from './common.mjs';
 
+const WINDOWS_NT_UNC_PREFIX_RE = /^(?:\\\\\?\\|\\\?\?\\)UNC\\/iu;
 const WINDOWS_NT_PREFIX_RE = /^(?:\\\\\?\\|\\\?\?\\)/u;
+const WINDOWS_STYLE_PATH_RE = /^(?:[a-zA-Z]:(?:[\\/]|$)|\\\\)|\\/u;
 const LINK_UNAVAILABLE_ERROR_CODES = new Set([
   'EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EINVAL', 'ENOTCAPABLE',
 ]);
 const LINK_UNAVAILABLE_MESSAGE_RE = /operation not permitted|permission denied|privilege|not supported|unsupported|not implemented/i;
+
+function stripWindowsNtPrefix(p) {
+  if (WINDOWS_NT_UNC_PREFIX_RE.test(p)) {
+    return p.replace(WINDOWS_NT_UNC_PREFIX_RE, '\\\\');
+  }
+  return p.replace(WINDOWS_NT_PREFIX_RE, '');
+}
+
+function isWindowsStylePath(p) {
+  return typeof p === 'string' && WINDOWS_STYLE_PATH_RE.test(p);
+}
 
 /**
  * True when directory-link creation failed because the host/filesystem cannot create the
@@ -17,32 +30,59 @@ const LINK_UNAVAILABLE_MESSAGE_RE = /operation not permitted|permission denied|p
  */
 export function isLinkUnavailableError(error) {
   if (!error) return false;
-  if (typeof error.code === 'string' && LINK_UNAVAILABLE_ERROR_CODES.has(error.code)) return true;
+  const code = typeof error.code === 'string' ? error.code.trim() : '';
+  if (code) return LINK_UNAVAILABLE_ERROR_CODES.has(code);
   return LINK_UNAVAILABLE_MESSAGE_RE.test(String(error.message ?? ''));
 }
 
 /**
  * Normalize a raw readlink() target to an absolute path. On Windows, junction/symlink
- * targets may carry NT prefixes (`\\?\` or `\??\`) and use backslash separators.
+ * targets may carry NT prefixes (`\\?\`, `\??\`, `\\?\UNC\`, `\??\UNC\`) and use backslash separators.
  */
 export function normalizeLinkTarget(rawTarget, linkPath, { platform = process.platform } = {}) {
   if (typeof rawTarget !== 'string' || rawTarget.length === 0) return rawTarget ?? null;
   let target = rawTarget;
+  let baseLink = linkPath;
   if (platform === 'win32') {
-    target = target.replace(WINDOWS_NT_PREFIX_RE, '');
+    target = stripWindowsNtPrefix(target);
+    if (typeof baseLink === 'string') {
+      baseLink = stripWindowsNtPrefix(baseLink);
+    }
+    if (process.platform === 'win32' || isWindowsStylePath(target) || isWindowsStylePath(baseLink)) {
+      if (win32.isAbsolute(target)) {
+        return win32.resolve(target);
+      }
+      return win32.resolve(win32.dirname(baseLink), target);
+    }
   }
-  return resolve(dirname(linkPath), target);
+  return resolve(dirname(baseLink), target);
 }
 
 export function pathKey(p, { platform = process.platform } = {}) {
   if (typeof p !== 'string' || !p) return '';
-  const resolved = resolve(p);
-  return platform === 'win32' ? resolved.toLowerCase() : resolved;
+  if (platform === 'win32') {
+    const stripped = stripWindowsNtPrefix(p);
+    const resolved = (process.platform === 'win32' || isWindowsStylePath(stripped))
+      ? win32.resolve(stripped)
+      : resolve(stripped);
+    return resolved.toLowerCase();
+  }
+  return resolve(p);
 }
 
 export function samePath(a, b, { platform = process.platform } = {}) {
   const keyA = pathKey(a, { platform });
   return Boolean(keyA) && keyA === pathKey(b, { platform });
+}
+
+export function isPathWithin(candidate, parentDir, { platform = process.platform } = {}) {
+  const childKey = pathKey(candidate, { platform });
+  const parentKey = pathKey(parentDir, { platform });
+  if (!childKey || !parentKey || childKey === parentKey) return false;
+  const prefix = (parentKey.endsWith('/') || parentKey.endsWith('\\'))
+    ? parentKey
+    : parentKey + (parentKey.includes('\\') ? '\\' : '/');
+  return childKey.startsWith(prefix);
 }
 
 function safeReadlink(linkPath) {
@@ -69,7 +109,7 @@ export function linkMatchesTarget(linkPath, expectedTargets, { platform = proces
   const real = safeRealpath(linkPath);
   if (real) {
     for (const target of targets) {
-      const expectedReal = safeRealpath(target) ?? resolve(target);
+      const expectedReal = safeRealpath(target) ?? target;
       if (samePath(real, expectedReal, { platform })) return true;
     }
   }
@@ -319,6 +359,7 @@ export function resolveLinkOps(options = {}) {
     removeLink: removeLinkSync,
     removeEntry: removeEntrySync,
     copyTree: copyTreeDereference,
+    renameSync,
     ...overrides,
   };
 }
