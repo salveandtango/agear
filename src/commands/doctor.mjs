@@ -24,7 +24,7 @@ import { inspectOnboarding } from '../core/onboarding.mjs';
 import { callout, formatSampleList, icon, section, stripControlChars, style } from '../core/ui.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { auditBoundProjects, inspectProjects } from '../hosts/projects.mjs';
-import { auditLocalSkills, inspectSkills } from '../hosts/skills.mjs';
+import { auditLocalSkills, inspectSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 
 function parseNodeMajor(rawVersion) {
   const cleaned = String(rawVersion ?? '').trim().replace(/^v/i, '');
@@ -90,7 +90,7 @@ function formatDoctorText(checks, summary) {
   return lines.join('\n');
 }
 
-function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized) {
+function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger = null) {
   const activeTargets = new Set(cfg?.skillTargets ?? []);
   const unenabled = knownSkillTargets().filter(k => k.detected && !activeTargets.has(k.path));
   const configuredTargets = cfg?.skillTargets ?? [];
@@ -112,11 +112,15 @@ function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized) {
   }
 
   const repoLookup = repoInitialized ? cfg.repoPath : join(cfg.repoPath, '__uninitialized__');
-  const audit = auditLocalSkills(repoLookup, configuredTargets, { ignoredSkills: cfg.ignoredSkills });
-  if (audit.untrackedSkills.length > 0 || audit.invalidEntries.length > 0) {
+  const audit = auditLocalSkills(repoLookup, configuredTargets, {
+    ignoredSkills: cfg.ignoredSkills,
+    recordedSkills: ledger?.skills ?? null,
+  });
+  const uniqueUntracked = uniqueUntrackedSkills(audit.untrackedSkills);
+  if (uniqueUntracked.length > 0 || audit.invalidEntries.length > 0) {
     const parts = [];
-    if (audit.untrackedSkills.length > 0) {
-      parts.push(`${audit.untrackedSkills.length} untracked, adopted on next sync (${formatSampleList(audit.untrackedSkills, 4, s => s.id)})`);
+    if (uniqueUntracked.length > 0) {
+      parts.push(`${uniqueUntracked.length} untracked, adopted on next sync (${formatSampleList(uniqueUntracked, 4, s => s.id)})`);
     }
     if (audit.invalidEntries.length > 0) {
       parts.push(`${audit.invalidEntries.length} messy (${formatSampleList(audit.invalidEntries, 4, e => `${e.name}:${e.reason}`)})`);
@@ -126,7 +130,7 @@ function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized) {
       title: 'Local skills hygiene',
       status: 'warn',
       detail: parts.join('; '),
-      fix: audit.untrackedSkills.length > 0
+      fix: uniqueUntracked.length > 0
         ? 'agear sync (or agear ignore <id>)'
         : `Clean invalid entries in ${configuredTargets.join(', ')}`,
     });
@@ -202,7 +206,7 @@ function addSkillProjectionCheck(addCheck, cfg, ledger) {
   const inspected = inspectSkills(cfg.repoPath, ledger, cfg.skillTargets)
     .filter(s => s.status !== 'ledger-orphan');
   const conflicts = inspected.filter(s => s.status === 'unmanaged-conflict');
-  const pending = inspected.filter(s => ['needs-link', 'updated', 'stale-removed'].includes(s.status));
+  const pending = inspected.filter(s => ['needs-link', 'needs-copy-update', 'updated', 'stale-removed'].includes(s.status));
   const adoptable = inspected.filter(s => s.status === 'adoptable');
   const legacy = inspected.filter(s => s.status === 'legacy-managed');
   const uniqueById = list => {
@@ -217,6 +221,7 @@ function addSkillProjectionCheck(addCheck, cfg, ledger) {
   const uniqAdoptable = uniqueById(adoptable);
   const uniqLegacy = uniqueById(legacy);
   const uniqTotal = uniqueById(inspected);
+  const uniqCopies = uniqueById(inspected.filter(s => s.managedMode === 'copy' && s.status !== 'unmanaged-conflict'));
 
   if (uniqConflicts.length > 0) {
     addCheck({
@@ -257,6 +262,7 @@ function addSkillProjectionCheck(addCheck, cfg, ledger) {
       status: 'pass',
       detail: uniqTotal.length > 0
         ? `${uniqTotal.length} skill(s) synced across ${cfg.skillTargets.length} target(s)`
+          + (uniqCopies.length > 0 ? ` (${uniqCopies.length} managed copy; agear apply retries junctions when available)` : '')
         : 'No skills in workspace',
     });
   }
@@ -620,7 +626,7 @@ export function runDoctor(opts = {}) {
       fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
     });
     addHostChecks(addCheck, cfg, null, false);
-    addSkillTargetAndHygieneChecks(addCheck, cfg, false);
+    addSkillTargetAndHygieneChecks(addCheck, cfg, false, null);
   } else {
     addWorkspaceAndRemoteChecks(addCheck, cfg, opts);
 
@@ -638,7 +644,7 @@ export function runDoctor(opts = {}) {
     }
 
     addHostChecks(addCheck, cfg, ledger, true);
-    addSkillTargetAndHygieneChecks(addCheck, cfg, true);
+    addSkillTargetAndHygieneChecks(addCheck, cfg, true, ledger);
     addSkillProjectionCheck(addCheck, cfg, ledger);
     addProjectChecks(addCheck, cfg, ledger, onboarding);
     addEnvChecks(addCheck, cfg, opts);

@@ -7,7 +7,7 @@ import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.m
 import { aiPromptLine, callout, createProgress, formatActionTag, formatSampleList, icon, style } from '../core/ui.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { applyProjects, auditBoundProjects } from '../hosts/projects.mjs';
-import { applySkills, auditLocalSkills } from '../hosts/skills.mjs';
+import { applySkills, auditLocalSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 
 export function runApply(opts = {}) {
   const cfg = loadConfig();
@@ -46,13 +46,20 @@ export function runApply(opts = {}) {
       adopt,
       prune,
       targets: cfg.skillTargets,
+      ...(opts.platform ? { platform: opts.platform } : {}),
+      ...(opts.linkOps ? { linkOps: opts.linkOps } : {}),
     });
     hosts = activeHosts(cfg, opts.host || null);
 
     for (let i = 0; i < hosts.length; i++) {
       const host = hosts[i];
       progress.update(`Projecting host extensions (${i + 1}/${hosts.length}): ${host}...`);
-      const res = HOST_PROJECTORS[host].apply(cfg.repoPath, ledger, { dryRun, prune });
+      const res = HOST_PROJECTORS[host].apply(cfg.repoPath, ledger, {
+        dryRun,
+        prune,
+        ...(opts.platform ? { platform: opts.platform } : {}),
+        ...(opts.linkOps ? { linkOps: opts.linkOps } : {}),
+      });
       nextExtensions[host] = res.next;
       hostActions.push(...res.actions);
       if (res.needsReload) reloadHints.push(res.reloadHint);
@@ -77,7 +84,7 @@ export function runApply(opts = {}) {
     }
 
     progress.update('Auditing local skills directories...');
-    audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, { ignoredSkills: cfg.ignoredSkills });
+    audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, { ignoredSkills: cfg.ignoredSkills, recordedSkills: ledger.skills });
     projectAudit = opts.host
       ? { byProject: {}, untrackedSkills: [], invalidEntries: [] }
       : auditBoundProjects(cfg.repoPath, cfg);
@@ -122,6 +129,7 @@ export function runApply(opts = {}) {
     || projectResult.actions.some(a => a.action === 'skipped-adoptable');
   const hasSkippedLegacy = skillResult.actions.some(a => a.action === 'skipped-legacy')
     || projectResult.actions.some(a => a.action === 'skipped-legacy');
+  const copyFallbacks = [...skillResult.actions, ...hostActions, ...projectResult.actions].filter(a => a.fallback === 'copy');
   const skillConflicts = skillResult.actions.filter(a => a.action === 'conflict');
   const projectConflicts = projectResult.actions.filter(a => a.action === 'conflict');
   const projectLocalModified = projectResult.actions.filter(a => a.action === 'local-modified');
@@ -132,6 +140,14 @@ export function runApply(opts = {}) {
   }
   if (hasSkippedLegacy) {
     tips.push(`${style.yellow('Legacy v1 symlinks were skipped:')} run ${style.cmd('agear apply')} to switch them to this Git repo.`);
+  }
+  if (copyFallbacks.length) {
+    tips.push(
+      `${style.yellow(`Projected ${copyFallbacks.length} item(s) as managed copies because Windows junction creation is unavailable:`)} ${formatSampleList(copyFallbacks, 4, a => style.bold(
+        a.kind === 'skill' ? `skill/${a.id}` : a.host ? `extension/${a.host}/${a.id}` : a.project ? `project/${a.project}/${a.id}` : a.id
+      ))}`,
+      `  ${style.dim('Managed copies stay in sync with the repo; local edits are protected and reported as conflicts.')}`
+    );
   }
   if (projectLocalModified.length) {
     const modifiedNames = projectLocalModified.map(m => style.bold(`project/${m.project}/${m.id}`)).join(', ');
@@ -152,13 +168,14 @@ export function runApply(opts = {}) {
     );
   }
 
-  if (audit.untrackedSkills.length) {
-    const sample = formatSampleList(audit.untrackedSkills, 4, s => style.bold(s.id), {
+  const uniqueUntracked = uniqueUntrackedSkills(audit.untrackedSkills);
+  if (uniqueUntracked.length) {
+    const sample = formatSampleList(uniqueUntracked, 4, s => style.bold(s.id), {
       separator: style.dim(', '),
       dimMore: true,
     });
     tips.push(
-      `${style.yellow(`${audit.untrackedSkills.length} untracked local skill(s) found:`)} ${sample}`,
+      `${style.yellow(`${uniqueUntracked.length} untracked local skill(s) found:`)} ${sample}`,
       `  ${style.dim('Adopt them:')} ${style.cmd('agear sync')}  ${style.dim('|  Keep one out:')} ${style.cmd('agear ignore <id>')}`
     );
   }
@@ -227,7 +244,7 @@ export function runApply(opts = {}) {
     projects: projectResult.actions,
     reloadHints,
     conflicts: projectionConflicts,
-    untrackedSkills: audit.untrackedSkills.map(s => s.id),
+    untrackedSkills: uniqueUntracked.map(s => s.id),
     projectUntrackedSkills: projectAudit.untrackedSkills.map(s => `${s.project}/${s.id}`),
   };
 

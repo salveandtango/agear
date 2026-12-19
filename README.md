@@ -77,6 +77,19 @@ Each screen's footer always shows the keys available on that screen. In the sing
 4. **Secrets stay local.** Declare variable names with `agear env add <skill> KEY1 'KEY2?'`; values live only in `~/.config/agear/secrets.env` (`0600`, never committed). Skill scripts read standard environment variables and run via `agear run --skill <skill-id> -- <cmd>`. Before commits, adoption, and conflict resolution, Agear blocks plaintext tokens, `.env` files, private keys, and credential files (`agear:allow-secret` can allowlist verified fixtures).
 5. **Built for AI agents too.** `agear add agear` installs the bundled companion skill; core commands support `-j / --json` (`schema_version: 1`) and semantic exit codes: `0` success, `1` error, `2` action required, `3` secret blocked, `4` not initialized. Non-interactive calls never block on TTY prompts.
 
+### Windows link projection
+
+On Windows, `agear` projects skill folders (and OMP agent-dir extensions) with NTFS **junctions**
+(`fs.symlink(..., 'junction')`), so a normal user can run `agear sync` without Administrator rights or
+Windows Developer Mode. If junction creation still fails (for example on FAT/exFAT or restricted
+directories), agear falls back to a **managed copy** tracked in its local ledger with a warning: copies stay
+in sync with the repo, local edits are protected as conflicts instead of being overwritten, and
+`agear remove` / `apply --prune` still clean them up. Managed copies are a transient fallback: when
+`agear apply` finds unmodified copies and junction creation works again (for example after moving the
+workspace to NTFS or enabling Developer Mode), it upgrades them back to junctions automatically; locally
+modified copies are never touched. `agear status` / `agear doctor` show how many items are managed copies.
+macOS and Linux continue to use regular symlinks.
+
 Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](https://agear.cc/zh/docs)
 
 ## Commands

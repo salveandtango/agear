@@ -33,6 +33,7 @@ import {
   scanMappedFilesForSecrets,
 } from './safety.mjs';
 import { safeLstat, safeRealpath } from '../hosts/common.mjs';
+import { removeEntrySync } from '../hosts/links.mjs';
 import { applyProjects, inspectProjects } from '../hosts/projects.mjs';
 import { applySkills, inspectSkills } from '../hosts/skills.mjs';
 
@@ -311,7 +312,7 @@ function copyTreeClean(srcDir, dstDir) {
   const srcReal = safeRealpath(srcDir) ?? resolve(srcDir);
   const dstReal = safeRealpath(dstDir) ?? resolve(dstDir);
   if (resolve(srcDir) === resolve(dstDir) || resolve(srcReal) === resolve(dstReal)) return;
-  rmSync(dstDir, { recursive: true, force: true });
+  removeEntrySync(dstDir);
   mkdirSync(dstDir, { recursive: true, mode: 0o755 });
   for (const name of readdirSync(srcDir).sort()) {
     if (IGNORED_DIR_NAMES.has(name)) continue;
@@ -470,7 +471,7 @@ export function resolveConflictById(cfg, ledger, conflictId, strategyRaw, { stdi
     }
 
     for (const lp of conflict.localPaths) {
-      rmSync(lp, { recursive: true, force: true });
+      removeEntrySync(lp);
     }
     const skillResult = applySkills(cfg.repoPath, ledger, {
       targets: cfg.skillTargets,
@@ -538,7 +539,7 @@ export function resolveConflictById(cfg, ledger, conflictId, strategyRaw, { stdi
   }
 
   for (const lp of conflict.localPaths) {
-    rmSync(lp, { recursive: true, force: true });
+    removeEntrySync(lp);
   }
   const applied = applyProjects(cfg.repoPath, cfg, ledger, {
     adopt: true,
