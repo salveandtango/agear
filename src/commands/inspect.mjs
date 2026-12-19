@@ -376,13 +376,15 @@ export function runDiff(args = [], opts = {}) {
     }
   }
 
-  const nextBlock = buildDiffNextSteps({
-    repoEntries: matchedRepo,
-    projectEntries: matchedProject,
-    merging: mergeInProgress(cfg.repoPath),
-  });
-  if (nextBlock) {
-    lines.push('', nextBlock);
+  if (opts.includeNextSteps !== false) {
+    const nextBlock = buildDiffNextSteps({
+      repoEntries: matchedRepo,
+      projectEntries: matchedProject,
+      merging: mergeInProgress(cfg.repoPath),
+    });
+    if (nextBlock) {
+      lines.push('', nextBlock);
+    }
   }
 
   return {

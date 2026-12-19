@@ -308,6 +308,9 @@ function readStdinContent(stdinText) {
 }
 
 function copyTreeClean(srcDir, dstDir) {
+  const srcReal = safeRealpath(srcDir) ?? resolve(srcDir);
+  const dstReal = safeRealpath(dstDir) ?? resolve(dstDir);
+  if (resolve(srcDir) === resolve(dstDir) || resolve(srcReal) === resolve(dstReal)) return;
   rmSync(dstDir, { recursive: true, force: true });
   mkdirSync(dstDir, { recursive: true, mode: 0o755 });
   for (const name of readdirSync(srcDir).sort()) {
@@ -382,7 +385,7 @@ export function resolveConflictById(cfg, ledger, conflictId, strategyRaw, { stdi
 
     if (deleted) {
       rmSync(fullPath, { force: true });
-      runGit(['rm', '-f', '--', conflict.file], { cwd: cfg.repoPath });
+      runGit(['rm', '-f', '--ignore-unmatch', '--', conflict.file], { cwd: cfg.repoPath });
       return { id: conflict.id, kind: conflict.kind, strategy: strategy.kind, action: 'deleted', file: conflict.file };
     }
 
@@ -436,6 +439,13 @@ export function resolveConflictById(cfg, ledger, conflictId, strategyRaw, { stdi
           `Local path ${conflict.localPaths[0]} is not a valid skill directory; resolve with \`repo\` or a valid directory path.`,
         );
       }
+      const leadReal = safeRealpath(leadLocal) ?? resolve(leadLocal);
+      const repoSkillReal = safeRealpath(repoSkillDir) ?? resolve(repoSkillDir);
+      if (resolve(leadLocal) === resolve(repoSkillDir) || resolve(leadReal) === resolve(repoSkillReal)) {
+        throw new AgearError(
+          `Refusing to resolve "${conflict.id}" with local: local path already points to the sync repo skill directory.`,
+        );
+      }
       scanTreeForSecretsAndMarkers(leadLocal, `skills/${conflict.itemId}`, cfg.repoPath);
       copyTreeClean(leadLocal, repoSkillDir);
     } else if (strategy.kind === 'dir') {
@@ -474,6 +484,13 @@ export function resolveConflictById(cfg, ledger, conflictId, strategyRaw, { stdi
   if (strategy.kind === 'local') {
     const leadLocal = safeRealpath(conflict.localPaths[0]) ?? conflict.localPaths[0];
     const st = leadLocal ? safeLstat(leadLocal) : null;
+    const leadReal = leadLocal ? (safeRealpath(leadLocal) ?? resolve(leadLocal)) : null;
+    const repoReal = safeRealpath(conflict.repoPath) ?? resolve(conflict.repoPath);
+    if (leadLocal && (resolve(leadLocal) === resolve(conflict.repoPath) || resolve(leadReal) === resolve(repoReal))) {
+      throw new AgearError(
+        `Refusing to resolve "${conflict.id}" with local: local path already points to the sync repo path.`,
+      );
+    }
     if (conflict.entryKind === 'dir') {
       if (!st?.isDirectory()) {
         throw new AgearError(`Local path ${conflict.localPaths[0]} is not a directory.`);

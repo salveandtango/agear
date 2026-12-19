@@ -1016,7 +1016,9 @@ export async function runCliResult(argv, deps = {}) {
         if (flow.action === 'finished' || flow.action === 'aborted') {
           return { text: flow.text ?? '', exitCode: flow.exitCode ?? EXIT_CODES.OK, data: flow };
         }
-        if (flow.action === 'quit') return { text: flow.text ?? '', exitCode: flow.exitCode ?? EXIT_CODES.OK, data: flow };
+        if (flow.action === 'quit') {
+          return { text: flow.text ?? '', exitCode: flow.exitCode ?? res.exitCode ?? EXIT_CODES.ACTION_REQUIRED, data: flow };
+        }
         return { text: flow.text ?? res.text, exitCode: flow.exitCode ?? res.exitCode ?? EXIT_CODES.ACTION_REQUIRED, data: res };
       }
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };

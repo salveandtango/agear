@@ -69,7 +69,15 @@ export async function runResolve(args = [], opts = {}) {
         if (flow.action === 'finished' || flow.action === 'aborted') {
           return { text: flow.text ?? '', conflicts: remaining, exitCode: flow.exitCode ?? EXIT_CODES.OK };
         }
-        const exitCode = remaining.length > 0 ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
+        if (flow.action === 'quit') {
+          const exitCode = flow.exitCode ?? ((remaining.length > 0 || mergeInProgress(cfg.repoPath))
+            ? EXIT_CODES.ACTION_REQUIRED
+            : EXIT_CODES.OK);
+          return { text: flow.text ?? '', conflicts: remaining, exitCode };
+        }
+        const exitCode = (remaining.length > 0 || mergeInProgress(cfg.repoPath))
+          ? EXIT_CODES.ACTION_REQUIRED
+          : (flow.exitCode ?? EXIT_CODES.OK);
         return { text: flow.text ?? '', conflicts: remaining, exitCode };
       }
     }

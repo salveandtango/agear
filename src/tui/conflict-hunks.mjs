@@ -97,6 +97,10 @@ export function parseConflictHunks(input) {
   while (i < lines.length) {
     const line = lines[i];
     if (!START_RE.test(line.content)) {
+      if (MID_RE.test(line.content) || END_RE.test(line.content) || BASE_RE.test(line.content)) {
+        malformed = true;
+        break;
+      }
       plain.push(line);
       i += 1;
       continue;
@@ -279,6 +283,7 @@ function extractKeyValues(lines = []) {
     const content = typeof line === 'string' ? line : line.content ?? '';
     const trimmed = content.trim();
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//') || trimmed === '---') continue;
+    if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed)) continue;
     let key = null;
     let value = null;
     let match = content.match(/^\s*(?:export\s+)?["']([^"']+)["']\s*[:=]\s*(.+?)\s*,?\s*$/u);
@@ -313,13 +318,31 @@ export function detectKeepBothRisks(hunk) {
   const localTrim = (hunk.local ?? '').trim();
   const remoteTrim = (hunk.remote ?? '').trim();
   if (localTrim.startsWith('{') && remoteTrim.startsWith('{')) {
-    const combined = getHunkBothText({ eol: '\n' }, hunk).trim();
+    let localValid = false;
+    let remoteValid = false;
     try {
       JSON.parse(localTrim);
-      JSON.parse(remoteTrim);
-      JSON.parse(combined);
+      localValid = true;
     } catch {
-      warnings.push('both sides edit the same JSON object — keeping both may be invalid syntax');
+      // local fragment alone is not valid JSON
+    }
+    try {
+      JSON.parse(remoteTrim);
+      remoteValid = true;
+    } catch {
+      // remote fragment alone is not valid JSON
+    }
+    if (localValid && remoteValid) {
+      let combinedValid = false;
+      try {
+        JSON.parse(getHunkBothText({ eol: '\n' }, hunk).trim());
+        combinedValid = true;
+      } catch {
+        // concatenating two valid JSON values is usually invalid
+      }
+      if (!combinedValid) {
+        warnings.push('both sides edit the same JSON object — keeping both may be invalid syntax');
+      }
     }
   }
   return warnings;
