@@ -7,8 +7,11 @@ import { assertDirectoryHasNoSecrets, directoryHash, isValidId } from '../core/s
 import { copyTreeDereference, safeLstat, safeRealpath } from './common.mjs';
 import {
   copyDirectoryProjection,
+  isLinkUnavailableError,
   linkMatchesTarget,
   normalizeLinkTarget,
+  probeDirectoryLinkSupport,
+  replaceManagedCopyWithLink,
   replaceDirectoryWithCopy,
   resolveLinkOps,
 } from './links.mjs';
@@ -196,6 +199,7 @@ export function replaceSymlinkAtomic(target, linkPath, options = {}) {
     throw new Error(`Refusing to replace non-link path with a directory link: ${linkPath}`);
   }
   const tmp = join(dir, `.agear-${randomBytes(8).toString('hex')}`);
+  const backup = join(dir, `.agear-old-${randomBytes(8).toString('hex')}`);
   try {
     // Create the junction beside the existing link first so a failure leaves
     // the previous projection untouched.
@@ -204,31 +208,55 @@ export function replaceSymlinkAtomic(target, linkPath, options = {}) {
     if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
     throw error;
   }
+  let movedOld = false;
   try {
-    ops.removeLink(linkPath, ops);
+    // Move the old link aside so a failed swap can restore it (Windows cannot rename over
+    // an existing directory link). The previous projection is only removed after success.
+    renameSync(linkPath, backup);
+    movedOld = true;
     renameSync(tmp, linkPath);
+  } catch (error) {
+    try {
+      if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    } catch {
+      // Best-effort cleanup
+    }
+    if (movedOld) {
+      try {
+        renameSync(backup, linkPath);
+      } catch {
+        if (error && typeof error === 'object') error.backupPath = backup;
+      }
+    }
+    throw error;
   } finally {
     if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+  }
+  if (movedOld && safeLstat(backup)) {
+    try {
+      ops.removeEntry(backup, ops);
+    } catch {
+      // Best-effort cleanup of the replaced link.
+    }
   }
 }
 
 export function projectLinkWithFallback(target, linkPath, options = {}) {
   const ops = resolveLinkOps(options);
-  const existing = safeLstat(linkPath);
   try {
     replaceSymlinkAtomic(target, linkPath, ops);
     return { mode: 'link' };
   } catch (error) {
-    if (ops.platform !== 'win32') throw error;
+    if (ops.platform !== 'win32' || !isLinkUnavailableError(error)) throw error;
+    const current = safeLstat(linkPath);
+    if (current && !current.isSymbolicLink()) throw error;
     try {
-      const current = safeLstat(linkPath);
-      if (current?.isSymbolicLink()) {
-        ops.removeLink(linkPath, ops);
-      } else if (current && !existing) {
-        // Clean up any partially-created junction from the failed attempt.
-        ops.removeEntry(linkPath, ops);
+      if (current) {
+        // Replace the existing link via a fresh copy + swap so a failed copy keeps it.
+        replaceDirectoryWithCopy(target, linkPath, ops);
+      } else {
+        copyDirectoryProjection(target, linkPath, ops);
       }
-      copyDirectoryProjection(target, linkPath, ops);
     } catch (copyError) {
       const wrapped = new Error(
         `Failed to project ${linkPath} as a Windows junction (${error.code || error.message}) and managed copy fallback also failed (${copyError.code || copyError.message}). ` +
@@ -271,6 +299,7 @@ export function adoptDirectoryAsSymlink(target, dirPath, expectedHash, options =
     ops.createLink(target, tmp, ops);
   } catch (error) {
     if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    if (!isLinkUnavailableError(error)) throw error;
     // Keep the original directory in place and let the caller record a managed copy.
     return { mode: 'copy', fallbackError: error };
   }
@@ -285,7 +314,7 @@ export function adoptDirectoryAsSymlink(target, dirPath, expectedHash, options =
     } catch (restoreError) {
       throw restoreError;
     }
-    return { mode: 'copy', fallbackError: error };
+    throw error;
   }
   rmSync(backup, { recursive: true, force: true });
   return { mode: 'link' };
@@ -324,6 +353,16 @@ export function applySkills(repoDir, ledger, {
     const items = inspectSkillsForTarget(repoDir, targetBase, normalized[targetBase] ?? {}, { platform: ops.platform });
     inspected.push(...items);
     const nextForTarget = { ...(normalized[targetBase] ?? {}) };
+
+    // Managed copies are a fallback, not a permanent mode: when this target has unmodified
+    // copy-mode entries, probe link support once and upgrade them back to junctions if possible.
+    // Locally modified copies (unmanaged-conflict) are never touched here.
+    const isUpgradeCandidate = item =>
+      item.managedMode === 'copy' && ['synced', 'updated', 'needs-copy-update'].includes(item.status);
+    let linkUpgradeReady = false;
+    if (!dryRun && ops.platform === 'win32' && items.some(isUpgradeCandidate)) {
+      linkUpgradeReady = probeDirectoryLinkSupport(repoDir, targetBase, ops).supported;
+    }
 
     for (const item of items) {
       const labelTarget = multi ? targetBase : undefined;
@@ -373,23 +412,67 @@ export function applySkills(repoDir, ledger, {
           actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'skipped-adoptable', path: item.linkPath, hint: 'Identical local directory; run apply --adopt to link to repo' });
         }
       } else if (item.status === 'needs-copy-update') {
-        actions.push({
-          kind: 'skill',
-          id: item.id,
-          targetDir: targetBase,
-          action: 'updated',
-          path: item.linkPath,
-          hint: joinHints(labelTarget, 'managed copy refreshed'),
-        });
-        if (!dryRun) {
-          replaceDirectoryWithCopy(item.path, item.linkPath, ops);
-          nextForTarget[item.id] = ledgerSkillEntry(item, 'copy');
+        let upgraded = false;
+        if (linkUpgradeReady) {
+          try {
+            replaceManagedCopyWithLink(item.path, item.linkPath, ops);
+            upgraded = true;
+          } catch (error) {
+            if (!isLinkUnavailableError(error)) throw error;
+            linkUpgradeReady = false;
+          }
+        }
+        if (upgraded) {
+          actions.push({
+            kind: 'skill',
+            id: item.id,
+            targetDir: targetBase,
+            action: 'updated',
+            path: item.linkPath,
+            hint: joinHints(labelTarget, 'managed copy replaced with junction'),
+          });
+          nextForTarget[item.id] = ledgerSkillEntry(item, 'link');
+        } else {
+          actions.push({
+            kind: 'skill',
+            id: item.id,
+            targetDir: targetBase,
+            action: 'updated',
+            path: item.linkPath,
+            hint: joinHints(labelTarget, 'managed copy refreshed'),
+          });
+          if (!dryRun) {
+            replaceDirectoryWithCopy(item.path, item.linkPath, ops);
+            nextForTarget[item.id] = ledgerSkillEntry(item, 'copy');
+          }
         }
       } else if (item.status === 'synced' || item.status === 'updated') {
-        if (item.status === 'updated') {
-          actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'updated', path: item.linkPath, hint: labelTarget });
+        let upgraded = false;
+        if (!dryRun && linkUpgradeReady && isUpgradeCandidate(item)) {
+          try {
+            replaceManagedCopyWithLink(item.path, item.linkPath, ops);
+            upgraded = true;
+          } catch (error) {
+            if (!isLinkUnavailableError(error)) throw error;
+            linkUpgradeReady = false;
+          }
         }
-        if (!dryRun) {
+        if (upgraded) {
+          actions.push({
+            kind: 'skill',
+            id: item.id,
+            targetDir: targetBase,
+            action: 'relink',
+            path: item.linkPath,
+            hint: joinHints(labelTarget, 'managed copy replaced with junction'),
+          });
+          nextForTarget[item.id] = ledgerSkillEntry(item, 'link');
+        } else if (item.status === 'updated') {
+          actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'updated', path: item.linkPath, hint: labelTarget });
+          if (!dryRun) {
+            nextForTarget[item.id] = ledgerSkillEntry(item, item.managedMode === 'copy' ? 'copy' : 'link');
+          }
+        } else if (!dryRun) {
           nextForTarget[item.id] = ledgerSkillEntry(item, item.managedMode === 'copy' ? 'copy' : 'link');
         }
       } else if (item.status === 'legacy-managed') {

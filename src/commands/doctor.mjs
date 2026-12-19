@@ -221,6 +221,7 @@ function addSkillProjectionCheck(addCheck, cfg, ledger) {
   const uniqAdoptable = uniqueById(adoptable);
   const uniqLegacy = uniqueById(legacy);
   const uniqTotal = uniqueById(inspected);
+  const uniqCopies = uniqueById(inspected.filter(s => s.managedMode === 'copy' && s.status !== 'unmanaged-conflict'));
 
   if (uniqConflicts.length > 0) {
     addCheck({
@@ -261,6 +262,7 @@ function addSkillProjectionCheck(addCheck, cfg, ledger) {
       status: 'pass',
       detail: uniqTotal.length > 0
         ? `${uniqTotal.length} skill(s) synced across ${cfg.skillTargets.length} target(s)`
+          + (uniqCopies.length > 0 ? ` (${uniqCopies.length} managed copy; agear apply retries junctions when available)` : '')
         : 'No skills in workspace',
     });
   }

@@ -4,6 +4,22 @@ import { dirname, join, resolve } from 'node:path';
 import { copyTreeDereference, safeLstat, safeRealpath } from './common.mjs';
 
 const WINDOWS_NT_PREFIX_RE = /^(?:\\\\\?\\|\\\?\?\\)/u;
+const LINK_UNAVAILABLE_ERROR_CODES = new Set([
+  'EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EINVAL', 'ENOTCAPABLE',
+]);
+const LINK_UNAVAILABLE_MESSAGE_RE = /operation not permitted|permission denied|privilege|not supported|unsupported|not implemented/i;
+
+/**
+ * True when directory-link creation failed because the host/filesystem cannot create the
+ * link (for example Windows without symlink privilege, or a non-NTFS/network volume where
+ * junctions are unsupported), so a managed copy fallback is safe. Unrelated or transient
+ * errors (ENOENT, EEXIST, ENOSPC, EBUSY, ...) must propagate instead of silently degrading.
+ */
+export function isLinkUnavailableError(error) {
+  if (!error) return false;
+  if (typeof error.code === 'string' && LINK_UNAVAILABLE_ERROR_CODES.has(error.code)) return true;
+  return LINK_UNAVAILABLE_MESSAGE_RE.test(String(error.message ?? ''));
+}
 
 /**
  * Normalize a raw readlink() target to an absolute path. On Windows, junction/symlink
@@ -85,6 +101,18 @@ export function createDirectoryLink(target, linkPath, { platform = process.platf
 export function removeLinkSync(linkPath, { platform = process.platform, fsOps = {} } = {}) {
   const rmdir = fsOps.rmdirSync ?? rmdirSync;
   const unlink = fsOps.unlinkSync ?? unlinkSync;
+  const lstat = fsOps.lstatSync ?? safeLstat;
+  let stat = null;
+  try {
+    stat = lstat(linkPath);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (!stat) return;
+  if (typeof stat.isSymbolicLink !== 'function' || !stat.isSymbolicLink()) {
+    // rmdir would delete a real (empty) directory; only links may be removed here.
+    throw new Error(`Refusing to remove non-link path as a link: ${linkPath}`);
+  }
   if (platform === 'win32') {
     // Junctions and directory symlinks are directory reparse points on Windows:
     // rmdir removes the link itself. File symlinks need unlink.
@@ -152,30 +180,131 @@ export function replaceDirectoryWithCopy(target, destPath, options = {}) {
     copyDirectoryProjection(target, destPath, options);
     return;
   }
-  if (existing.isSymbolicLink()) {
-    removeEntry(destPath, options);
-    copyDirectoryProjection(target, destPath, options);
-    return;
-  }
   const parent = dirname(destPath);
-  const backup = join(parent, `.agear-copy-${randomBytes(8).toString('hex')}`);
-  renameSync(destPath, backup);
+  const fresh = join(parent, `.agear-copy-new-${randomBytes(8).toString('hex')}`);
   try {
-    copyTree(target, destPath);
+    copyTree(target, fresh);
   } catch (error) {
     try {
-      removeEntry(destPath, options);
+      if (safeLstat(fresh)) removeEntry(fresh, options);
     } catch {
-      // Best-effort cleanup
-    }
-    try {
-      renameSync(backup, destPath);
-    } catch {
-      // Preserve the original error; backup remains on disk if restore failed.
+      // Best-effort cleanup so a failed copy does not leave a hidden partial directory.
     }
     throw error;
   }
-  rmSync(backup, { recursive: true, force: true });
+  const backup = join(parent, `.agear-copy-old-${randomBytes(8).toString('hex')}`);
+  let movedOld = false;
+  try {
+    // Move the previous projection (managed copy or link) aside, then swap the fresh copy in.
+    // A failure restores the previous entry instead of leaving the target unprojected.
+    renameSync(destPath, backup);
+    movedOld = true;
+    renameSync(fresh, destPath);
+  } catch (error) {
+    try {
+      if (safeLstat(fresh)) removeEntry(fresh, options);
+    } catch {
+      // Best-effort cleanup
+    }
+    if (movedOld) {
+      try {
+        renameSync(backup, destPath);
+      } catch {
+        // Preserve the original error and point at the backup so nothing is silently lost.
+        if (error && typeof error === 'object') error.backupPath = backup;
+      }
+    }
+    throw error;
+  }
+  try {
+    removeEntry(backup, options);
+  } catch {
+    // Best-effort cleanup of the previous projection.
+  }
+}
+
+/**
+ * Upgrade an unmodified managed copy directory to a directory link. The new link and the
+ * previous copy are swapped through a temporary sibling and a backup so a failed upgrade
+ * leaves the managed copy in place and untouched.
+ */
+export function replaceManagedCopyWithLink(target, copyPath, options = {}) {
+  const ops = resolveLinkOps(options);
+  const stat = safeLstat(copyPath);
+  if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Cannot replace managed copy with a link: ${copyPath} is not a real directory`);
+  }
+  const parent = dirname(copyPath);
+  const tmp = join(parent, `.agear-${randomBytes(8).toString('hex')}`);
+  const backup = join(parent, `.agear-old-${randomBytes(8).toString('hex')}`);
+  try {
+    ops.createLink(target, tmp, ops);
+  } catch (error) {
+    try {
+      if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    } catch {
+      // Best-effort cleanup
+    }
+    throw error;
+  }
+  let movedOld = false;
+  try {
+    renameSync(copyPath, backup);
+    movedOld = true;
+    renameSync(tmp, copyPath);
+  } catch (error) {
+    try {
+      if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    } catch {
+      // Best-effort cleanup
+    }
+    if (movedOld) {
+      try {
+        renameSync(backup, copyPath);
+      } catch {
+        if (error && typeof error === 'object') error.backupPath = backup;
+      }
+    }
+    throw error;
+  } finally {
+    if (safeLstat(tmp)) {
+      try {
+        ops.removeEntry(tmp, ops);
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+  }
+  try {
+    ops.removeEntry(backup, ops);
+  } catch {
+    // Best-effort cleanup of the replaced copy.
+  }
+}
+
+/**
+ * Probe whether directory links can be created inside `probeDir`. On Windows the managed copy
+ * fallback is transient (e.g. the target was temporarily on a non-NTFS path, a restricted
+ * directory, or the host lacked link privilege); `apply` calls this once per target when
+ * managed copies exist so unmodified copies can upgrade back to junctions once links work.
+ * Never throws: a failed probe reports `{ supported: false, error }` and leaves no entry behind.
+ */
+export function probeDirectoryLinkSupport(probeTarget, probeDir, options = {}) {
+  const ops = resolveLinkOps(options);
+  if (ops.platform !== 'win32') return { supported: true, error: null };
+  const probePath = join(probeDir, `.agear-probe-${randomBytes(8).toString('hex')}`);
+  try {
+    ops.createLink(probeTarget, probePath, ops);
+    return { supported: true, error: null };
+  } catch (error) {
+    return { supported: false, error };
+  } finally {
+    try {
+      if (safeLstat(probePath)) ops.removeEntry(probePath, ops);
+    } catch {
+      // Best-effort cleanup; a unique probe name never collides with managed entries.
+    }
+  }
 }
 
 /**

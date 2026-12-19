@@ -84,7 +84,11 @@ On Windows, `agear` projects skill folders (and OMP agent-dir extensions) with N
 Windows Developer Mode. If junction creation still fails (for example on FAT/exFAT or restricted
 directories), agear falls back to a **managed copy** tracked in its local ledger with a warning: copies stay
 in sync with the repo, local edits are protected as conflicts instead of being overwritten, and
-`agear remove` / `apply --prune` still clean them up. macOS and Linux continue to use regular symlinks.
+`agear remove` / `apply --prune` still clean them up. Managed copies are a transient fallback: when
+`agear apply` finds unmodified copies and junction creation works again (for example after moving the
+workspace to NTFS or enabling Developer Mode), it upgrades them back to junctions automatically; locally
+modified copies are never touched. `agear status` / `agear doctor` show how many items are managed copies.
+macOS and Linux continue to use regular symlinks.
 
 Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](https://agear.cc/zh/docs)
 
