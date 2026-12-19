@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-19
+
 ### Added
 
 - Windows NTFS junction projection (`fs.symlink(..., 'junction')`) for skill directories and OMP agent-dir extensions (no Administrator rights or Developer Mode required), with automatic fallback to ledger-tracked managed copies (`mode: 'copy'`) on link-unavailable errors, local-edit conflict protection, automatic recovery back to junctions (`relink` / `relink-dir`) on subsequent `agear apply`, and managed-copy counts in `agear status` and `agear doctor`.
@@ -15,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Deduplicated `agear init` (and `apply` / `status` / `doctor`) untracked local skill notices when the same skill name appears in multiple `skillTargets` (including Windows/aliased targets), while preserving adoption conflict detection; hardened Windows path normalization (UNC/extended-length prefixes) and atomic link/copy swap and removal.
+- Recognized Windows drive (`C:\...`, `C:/...`), relative backslash, and UNC paths as explicit Git remote targets in `agear doctor` and Git target validation.
+- Silenced inapplicable POSIX `mode 0666` / `chmod 600` warnings for `secrets.env` on Windows (`win32`) and reported saved Windows entries as `(local-only)`.
+- Supported unquoted Windows `$EDITOR` paths containing spaces (including `PATHEXT` resolution) in the TUI conflict resolver, and clarified `[e]` hunk-only vs. full-file manual edit hints.
+- Made `tests/windows-links.test.mjs` and `tests/tui-conflict-resolver.test.mjs` portable on non-admin Windows without Developer Mode.
 
 ## [0.1.0] - 2026-12-17
 
