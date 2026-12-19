@@ -12,7 +12,10 @@ import {
 } from './common.mjs';
 import {
   copyDirectoryProjection,
+  isLinkUnavailableError,
   linkMatchesTarget,
+  probeDirectoryLinkSupport,
+  replaceManagedCopyWithLink,
   removeEntrySync,
   replaceDirectoryWithCopy,
   resolveLinkOps,
@@ -158,6 +161,13 @@ export function apply(repoDir, ledger, {
   const next = { ...(ledger.extensions?.[HOST] ?? {}) };
   let needsReload = false;
 
+  const isUpgradeCandidate = item =>
+    item.mode === 'agent-dir' && item.managedMode === 'copy' && ['synced', 'code-updated'].includes(item.status);
+  let linkUpgradeReady = false;
+  if (!dryRun && ops.platform === 'win32' && inspected.some(isUpgradeCandidate)) {
+    linkUpgradeReady = probeDirectoryLinkSupport(repoDir, hostPaths().ompAgentExtensions, ops).supported;
+  }
+
   for (const item of inspected) {
     if (onlyIds && !onlyIds.has(item.id)) continue;
     if (item.mode === 'agent-dir') {
@@ -172,7 +182,7 @@ export function apply(repoDir, ledger, {
             actions.push({ host: HOST, id: item.id, action: 'link-dir', path: item.linkPath });
             next[item.id] = { mode: 'agent-dir', linkPath: item.linkPath, path: item.path, version: item.version, treeHash: item.treeHash };
           } catch (error) {
-            if (ops.platform !== 'win32') throw error;
+            if (ops.platform !== 'win32' || !isLinkUnavailableError(error)) throw error;
             try {
               copyDirectoryProjection(item.path, item.linkPath, ops);
             } catch (copyError) {
@@ -202,16 +212,46 @@ export function apply(repoDir, ledger, {
           }
         }
       } else if (item.status === 'code-updated') {
-        actions.push({ host: HOST, id: item.id, action: 'updated', path: item.linkPath });
-        needsReload = true;
-        if (!dryRun) {
-          if (item.managedMode === 'copy') {
-            replaceDirectoryWithCopy(item.path, item.linkPath, ops);
+        let upgraded = false;
+        if (!dryRun && linkUpgradeReady && isUpgradeCandidate(item)) {
+          try {
+            replaceManagedCopyWithLink(item.path, item.linkPath, ops);
+            upgraded = true;
+          } catch (error) {
+            if (!isLinkUnavailableError(error)) throw error;
+            linkUpgradeReady = false;
           }
-          next[item.id] = agentDirLedgerEntry(item);
+        }
+        if (upgraded) {
+          actions.push({ host: HOST, id: item.id, action: 'relink-dir', path: item.linkPath, hint: 'managed copy replaced with junction' });
+          needsReload = true;
+          next[item.id] = agentDirLedgerEntry({ ...item, managedMode: 'link' });
+        } else {
+          actions.push({ host: HOST, id: item.id, action: 'updated', path: item.linkPath });
+          needsReload = true;
+          if (!dryRun) {
+            if (item.managedMode === 'copy') {
+              replaceDirectoryWithCopy(item.path, item.linkPath, ops);
+            }
+            next[item.id] = agentDirLedgerEntry(item);
+          }
         }
       } else if (item.status === 'synced') {
-        if (!dryRun) {
+        let upgraded = false;
+        if (!dryRun && linkUpgradeReady && isUpgradeCandidate(item)) {
+          try {
+            replaceManagedCopyWithLink(item.path, item.linkPath, ops);
+            upgraded = true;
+          } catch (error) {
+            if (!isLinkUnavailableError(error)) throw error;
+            linkUpgradeReady = false;
+          }
+        }
+        if (upgraded) {
+          actions.push({ host: HOST, id: item.id, action: 'relink-dir', path: item.linkPath, hint: 'managed copy replaced with junction' });
+          needsReload = true;
+          next[item.id] = agentDirLedgerEntry({ ...item, managedMode: 'link' });
+        } else if (!dryRun) {
           next[item.id] = agentDirLedgerEntry(item);
         }
       } else if (item.status === 'unmanaged-conflict') {

@@ -276,8 +276,10 @@ export async function runStatus(opts = {}) {
 
   lines.push('', section('Local projection:'));
   const countBy = (arr, key) => arr.filter(i => i.status === key).length;
+  const managedCopyCount = skills.filter(s => s.managedMode === 'copy' && ['synced', 'updated', 'needs-copy-update'].includes(s.status)).length;
   const skillSummary = [
     style.ok(`${countBy(skills, 'synced')} synced`),
+    managedCopyCount ? style.cyan(`${managedCopyCount} managed copy`) : null,
     countBy(skills, 'needs-link') ? style.cyan(`${countBy(skills, 'needs-link')} to link`) : null,
     countBy(skills, 'needs-copy-update') ? style.cyan(`${countBy(skills, 'needs-copy-update')} to refresh`) : null,
     countBy(skills, 'updated') ? style.cyan(`${countBy(skills, 'updated')} updated`) : null,
