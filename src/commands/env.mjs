@@ -142,6 +142,9 @@ function formatCheckText(report, { keyWidth: minKeyWidth = 30, statusWidth: minS
 }
 
 export async function runEnv(args = [], options = {}) {
+  const storageTag = (options.platform ?? process.platform) === 'win32'
+    ? '(local-only)'
+    : '(mode 0600, local-only)';
   const config = loadConfig();
   const repoPath = options.repoPath || config.repoPath;
   const profiles = loadAllEnvProfiles(repoPath);
@@ -455,7 +458,7 @@ export async function runEnv(args = [], options = {}) {
     }
     const savedList = saved.length ? style.bold(saved.join(', ')) : style.dim('(none)');
     const lines = [
-      `${icon.ok()} ${style.green(`Saved ${saved.length} variable(s)`)} ${style.dim('to')} ${style.path(store.filePath)} ${style.dim('(mode 0600, local-only):')} ${savedList}`,
+      `${icon.ok()} ${style.green(`Saved ${saved.length} variable(s)`)} ${style.dim('to')} ${style.path(store.filePath)} ${style.dim(`${storageTag}:`)} ${savedList}`,
       ...(skipped.length ? [`${icon.warn()} ${style.yellow(`Skipped: ${skipped.join(', ')}`)}`] : []),
       style.dim('Pass credentials to skills via `agear run --skill <id> -- <cmd>` or `agear run -p <profile> -- <cmd>`.'),
     ];
@@ -503,7 +506,7 @@ export async function runEnv(args = [], options = {}) {
       };
     }
     return {
-      text: `${icon.ok()} ${style.green(`Saved ${rawKey}`)} ${style.dim('to')} ${style.path(targetFile)} ${style.dim('(mode 0600, local-only).')}`,
+      text: `${icon.ok()} ${style.green(`Saved ${rawKey}`)} ${style.dim('to')} ${style.path(targetFile)} ${style.dim(`${storageTag}.`)}`,
       data: payload,
       exitCode: EXIT_CODES.OK,
     };

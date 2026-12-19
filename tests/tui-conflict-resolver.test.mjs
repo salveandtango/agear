@@ -213,7 +213,7 @@ test('two-file nested conflict flow resolves 2 hunks (Keep both preview + Use re
   assert.match(text, /\[1\] Keep local/);
   assert.match(text, /\[2\] Use remote \(GitHub\)/);
   assert.match(text, /\[3\] Keep both \(preview merge\)/);
-  assert.match(text, /\[e\] Edit manually/);
+  assert.match(text, /\[e\] Edit manually \(this hunk only\)/);
   assert.match(text, /Keep Both — Preview Merge \(skills\/dual\/SKILL\.md · hunk 1\/2\)/);
   assert.match(text, /local-2/);
   assert.match(text, /remote-2/);
@@ -336,22 +336,28 @@ test('manual edit is blocked for conflict markers and plaintext secrets without 
   assertFrameText(noticeIO.frames, /No \$VISUAL or \$EDITOR configured/, 'missing editor should show a friendly notice');
 
   // 2. Editor writes leftover conflict markers: blocked in-page, nothing staged.
+  // Also move down to [e] first to confirm hunk-only hint and verify seed file has no comment header.
   const markerEditor = join(root, 'editor-markers.sh');
   const markerInfoFile = join(root, 'editor-info.txt');
+  const seedCaptureFile = join(root, 'editor-seed.txt');
   writeFileSync(
     markerEditor,
-    `#!/bin/sh\nprintf '%s\\n%s' "$1" "$TEST_EDITOR_ENV" > "${markerInfoFile}"\ncat > "$1" <<'EOF'\n<<<<<<< HEAD\nlocal\n=======\nremote\n>>>>>>> origin/main\nEOF\n`,
+    `#!/bin/sh\ncp "$1" "${seedCaptureFile}"\nprintf '%s\\n%s' "$1" "$TEST_EDITOR_ENV" > "${markerInfoFile}"\ncat > "$1" <<'EOF'\n<<<<<<< HEAD\nlocal\n=======\nremote\n>>>>>>> origin/main\nEOF\n`,
   );
   chmodSync(markerEditor, 0o755);
   process.env.VISUAL = '';
   process.env.EDITOR = markerEditor;
-  const markerIO = createScriptedTuiIO(['enter', 'e', 'escape', 'escape']);
+  const markerIO = createScriptedTuiIO(['enter', 'down', 'down', 'down', 'enter', 'escape', 'escape']);
   const markerRes = await runCliResult(['resolve'], { tuiIO: markerIO, env: { TEST_EDITOR_ENV: 'from-env' } });
   assert.equal(markerRes.exitCode, 2);
   const [editedPath, editorEnv] = readFileSync(markerInfoFile, 'utf8').split('\n');
   assert.match(editedPath, /merge\.md$/u, 'editor temp file should keep the conflicted file extension');
   assert.equal(editorEnv, 'from-env', 'ctx.envOpts.env should be passed to the editor process');
+  const seedContent = readFileSync(seedCaptureFile, 'utf8');
+  assert.equal(seedContent, 'value: local\nvalue: remote\n', 'hunk editor seed should contain only hunk lines with no comment header');
   const markerText = stripAnsi(markerIO.frames.join('\n'));
+  assert.match(markerText, /only this conflict hunk/);
+  assert.match(markerText, /not the full file/);
   assert.match(markerText, /CONFLICT_MARKERS_PRESENT/);
   assert.match(markerText, /conflict markers/i);
   assert.match(markerText, /<<<<<<< \/ ======= \/\n\s+>>>>>>>\)\./);
@@ -832,7 +838,7 @@ test('orphan conflict markers outside a valid hunk degrade to whole-file resolut
   assert.equal(result.exitCode, 0, text.slice(-2000));
   assert.match(text, /Conflict markers are incomplete or malformed — resolve the whole file\./);
   assert.doesNotMatch(text, /Hunk 1\//);
-  assert.match(text, /\[e\] Edit manually/);
+  assert.match(text, /\[e\] Edit manually \(full file\)/);
   assert.equal(mergeInProgress(repoB), false);
   assert.doesNotMatch(readFileSync(conflicted, 'utf8'), /^=======$/mu);
   assert.match(readFileSync(conflicted, 'utf8'), /value: remote/);

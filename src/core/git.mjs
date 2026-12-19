@@ -12,23 +12,34 @@ const REMOTE_URL_PATTERNS = [
 
 const GITHUB_SHORTHAND_RE = /^(?:github\.com\/)?([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]+?)(?:\.git)?$/u;
 
-export function normalizeGitRemoteUrl(url) {
-  const trimmed = typeof url === 'string' ? url.trim() : '';
-  if (!trimmed || trimmed.startsWith('-') || /^ext::/iu.test(trimmed) || /[\u0000-\u001f\u007f\s]/u.test(trimmed)) return null;
-  if (REMOTE_URL_PATTERNS.some(re => re.test(trimmed))) {
+function isExplicitLocalPath(value) {
+  return (
+    value.startsWith('/')
+    || /^\.\.?[\\/]/u.test(value)
+    || /^[A-Za-z]:[\\/]/u.test(value)
+    || /^(?:\\\\|\/\/)/u.test(value)
+  );
+}
+
+export function normalizeGitRemoteUrl(url, { exists = existsSync } = {}) {
+  if (typeof url !== 'string' || /[\u0000-\u001f\u007f]/u.test(url)) return null;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.startsWith('-') || /^ext::/iu.test(trimmed)) return null;
+  if (!/\s/u.test(trimmed) && REMOTE_URL_PATTERNS.some(re => re.test(trimmed))) {
     return trimmed;
   }
-  // Allow existing local repository paths (e.g. /path/to/remote.git or bare dirs)
-  if ((trimmed.startsWith('/') || trimmed.startsWith('./') || trimmed.startsWith('../')) && existsSync(trimmed)) {
+  // Allow existing local repository paths (POSIX, Windows drive/relative backslash, or UNC paths)
+  if (isExplicitLocalPath(trimmed) && exists(trimmed)) {
     return trimmed;
   }
   if (
-    existsSync(trimmed)
-    && (existsSync(join(trimmed, '.git')) || (existsSync(join(trimmed, 'HEAD')) && existsSync(join(trimmed, 'objects'))))
+    exists(trimmed)
+    && (exists(join(trimmed, '.git')) || (exists(join(trimmed, 'HEAD')) && exists(join(trimmed, 'objects'))))
   ) {
     return resolve(trimmed);
   }
-  const shortMatch = !trimmed.startsWith('.') && !trimmed.startsWith('/') && !existsSync(trimmed)
+  if (/\s/u.test(trimmed)) return null;
+  const shortMatch = !trimmed.startsWith('.') && !isExplicitLocalPath(trimmed) && !exists(trimmed)
     ? trimmed.match(GITHUB_SHORTHAND_RE)
     : null;
   if (shortMatch) {
@@ -40,8 +51,8 @@ export function normalizeGitRemoteUrl(url) {
   return null;
 }
 
-export function validateGitRemoteUrl(url) {
-  const normalized = normalizeGitRemoteUrl(url);
+export function validateGitRemoteUrl(url, opts) {
+  const normalized = normalizeGitRemoteUrl(url, opts);
   if (normalized) return normalized;
   const trimmed = redactGitCredentials(typeof url === 'string' ? url.trim() : '');
   throw new Error(
@@ -336,16 +347,20 @@ function extractSubcommandPositionals(subcommand, subArgs) {
   return { positionals, repoOverride };
 }
 
-function looksLikeExplicitTarget(value) {
+export function looksLikeExplicitTarget(value) {
+  if (
+    typeof value !== 'string'
+    || !value
+    || value.startsWith('-')
+    || /^ext::/iu.test(value)
+    || /[\u0000-\u001f\u007f]/u.test(value)
+  ) {
+    return false;
+  }
   return (
-    typeof value === 'string'
-    && (
-      value.includes('://')
-      || /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:/u.test(value)
-      || value.startsWith('/')
-      || value.startsWith('./')
-      || value.startsWith('../')
-    )
+    /^[A-Za-z][A-Za-z0-9+.-]*:\/\//u.test(value)
+    || /^[A-Za-z0-9_][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*:/u.test(value)
+    || isExplicitLocalPath(value)
   );
 }
 
@@ -416,7 +431,7 @@ function buildGitChildEnv(env) {
   };
 }
 
-function analyzeNetworkCommand(args, { cwd }) {
+export function analyzeNetworkCommand(args, { cwd }) {
   const { subcommand, subArgs, hasCredentialHelper, cwdOverride } = parseGitCommand(args);
   if (!subcommand || !GIT_NETWORK_SUBCOMMANDS.has(subcommand)) {
     return { isNetwork: false, hasCredentialHelper, targetUrl: null, remoteLookup: null };
