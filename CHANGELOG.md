@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Windows NTFS junction projection (`fs.symlink(..., 'junction')`) for skill directories and OMP agent-dir extensions (no Administrator rights or Developer Mode required), with automatic fallback to ledger-tracked managed copies (`mode: 'copy'`) on link-unavailable errors, local-edit conflict protection, automatic recovery back to junctions (`relink` / `relink-dir`) on subsequent `agear apply`, and managed-copy counts in `agear status` and `agear doctor`.
+- Two-level nested interactive conflict resolver in TTY sessions (`agear sync`, no-arg `agear resolve`, and the TUI dashboard): conflict file list, hunk-by-hunk `Local` vs `Remote` comparison (`[1]` keep local, `[2]` use remote, `[3]` keep both with preview and same-key/JSON risk warnings, `[e]` `$VISUAL`/`$EDITOR` manual editing with real-time conflict-marker and secret checks), two-choice delete/modify handling, `Cancel`-defaulting abort confirmation, and single-step completion (`Commit merge & push`, `Commit merge (local only)`, or `Apply projections`), while preserving `-j`, non-TTY, and explicit `<id>` behavior unchanged.
+
+### Fixed
+
+- Deduplicated `agear init` (and `apply` / `status` / `doctor`) untracked local skill notices when the same skill name appears in multiple `skillTargets` (including Windows/aliased targets), while preserving adoption conflict detection; hardened Windows path normalization (UNC/extended-length prefixes) and atomic link/copy swap and removal.
+
+## [0.1.0] - 2026-12-17
+
+### Added
+
+- Git-backed multi-machine sync workspace (`init`, `sync`, `apply`, `status`, `diff`, `path`, `doctor`, `self-update`) with zero external runtime dependencies (Node.js >= 20 and Git).
+- Multi-tool skill and extension projection across Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw, with automatic skill adoption, local deletion protection, and per-machine `agear ignore`.
+- Bidirectional bound-project sync (`agear project`) and upstream skill tracking (`agear add`, `agear update`, `agear upstream`).
+- Per-skill local-only credential management (`agear env`, `0600` `~/.config/agear/secrets.env`), scoped runtime injection (`agear run`), and pre-commit secret scanning (`agear:allow-secret`).
+- Interactive TUI dashboard with 2-step guided onboarding (`agear onboard`) and single-confirmation sync diff preview.
+- AI agent integration: bundled companion skill (`agear add agear`), unified `agear resolve`, versioned `-j`/`--json` output (`schema_version: 1`), and semantic exit codes (`0`–`4`).

@@ -66,16 +66,25 @@ Prefer a visual interface? Run `agear` with no arguments to open the interactive
 | `a` | Mark all visible items |
 | `u` | Unmark all marked items |
 | `PageUp` / `PageDown` | Scroll long output viewers |
+| `1` / `2` / `3` / `e` | In the interactive conflict resolver: keep local (`1`), use remote (`2`), preview keep both (`3`), or edit manually in `$VISUAL` / `$EDITOR` (`e`) |
 
-Each screen's footer always shows the keys available on that screen. In the single sync preview, `Enter` executes the sync and `Esc` cancels it.
+Each screen's footer always shows the keys available on that screen. In the single sync preview, `Enter` executes the sync and `Esc` cancels it. Inside the interactive conflict resolver, `Esc` backs out without staging or committing, and `Abort` confirmation defaults safely to `Cancel`.
 
 ## How it works
 
 1. **One editable Git workspace** (default `~/.local/state/agear/repo`) is the single source of truth: `skills/<id>/` is symlinked into each tool's skill directory, `extensions/<host>/<id>/` holds tool-specific extensions, and `projects/<name>/` holds project-scoped skills and files.
 2. **`agear sync`** adopts new skills from managed directories, harvests bound-project edits (bidirectional), runs a secret scan before committing, commits/merges/pushes, and applies locally. Conflicts and local deletions pause with a clear diff—nothing is silently overwritten or resurrected.
-3. **`agear resolve`** unifies Git merge conflicts and unmanaged local projection conflicts under one inspect/resolve interface.
+3. **`agear resolve`** unifies Git merge conflicts and unmanaged local projection conflicts under one inspect/resolve interface—opening an interactive two-level resolver in a TTY while preserving the strict `-j` JSON and non-interactive CLI contract for scripts and AI agents.
 4. **Secrets stay local.** Declare variable names with `agear env add <skill> KEY1 'KEY2?'`; values live only in `~/.config/agear/secrets.env` (`0600`, never committed). Skill scripts read standard environment variables and run via `agear run --skill <skill-id> -- <cmd>`. Before commits, adoption, and conflict resolution, Agear blocks plaintext tokens, `.env` files, private keys, and credential files (`agear:allow-secret` can allowlist verified fixtures).
 5. **Built for AI agents too.** `agear add agear` installs the bundled companion skill; core commands support `-j / --json` (`schema_version: 1`) and semantic exit codes: `0` success, `1` error, `2` action required, `3` secret blocked, `4` not initialized. Non-interactive calls never block on TTY prompts.
+
+### Interactive conflict resolver
+
+In an interactive TTY, hitting conflicts during `agear sync`, running `agear resolve` with no arguments, or entering conflicts from the TUI dashboard opens a **two-level nested conflict resolver**:
+
+- **Conflict list → hunk-by-hunk resolution**: pick a conflicted file to compare each hunk (`│ Local` vs `│ Remote`) with `[1]` keep local, `[2]` use remote (GitHub), `[3]` keep both (shows a merge preview first and warns on same-key or JSON syntax risks), or `[e]` edit manually in `$VISUAL` / `$EDITOR` (validated immediately on save to reject leftover conflict markers and plaintext secrets). Resolved files auto-stage and return to the file list.
+- **One-step finish & safe defaults**: once every conflict is ready, optionally run **`Preview merged diff`** and finish in one step with **`Commit merge & push`** (**`Apply projections`** for projection-only conflicts, or **`Commit merge (local only)`** when there is no remote or `--no-push`). Delete/modify conflicts only offer two choices (no `Keep both`), `Esc` returns without staging or committing, and **`Abort`** confirmation defaults safely to **`Cancel`**.
+- **Agent & non-interactive contract preserved**: passing `-j` / `--json`, running without a TTY, passing `--dry-run` / `--abort`, or supplying an explicit `<id>` (`agear resolve <id> ...`) bypasses the interactive UI and keeps the Agent JSON protocol unchanged.
 
 ### Windows link projection
 
@@ -102,7 +111,7 @@ Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](h
 | `agear diff [filter]` | Show unified diffs for workspace and bound-project changes |
 | `agear sync` | Adopt, harvest, secret-scan, commit, merge, push, and apply |
 | `agear apply [--dry-run]` | Re-link repo skills, extensions, and projects onto this machine |
-| `agear resolve [<id> [local\|repo\|<file>\|-]]` | Inspect and resolve merge or projection conflicts |
+| `agear resolve [<id> [local\|repo\|<file>\|-]]` | Open the interactive conflict resolver (no args in TTY), or inspect/resolve a specific conflict non-interactively / with `-j` |
 | `agear add <url \| owner/repo \| path \| agear>` | Add skills from Git, pasted `npx skills add ...` commands, or local folders; install the companion skill |
 | `agear update [--check \| --sync \| --force] [id...]` | Check or pull upstream updates; local edits are protected unless `--force` |
 | `agear list [skills\|extensions\|projects] [query]` | List or filter managed items (also `search` / `find`) |

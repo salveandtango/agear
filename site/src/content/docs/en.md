@@ -71,8 +71,9 @@ agear
 | `a` | Mark all visible items |
 | `u` | Unmark all marked items |
 | `PageUp` / `PageDown` | Scroll long output viewers |
+| `1` / `2` / `3` / `e` | In the interactive conflict resolver: keep local (`1`), use remote (`2`), preview keep both (`3`), or edit manually in `$VISUAL` / `$EDITOR` (`e`) |
 
-Each screen's footer always shows the keys available on that screen. In the single sync preview, `Enter` executes the sync and `Esc` cancels it.
+Each screen's footer always shows the keys available on that screen. In the single sync preview, `Enter` executes the sync and `Esc` cancels it. Inside the interactive conflict resolver, `Esc` backs out without staging or committing, and `Abort` confirmation defaults safely to `Cancel`.
 
 ---
 
@@ -110,7 +111,7 @@ Machine-local files (never committed to Git):
 | `agear status [--no-fetch]` | Preview Git sync status, new skills to auto-add, local deletions, bound projects, and upstream updates. |
 | `agear diff [filter]` | Show unified diffs for uncommitted workspace edits and bound-project changes. |
 | `agear sync` | Auto-add new skills from managed dirs, harvest bound-project edits, scan secrets, commit, merge, push, and link locally. |
-| `agear resolve [<id> [local\|repo\|<file>\|-]]` | Inspect and resolve Git merge conflicts and unmanaged local file divergences in one place. |
+| `agear resolve [<id> [local\|repo\|<file>\|-]]` | Open the two-level nested interactive conflict resolver (no args in a TTY), or inspect/resolve a specific conflict via scriptable CLI / `-j` JSON. |
 | `agear apply [--dry-run]` | Offline re-link of repo skills, extensions, and bound projects onto this machine. |
 
 #### Skills, Upstreams & Ignores
@@ -141,27 +142,66 @@ Machine-local files (never committed to Git):
 
 1. **Declare variable names (safe to commit)**:
    ```sh
-   agear env add my-skill API_TOKEN 'OPTIONAL_REGION?'
+   agear env add db-report DB_USER DB_PASSWORD
+   agear env add ssh-health SSH_HOST SSH_PASSWORD
    ```
-   You can also declare `env: [API_TOKEN, OPTIONAL_REGION?]` directly in a skill's `SKILL.md` frontmatter.
+   Mark optional keys with a quoted `?` suffix (for example `agear env add db-report DB_USER DB_PASSWORD 'DB_PORT?'`), or declare `env: [DB_USER, DB_PASSWORD]` directly in a skill's `SKILL.md` frontmatter.
 
 2. **Store values locally (never committed)**:
    ```sh
-   agear env setup my-skill
+   agear env setup db-report
+   agear env setup ssh-health
    ```
    Prompts with masked terminal input and saves to `~/.config/agear/secrets.env` (`0600` permissions). `agear env set <KEY>` always rejects secret values passed as positional CLI arguments (use `--stdin` for CI).
 
-3. **Run with scoped env injection**:
+3. **Check readiness (never prints secret values)**:
    ```sh
-   agear run --skill my-skill -- ./script.sh
+   agear env check --skill db-report
+   agear env check --skill ssh-health
    ```
-   Skill scripts read standard environment variables (`process.env` / `os.environ`) with zero Agear SDK coupling. Agear diagnostics go to `stderr`, keeping child `stdout` clean.
+   Use `agear env list` to inspect all profiles or `agear env check <profile>` to check by profile name.
 
-4. **Pre-commit secret scan**:
+4. **Run with scoped env injection**:
+   ```sh
+   agear run --skill db-report -- ./run-report.sh
+   agear run --skill ssh-health -- ./check-host.sh
+   ```
+   Each skill receives only the variables it declared. Skill scripts read standard environment variables (`process.env` / `os.environ`) with zero Agear SDK coupling. Agear diagnostics go to `stderr`, keeping child `stdout` clean.
+
+5. **Pre-commit secret scan**:
    Before committing, adopting, or resolving conflicts, Agear scans changed files and blocks with exit code `3` if it finds sensitive filenames (`.env`, `.env.*`, `id_rsa`, `id_ed25519`, `credentials.json`, `device.json`, `*.pem`, `*.key`, `*.p12`, `*.pfx`) or matching token/key patterns (GitHub, OpenAI, AWS, Slack, Google, npm, private keys, URL credentials, hardcoded secrets). Verified doc fixtures can be explicitly allowlisted via an inline `agear:allow-secret` comment or `sync.json`.
 
-5. **Honest security boundary**:
+6. **Honest security boundary**:
    Per-profile `agear run` reduces accidental secret exposure (Git commits, logs, shell history, unrelated child processes) and keeps configuration boundaries explicit. It is **not** a privilege isolation sandbox against an agent that can already execute arbitrary shell commands—use containers or OS sandboxing for execution isolation.
+
+---
+
+### 6. Interactive Conflict Resolver
+
+When you hit conflicts in an interactive TTY—during `agear sync`, by running `agear resolve` with no arguments, or by opening conflicts from the `agear` TUI dashboard—Agear launches a **two-level nested conflict resolver**:
+
+1. **Level 1 — Conflict file list**: lists every Git merge conflict and unmanaged local projection conflict with status badges (`N hunks · unresolved`, `deleted locally` / `deleted remotely` / `deleted on both sides`, `binary · unresolved`, `unmanaged skill` / `unmanaged project`, `✓ staged`, or `✓ applied`). Already-staged Git entries can be reopened before committing; applied projection entries lock re-entry to protect the synced copy.
+2. **Level 2 — Hunk-by-hunk resolution**: for parseable text merge conflicts, Agear displays each hunk with surrounding context and separate `│ Local` and `│ Remote` blocks:
+   - `[1]` (`1` / `l`): **Keep local** — keep this machine's version of the hunk.
+   - `[2]` (`2` / `r`): **Use remote (GitHub)** — take the remote version of the hunk.
+   - `[3]` (`3` / `b`): **Keep both (preview merge)** — shows a preview first and warns if both sides modified the same config key differently or would concatenate into invalid JSON.
+   - `[e]`: **Edit manually** — leaves raw mode and opens `$VISUAL` or `$EDITOR`; immediately validates saved output to reject leftover conflict markers (`<<<<<<<` / `=======` / `>>>>>>>`) and plaintext secrets.
+   - `Esc`: return to the conflict list without staging the file.
+   Once all hunks in a file are resolved, Agear auto-stages the file and moves focus to the next unresolved item.
+
+- **Special conflict types**: delete/modify conflicts (`deleted-locally`, `deleted-remotely`) offer only two choices (no `Keep both`), `both-deleted` offers `Accept deletion`, binary conflicts offer whole-file `[1]` / `[2]`, and unmanaged projection conflicts (`skill-unmanaged`, `project-unmanaged`) offer `[1]` Keep local / `[2]` Use repo version.
+- **One-step finish & safe defaults**: once every conflict is ready, optionally inspect **`Preview merged diff`** and finish with **`Commit merge & push`** (Git merge with a remote), **`Commit merge (local only)`** (no remote or `--no-push`), or **`Apply projections`** (projection-only conflicts). Choosing **`Abort in-progress merge (--abort)`** prompts with **`Cancel`** selected by default.
+- **Split from For AI Agents (`-j`)**: the interactive resolver only runs for human TTY sessions. Passing `-j` / `--json`, running without a TTY (CI, pipes, or agent shells), passing `--dry-run` / `--abort`, or supplying an explicit `<id>` (`agear resolve <id> [local|repo|<file>|-]`) bypasses the interactive UI and preserves the deterministic contract in **Part 2: For AI Agents** below.
+
+---
+
+### 7. Windows Link Projection & Managed-Copy Fallback
+
+On Windows, Agear projects skill directories and OMP agent-dir extensions with NTFS **junctions** (`fs.symlink(..., 'junction')`), so standard users can run `agear sync` without Administrator rights or Windows Developer Mode.
+
+- **Managed-copy fallback**: if junction creation fails with a link-unavailable error (for example on FAT/exFAT or restricted directories), Agear prints a warning and falls back to a local-ledger-tracked **managed copy** (`mode: 'copy'`). Copies stay in sync with the repo, local edits are protected as conflicts instead of being silently overwritten, and `agear remove` / `agear apply --prune` still clean up unmodified copies.
+- **Automatic recovery**: managed copies are a transient fallback. When a subsequent `agear apply` finds unmodified copies and junction creation works again (for example after moving the workspace to NTFS or enabling Developer Mode), it automatically upgrades them back to junctions (`relink` for skills, `relink-dir` for OMP extensions). Locally modified copies are never touched.
+- **Visibility & platform parity**: `agear status` and `agear doctor` show how many items are currently managed copies. macOS and Linux continue to use regular symlinks.
 
 ---
 
