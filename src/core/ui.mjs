@@ -152,7 +152,7 @@ export function wrapVisible(text, width, { maxLines = Infinity } = {}) {
     let idx = 0;
     while (idx < chars.length && out.length < maxLines) {
       let end = Math.min(chars.length, idx + max);
-      if (end < chars.length) {
+      if (end < chars.length && !/\s/u.test(chars[end].text)) {
         let space = -1;
         for (let j = end - 1; j > idx; j -= 1) {
           if (/\s/u.test(chars[j].text)) {
