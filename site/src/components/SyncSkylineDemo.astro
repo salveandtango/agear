@@ -1,0 +1,721 @@
+---
+import type { Locale } from '../config';
+import { SYNC_DEMO_COPY } from '../content/demos';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const c = SYNC_DEMO_COPY[locale];
+---
+
+<div class="interactive-demo syn-demo" data-sync-demo data-locale={locale}>
+  <div class="demo-toolbar">
+    <div class="demo-btn-group" role="tablist" aria-label={c.tablistAria}>
+      <button type="button" class="demo-pill is-active" role="tab" aria-selected="true" data-mode="clean">{c.modes.clean}</button>
+      <button type="button" class="demo-pill" role="tab" aria-selected="false" data-mode="secret">{c.modes.secret}</button>
+      <button type="button" class="demo-pill" role="tab" aria-selected="false" data-mode="conflict">{c.modes.conflict}</button>
+    </div>
+    <div class="demo-btn-group">
+      <button type="button" class="demo-pill" data-el="overviewBtn" aria-pressed="false">{c.overview}</button>
+      <button type="button" class="demo-pill" data-el="replayBtn">{c.replay}</button>
+    </div>
+  </div>
+
+  <div class="syn-stage" data-el="stage" data-mood="terminal" role="region" aria-label={c.stageAria}>
+    <div class="syn-ambient"></div>
+    <div class="syn-grid-bg"></div>
+    <div class="syn-hud">
+      <span class="syn-chip"><span class="syn-dot"></span><span data-el="hudTitle">{c.hud.termTitle}</span></span>
+      <span class="syn-chip" data-el="hudSub">agear sync</span>
+    </div>
+
+    <div class="syn-world" data-el="world">
+      <svg class="syn-wires" viewBox="0 0 1420 510" aria-hidden="true">
+        <path class="syn-w-bg" d="M 356 356 L 396 356" />
+        <path class="syn-w-bg" d="M 718 356 L 758 356" />
+        <path class="syn-w-bg" d="M 902 234 C 902 196, 835 204, 835 172" />
+
+        <path class="syn-w-dash-bg" d="M 995 100 C 1145 100, 1243 140, 1243 234" />
+        <text class="syn-w-label" data-el="pullLabel" x="1178" y="106" text-anchor="middle">{c.pullLabel}</text>
+
+        <path class="syn-w-live" data-el="w01" d="M 356 356 L 396 356" stroke="#67e8f9" />
+        <path class="syn-w-live" data-el="w12" d="M 718 356 L 758 356" stroke="#4ade80" />
+        <path class="syn-w-live" data-el="wUp" d="M 902 234 C 902 196, 835 204, 835 172" stroke="#a78bfa" />
+        <path class="syn-w-dash-live" data-el="wPull" d="M 995 100 C 1145 100, 1243 140, 1243 234" />
+
+        <g class="syn-stop-badge" data-el="stopBadge">
+          <circle cx="738" cy="356" r="14" fill="#2b0c14" stroke="#fb7185" stroke-width="2.2" />
+          <line x1="732" y1="350" x2="744" y2="362" stroke="#fb7185" stroke-width="2.4" stroke-linecap="round" />
+          <line x1="744" y1="350" x2="732" y2="362" stroke="#fb7185" stroke-width="2.4" stroke-linecap="round" />
+        </g>
+      </svg>
+
+      <section class="syn-node syn-n-gh is-dim" data-el="nGh">
+        <div class="syn-n-head"><strong>{c.nodes.ghTitle}</strong><span>{c.nodes.ghSub}</span></div>
+        <div class="syn-gh-body">
+          <div class="syn-gh-logo" data-el="ghLogo">
+            <div class="syn-gh-ring"></div>
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="#f8fafc" aria-hidden="true">
+              <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+            </svg>
+          </div>
+          <div class="syn-gh-meta">
+            <div class="syn-gh-repo">salveandtango/agear</div>
+            <div class="syn-gh-pill" data-el="ghPill">{c.nodes.ghPillWaiting}</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="syn-node syn-n-term is-focus" data-el="nTerm">
+        <div class="syn-n-head">
+          <span class="syn-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+          <strong>{c.nodes.termTitle}</strong>
+          <span>{c.nodes.termSub}</span>
+        </div>
+        <div class="syn-term-body" data-el="termBody"></div>
+      </section>
+
+      <section class="syn-node syn-n-scan is-dim" data-el="nScan">
+        <div class="syn-n-head"><strong>{c.nodes.scanTitle}</strong><span>{c.nodes.scanSub}</span></div>
+        <div class="syn-scan-body">
+          <div class="syn-scan-list">
+            <div class="syn-srow" data-el="sr0">
+              <div class="syn-s-meta"><span class="syn-s-path">skills/code-review/</span><span class="syn-s-sub">{c.nodes.scanRow0Sub}</span></div>
+              <span class="syn-s-st" data-el="ss0">{c.nodes.scanPending}</span>
+            </div>
+            <div class="syn-srow" data-el="sr1">
+              <div class="syn-s-meta"><span class="syn-s-path">projects/web-app/</span><span class="syn-s-sub">{c.nodes.scanRow1Sub}</span></div>
+              <span class="syn-s-st" data-el="ss1">{c.nodes.scanPending}</span>
+            </div>
+            <div class="syn-srow" data-el="sr2">
+              <div class="syn-s-meta"><span class="syn-s-path" data-el="sp2">skills/db-report/SKILL.md</span><span class="syn-s-sub" data-el="sb2">{c.nodes.scanRow2CleanSub}</span></div>
+              <span class="syn-s-st" data-el="ss2">{c.nodes.scanPending}</span>
+            </div>
+          </div>
+          <div class="syn-scan-note" data-el="scanNote">{c.nodes.scanNoteIdle}</div>
+        </div>
+      </section>
+
+      <section class="syn-node syn-n-git is-dim" data-el="nGit">
+        <div class="syn-n-head"><strong>{c.nodes.gitTitle}</strong><span>{c.nodes.gitSub}</span></div>
+        <div class="syn-git-body">
+          <div class="syn-cstrip" data-el="cstrip">
+            <span><span style="color:#67e8f9">commit</span> <strong style="color:#f8fafc">7c1a2f3</strong></span>
+            <span data-el="ctag" style="color:#7e90a8">{c.nodes.commitWaiting}</span>
+          </div>
+          <svg class="syn-dag" viewBox="0 0 264 96" aria-hidden="true">
+            <path class="syn-dline" data-el="dlBase" d="M 14 48 L 54 48" stroke="#64748b" />
+            <path class="syn-dline" data-el="dlLocal" d="M 54 48 C 78 48, 84 72, 114 72 L 154 72" stroke="#67e8f9" />
+            <path class="syn-dline" data-el="dlRemote" d="M 54 48 C 78 48, 84 24, 114 24 L 154 24" stroke="#a78bfa" />
+            <path class="syn-dline" data-el="dlML" d="M 154 72 C 180 72, 188 48, 214 48" stroke="#4ade80" />
+            <path class="syn-dline" data-el="dlMR" d="M 154 24 C 180 24, 188 48, 214 48" stroke="#4ade80" />
+            <path class="syn-dline" data-el="dlOut" d="M 214 48 L 252 48" stroke="#a78bfa" />
+            <g class="syn-ddot" data-el="dnBase"><circle cx="54" cy="48" r="4.5" fill="#0b1019" stroke="#94a3b8" stroke-width="2" /></g>
+            <g class="syn-ddot" data-el="dnLocal">
+              <circle cx="126" cy="72" r="5.5" fill="#0b1019" stroke="#67e8f9" stroke-width="2.2" />
+              <text x="126" y="88" text-anchor="middle" fill="#67e8f9" font-size="8.8" font-family="ui-monospace,monospace">{c.nodes.dagLocal}</text>
+            </g>
+            <g class="syn-ddot" data-el="dnRemote">
+              <circle cx="126" cy="24" r="5.5" fill="#0b1019" stroke="#a78bfa" stroke-width="2.2" />
+              <text x="126" y="13" text-anchor="middle" fill="#c4b5fd" font-size="8.8" font-family="ui-monospace,monospace">{c.nodes.dagRemote}</text>
+            </g>
+            <g class="syn-ddot" data-el="dnMerge">
+              <circle data-el="mCir" cx="214" cy="48" r="8.5" fill="#0b1019" stroke="#4ade80" stroke-width="2.2" />
+              <text data-el="mIco" x="214" y="51.5" text-anchor="middle" fill="#4ade80" font-size="9.5" font-weight="700" font-family="ui-monospace,monospace">✓</text>
+              <text data-el="mTxt" x="214" y="70" text-anchor="middle" fill="#4ade80" font-size="8.5" font-family="ui-monospace,monospace">{c.nodes.dagAutoMerge}</text>
+            </g>
+          </svg>
+          <div class="syn-cbar" data-el="cbar">
+            <div class="syn-copt" data-el="cLocal"><div style="color:#67e8f9">{c.nodes.cLocalTitle}</div><div>{c.nodes.cLocalBody}</div></div>
+            <div class="syn-copt" data-el="cRemote"><div style="color:#c4b5fd">{c.nodes.cRemoteTitle}</div><div>{c.nodes.cRemoteBody}</div></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="syn-node syn-n-other is-dim" data-el="nOther">
+        <div class="syn-n-head"><strong>{c.nodes.otherTitle}</strong><span>{c.nodes.otherSub}</span></div>
+        <div class="syn-other-body">
+          <div class="syn-other-cmd" data-el="otherCmd">$ agear sync</div>
+          <div class="syn-tlist">
+            <div class="syn-trow" data-el="tr0"><span>Claude Code</span><span class="syn-ts">{c.nodes.otherPending}</span></div>
+            <div class="syn-trow" data-el="tr1"><span>Codex</span><span class="syn-ts">{c.nodes.otherPending}</span></div>
+            <div class="syn-trow" data-el="tr2"><span>Cursor</span><span class="syn-ts">{c.nodes.otherPending}</span></div>
+            <div class="syn-trow" data-el="tr3"><span>Pi &amp; OMP</span><span class="syn-ts">{c.nodes.otherPending}</span></div>
+          </div>
+          <div class="syn-other-note" data-el="otherNote">{c.nodes.otherNoteIdle}</div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div class="demo-foot">
+    <div class="demo-beats">
+      {c.beats.map((label, idx) => (
+        <button type="button" class={`demo-beat${idx === 0 ? ' is-now' : ''}`} data-jump={String(idx)}>
+          <div class="demo-beat-bar"><div class="demo-beat-fill"></div></div>
+          <span class="demo-beat-label">{label}</span>
+        </button>
+      ))}
+    </div>
+    <p class="demo-caption-text" data-el="caption">{c.captions.overviewInstant}</p>
+  </div>
+</div>
+
+<script>
+  import { SYNC_DEMO_COPY } from '../content/demos';
+
+  type Locale = 'en' | 'zh';
+  type Mode = 'clean' | 'secret' | 'conflict';
+  interface Box { x: number; y: number; w: number; h: number; pad: number; padTop: number; padBot: number; }
+
+  const CAM: Record<string, Box> = {
+    full: { x: 10, y: 12, w: 1400, h: 486, pad: 14, padTop: 44, padBot: 14 },
+    term: { x: 34, y: 234, w: 322, h: 244, pad: 34, padTop: 52, padBot: 26 },
+    scan: { x: 396, y: 234, w: 322, h: 244, pad: 34, padTop: 52, padBot: 26 },
+    git: { x: 758, y: 234, w: 288, h: 244, pad: 36, padTop: 52, padBot: 26 },
+    ghUp: { x: 675, y: 24, w: 371, h: 454, pad: 32, padTop: 46, padBot: 16 },
+  };
+
+  function mountSyncDemo(root: HTMLElement) {
+    const locale: Locale = root.dataset.locale === 'zh' ? 'zh' : 'en';
+    const c = SYNC_DEMO_COPY[locale];
+    const q = <T extends Element = HTMLElement>(name: string) => root.querySelector(`[data-el="${name}"]`) as T;
+
+    const stage = q<HTMLElement>('stage');
+    const world = q<HTMLElement>('world');
+    const hudTitle = q<HTMLElement>('hudTitle');
+    const hudSub = q<HTMLElement>('hudSub');
+    const caption = q<HTMLElement>('caption');
+    const termBody = q<HTMLElement>('termBody');
+    const overviewBtn = q<HTMLButtonElement>('overviewBtn');
+    const replayBtn = q<HTMLButtonElement>('replayBtn');
+    const modeBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-mode]'));
+    const beatBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-jump]'));
+
+    const nodes: Record<string, HTMLElement> = {
+      term: q('nTerm'),
+      scan: q('nScan'),
+      git: q('nGit'),
+      gh: q('nGh'),
+      other: q('nOther'),
+    };
+    const wires = {
+      w01: q<SVGPathElement>('w01'),
+      w12: q<SVGPathElement>('w12'),
+      wUp: q<SVGPathElement>('wUp'),
+      wPull: q<SVGPathElement>('wPull'),
+    };
+    const pullLabel = q<SVGTextElement>('pullLabel');
+    const stopBadge = q<SVGGElement>('stopBadge');
+    const srows = [0, 1, 2].map((i) => ({ el: q(`sr${i}`), st: q(`ss${i}`) }));
+    const sp2 = q('sp2');
+    const sb2 = q('sb2');
+    const scanNote = q('scanNote');
+    const cstrip = q('cstrip');
+    const ctag = q('ctag');
+    const dl = {
+      dlBase: q<SVGPathElement>('dlBase'),
+      dlLocal: q<SVGPathElement>('dlLocal'),
+      dlRemote: q<SVGPathElement>('dlRemote'),
+      dlML: q<SVGPathElement>('dlML'),
+      dlMR: q<SVGPathElement>('dlMR'),
+      dlOut: q<SVGPathElement>('dlOut'),
+    };
+    const dn = {
+      dnBase: q<SVGGElement>('dnBase'),
+      dnLocal: q<SVGGElement>('dnLocal'),
+      dnRemote: q<SVGGElement>('dnRemote'),
+      dnMerge: q<SVGGElement>('dnMerge'),
+    };
+    const mCir = q<SVGCircleElement>('mCir');
+    const mIco = q<SVGTextElement>('mIco');
+    const mTxt = q<SVGTextElement>('mTxt');
+    const cbar = q('cbar');
+    const cLocal = q('cLocal');
+    const cRemote = q('cRemote');
+    const ghLogo = q('ghLogo');
+    const ghPill = q('ghPill');
+    const otherCmd = q('otherCmd');
+    const otherNote = q('otherNote');
+    const trows = [0, 1, 2, 3].map((i) => {
+      const el = q(`tr${i}`);
+      return { el, st: el.querySelector('.syn-ts') as HTMLElement };
+    });
+
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let mode: Mode = 'clean';
+    let overview = false;
+    let runId = 0;
+    let timers: number[] = [];
+    let activeBox: Box = CAM.term;
+    let started = false;
+    let observer: IntersectionObserver | null = null;
+
+    function applyBox(box: Box) {
+      activeBox = box;
+      const vw = stage.clientWidth || 760;
+      const vh = stage.clientHeight || 430;
+      const bw = box.w + box.pad * 2;
+      const bh = box.h + box.padTop + box.padBot;
+      const s = Math.min(vw / bw, vh / bh);
+      const cx = box.x + box.w / 2;
+      const cy = box.y + box.h / 2;
+      const tx = vw / 2 - cx * s;
+      const ty = box.padTop + (vh - box.padTop - box.padBot) / 2 - cy * s;
+      world.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${s.toFixed(4)})`;
+    }
+
+    function goCam(box: Box) {
+      activeBox = box;
+      applyBox(overview ? CAM.full : box);
+    }
+
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => applyBox(overview ? CAM.full : activeBox));
+      ro.observe(stage);
+    } else {
+      window.addEventListener('resize', () => applyBox(overview ? CAM.full : activeBox));
+    }
+
+    function clearTimers() {
+      timers.forEach((t) => window.clearTimeout(t));
+      timers = [];
+    }
+
+    function wait(ms: number, id: number): Promise<boolean> {
+      return new Promise((resolve) => {
+        const t = window.setTimeout(() => resolve(id === runId), ms);
+        timers.push(t);
+      });
+    }
+
+    function setBeat(idx: number) {
+      beatBtns.forEach((b, i) => {
+        b.classList.toggle('is-now', i === idx);
+        b.classList.toggle('is-done', i < idx);
+      });
+    }
+
+    function setHud(mood: string, title: string, sub: string) {
+      stage.dataset.mood = mood;
+      hudTitle.textContent = title;
+      hudSub.textContent = sub;
+    }
+
+    function setNodeStates(map: Record<string, string>) {
+      Object.keys(nodes).forEach((k) => {
+        const el = nodes[k];
+        el.classList.remove('is-dim', 'is-focus', 'is-ok', 'is-gh-ok', 'is-danger', 'is-conflict', 'is-pull');
+        el.classList.add(map[k] || 'is-dim');
+      });
+    }
+
+    function appendLine(html: string) {
+      const div = document.createElement('div');
+      div.innerHTML = html;
+      termBody.appendChild(div);
+      termBody.scrollTop = termBody.scrollHeight;
+    }
+
+    function resetAll() {
+      clearTimers();
+      overview = false;
+      overviewBtn.classList.remove('is-active');
+      overviewBtn.setAttribute('aria-pressed', 'false');
+      termBody.innerHTML = '';
+      Object.values(wires).forEach((w) => w.classList.remove('is-lit'));
+      pullLabel.classList.remove('is-lit');
+      stopBadge.classList.remove('is-shown');
+      srows.forEach((r) => {
+        r.el.className = 'syn-srow';
+        r.st.textContent = c.nodes.scanPending;
+      });
+      if (mode === 'secret') {
+        sp2.textContent = '.env';
+        sb2.textContent = c.nodes.scanRow2SecretSub;
+      } else {
+        sp2.textContent = 'skills/db-report/SKILL.md';
+        sb2.textContent = c.nodes.scanRow2CleanSub;
+      }
+      scanNote.className = 'syn-scan-note';
+      scanNote.textContent = c.nodes.scanNoteIdle;
+      cstrip.classList.remove('is-on');
+      ctag.textContent = c.nodes.commitWaiting;
+      ctag.style.color = '#7e90a8';
+      Object.values(dl).forEach((p) => p.classList.remove('is-on'));
+      Object.values(dn).forEach((g) => g.classList.remove('is-on'));
+      mCir.setAttribute('stroke', '#4ade80');
+      mIco.setAttribute('fill', '#4ade80');
+      mIco.textContent = '✓';
+      mTxt.setAttribute('fill', '#4ade80');
+      mTxt.textContent = c.nodes.dagAutoMerge;
+      cbar.classList.remove('is-on');
+      cLocal.className = 'syn-copt';
+      cRemote.className = 'syn-copt';
+      ghLogo.classList.remove('is-pushed');
+      ghPill.className = 'syn-gh-pill';
+      ghPill.textContent = c.nodes.ghPillWaiting;
+      otherCmd.classList.remove('is-on');
+      otherCmd.textContent = '$ agear sync';
+      otherNote.textContent = c.nodes.otherNoteIdle;
+      trows.forEach((t) => {
+        t.el.classList.remove('is-on');
+        t.st.textContent = c.nodes.otherPending;
+      });
+      setNodeStates({ term: 'is-focus' });
+      setHud('terminal', c.hud.termTitle, 'agear sync');
+      setBeat(0);
+      goCam(CAM.term);
+    }
+
+    function renderInstant(upToBeat: number) {
+      resetAll();
+      appendLine('<span class="syn-tp">$ </span><span class="syn-tc">agear sync</span>');
+      appendLine('<span class="syn-td">Collecting local skills &amp; project links…</span>');
+      wires.w01.classList.add('is-lit');
+
+      if (upToBeat >= 1) {
+        srows[0].el.classList.add('is-ok'); srows[0].st.textContent = c.nodes.scanPass;
+        srows[1].el.classList.add('is-ok'); srows[1].st.textContent = c.nodes.scanPass;
+        if (mode === 'secret') {
+          srows[2].el.classList.add('is-bad'); srows[2].st.textContent = c.nodes.scanHit;
+          scanNote.className = 'syn-scan-note is-bad';
+          scanNote.textContent = c.nodes.scanNoteBad;
+          stopBadge.classList.add('is-shown');
+          ghPill.className = 'syn-gh-pill is-idle-safe';
+          ghPill.textContent = c.nodes.ghPillUntouched;
+          appendLine('<span class="syn-te">✗ Sync blocked: SECRET_BLOCKED (exit 3)</span>');
+          appendLine('<span class="syn-td">  .env matches sensitive filename rule</span>');
+          appendLine('<span class="syn-td">  GitHub untouched. Use agear env add.</span>');
+        } else {
+          srows[2].el.classList.add('is-ok'); srows[2].st.textContent = c.nodes.scanNamesOnly;
+          scanNote.className = 'syn-scan-note is-ok';
+          scanNote.textContent = c.nodes.scanNotePass;
+        }
+      }
+
+      if (mode !== 'secret' && upToBeat >= 2) {
+        wires.w12.classList.add('is-lit');
+        cstrip.classList.add('is-on');
+        ctag.textContent = c.nodes.commitPacked;
+        ctag.style.color = '#67e8f9';
+        ['dlBase', 'dlLocal', 'dlRemote', 'dlML', 'dlMR'].forEach((k) => dl[k as keyof typeof dl].classList.add('is-on'));
+        ['dnBase', 'dnLocal', 'dnRemote', 'dnMerge'].forEach((k) => dn[k as keyof typeof dn].classList.add('is-on'));
+        if (mode === 'conflict') {
+          cbar.classList.add('is-on');
+          cLocal.classList.add('is-dim');
+          cRemote.classList.add('is-picked');
+          mTxt.textContent = c.nodes.dagPickedMerge;
+        }
+      }
+
+      if (mode !== 'secret' && upToBeat >= 3) {
+        dl.dlOut.classList.add('is-on');
+        wires.wUp.classList.add('is-lit');
+        ghLogo.classList.add('is-pushed');
+        ghPill.className = 'syn-gh-pill is-ok';
+        ghPill.textContent = c.nodes.ghPillPushed;
+        appendLine('<span class="syn-to">✓ Pushed 7c1a2f3 → origin/main</span>');
+        appendLine('<span class="syn-to">✓ Sync complete (exit 0)</span>');
+        appendLine('<span class="syn-td">  Mac Studio can pull anytime later.</span>');
+      }
+
+      if (mode !== 'secret' && upToBeat >= 4) {
+        wires.wPull.classList.add('is-lit');
+        pullLabel.classList.add('is-lit');
+        otherCmd.classList.add('is-on');
+        otherNote.textContent = c.nodes.otherNoteSynced;
+        trows.forEach((t) => {
+          t.el.classList.add('is-on');
+          t.st.textContent = c.nodes.otherSynced;
+        });
+      }
+
+      setBeat(upToBeat);
+      if (upToBeat === 0) {
+        setNodeStates({ term: 'is-focus' });
+        setHud('terminal', c.hud.termTitle, 'agear sync');
+        caption.textContent = c.captions.termInstant;
+        goCam(CAM.term);
+      } else if (mode === 'secret') {
+        setNodeStates({ term: 'is-danger', scan: 'is-danger', gh: 'is-dim', git: 'is-dim', other: 'is-dim' });
+        setHud('danger', c.hud.dangerTitle, c.hud.dangerLocalSub);
+        caption.textContent = c.captions.secretInstant;
+        goCam(CAM.full);
+      } else if (upToBeat === 1) {
+        setNodeStates({ term: 'is-ok', scan: 'is-ok' });
+        setHud('scan', c.hud.scanTitle, c.hud.scanAllPass);
+        caption.textContent = c.captions.scanInstant;
+        goCam(CAM.scan);
+      } else if (upToBeat === 2) {
+        setNodeStates({ term: 'is-ok', scan: 'is-ok', git: mode === 'conflict' ? 'is-conflict' : 'is-ok' });
+        setHud(mode === 'conflict' ? 'conflict' : 'scan', c.hud.gitTitle, 'git · diff3');
+        caption.textContent = mode === 'conflict' ? c.captions.gitConflict : c.captions.gitClean;
+        goCam(CAM.git);
+      } else if (upToBeat === 3) {
+        setNodeStates({ term: 'is-ok', scan: 'is-ok', git: 'is-ok', gh: 'is-gh-ok' });
+        setHud('github', c.hud.ghTitle, 'salveandtango/agear');
+        caption.textContent = c.captions.ghPushInstant;
+        goCam(CAM.ghUp);
+      } else {
+        setNodeStates({ term: 'is-ok', scan: 'is-ok', git: 'is-ok', gh: 'is-gh-ok', other: 'is-pull' });
+        setHud('ok', c.hud.overviewTitle, c.hud.overviewInstantSub);
+        caption.textContent = c.captions.overviewInstant;
+        goCam(CAM.full);
+      }
+    }
+
+    async function typeCmd(text: string, id: number): Promise<boolean> {
+      const line = document.createElement('div');
+      line.innerHTML = '<span class="syn-tp">$ </span><span class="syn-tc"></span><span class="syn-cur"></span>';
+      termBody.appendChild(line);
+      const tc = line.querySelector('.syn-tc') as HTMLElement;
+      const cur = line.querySelector('.syn-cur') as HTMLElement;
+      for (let i = 1; i <= text.length; i += 1) {
+        tc.textContent = text.slice(0, i);
+        if (!(await wait(52, id))) return false;
+      }
+      const ek = document.createElement('span');
+      ek.className = 'syn-ekey';
+      ek.textContent = '↵ Enter';
+      line.insertBefore(ek, cur);
+      if (!(await wait(120, id))) return false;
+      ek.classList.add('is-in');
+      if (!(await wait(300, id))) return false;
+      ek.classList.add('is-tap');
+      if (!(await wait(190, id))) return false;
+      ek.remove();
+      cur.remove();
+      return true;
+    }
+
+    async function play() {
+      started = true;
+      observer?.disconnect();
+      const id = ++runId;
+      resetAll();
+      if (reduced) {
+        renderInstant(4);
+        return;
+      }
+
+      setBeat(0);
+      setHud('terminal', c.hud.termTitle, 'agear sync');
+      caption.textContent = c.captions.termStart;
+      if (!(await typeCmd('agear sync', id))) return;
+      appendLine('<span class="syn-td">Collecting local skills &amp; project links…</span>');
+      if (!(await wait(480, id))) return;
+      wires.w01.classList.add('is-lit');
+
+      setBeat(1);
+      setNodeStates({ term: 'is-ok', scan: 'is-focus' });
+      setHud('scan', c.hud.scanTitle, c.hud.scanSub);
+      caption.textContent = c.captions.scanStep;
+      goCam(CAM.scan);
+      if (!(await wait(960, id))) return;
+
+      const results =
+        mode === 'secret'
+          ? [
+              { ok: true, label: c.nodes.scanPass },
+              { ok: true, label: c.nodes.scanPass },
+              { ok: false, label: c.nodes.scanHit },
+            ]
+          : [
+              { ok: true, label: c.nodes.scanPass },
+              { ok: true, label: c.nodes.scanPass },
+              { ok: true, label: c.nodes.scanNamesOnly },
+            ];
+
+      for (let i = 0; i < 3; i += 1) {
+        srows[i].el.classList.add('is-chk');
+        srows[i].st.textContent = c.nodes.scanChecking;
+        if (!(await wait(880, id))) return;
+        srows[i].el.classList.remove('is-chk');
+        if (results[i].ok) {
+          srows[i].el.classList.add('is-ok');
+          srows[i].st.textContent = results[i].label;
+        } else {
+          srows[i].el.classList.add('is-bad');
+          srows[i].st.textContent = results[i].label;
+          scanNote.className = 'syn-scan-note is-bad';
+          scanNote.textContent = c.nodes.scanNoteBad;
+          stopBadge.classList.add('is-shown');
+          ghPill.className = 'syn-gh-pill is-idle-safe';
+          ghPill.textContent = c.nodes.ghPillUntouched;
+          setNodeStates({ term: 'is-dim', scan: 'is-danger', git: 'is-dim', gh: 'is-dim', other: 'is-dim' });
+          setHud('danger', c.hud.dangerTitle, c.hud.dangerSub);
+          caption.textContent = c.captions.secretHit;
+          if (!(await wait(1400, id))) return;
+
+          goCam(CAM.full);
+          caption.textContent = c.captions.secretOverview;
+          if (!(await wait(1700, id))) return;
+
+          setNodeStates({ term: 'is-danger', scan: 'is-danger', gh: 'is-dim', git: 'is-dim', other: 'is-dim' });
+          goCam(CAM.term);
+          if (!(await wait(960, id))) return;
+          appendLine('<span class="syn-te">✗ Sync blocked: SECRET_BLOCKED (exit 3)</span>');
+          appendLine('<span class="syn-td">  .env matches sensitive filename rule</span>');
+          appendLine('<span class="syn-td">  GitHub untouched. Use agear env add.</span>');
+          setBeat(4);
+          caption.textContent = c.captions.secretTerm;
+          return;
+        }
+        if (!(await wait(320, id))) return;
+      }
+
+      scanNote.className = 'syn-scan-note is-ok';
+      scanNote.textContent = c.nodes.scanNotePass;
+      setNodeStates({ term: 'is-ok', scan: 'is-ok' });
+      if (!(await wait(520, id))) return;
+
+      wires.w12.classList.add('is-lit');
+      setBeat(2);
+      setNodeStates({ term: 'is-ok', scan: 'is-ok', git: mode === 'conflict' ? 'is-conflict' : 'is-focus' });
+      setHud(mode === 'conflict' ? 'conflict' : 'scan', c.hud.gitTitle, 'git · diff3');
+      caption.textContent = mode === 'conflict' ? c.captions.gitConflict : c.captions.gitClean;
+      goCam(CAM.git);
+      if (!(await wait(980, id))) return;
+
+      cstrip.classList.add('is-on');
+      ctag.textContent = c.nodes.commitPacked;
+      ctag.style.color = '#67e8f9';
+      dl.dlBase.classList.add('is-on');
+      dn.dnBase.classList.add('is-on');
+      if (!(await wait(360, id))) return;
+      dl.dlLocal.classList.add('is-on');
+      dl.dlRemote.classList.add('is-on');
+      dn.dnLocal.classList.add('is-on');
+      dn.dnRemote.classList.add('is-on');
+      if (!(await wait(540, id))) return;
+
+      if (mode === 'conflict') {
+        mCir.setAttribute('stroke', '#fbbf24');
+        mIco.setAttribute('fill', '#fbbf24');
+        mIco.textContent = '!';
+        mTxt.setAttribute('fill', '#fbbf24');
+        mTxt.textContent = c.nodes.dagPickMerge;
+        dn.dnMerge.classList.add('is-on');
+        cbar.classList.add('is-on');
+        if (!(await wait(1100, id))) return;
+        cLocal.classList.add('is-dim');
+        cRemote.classList.add('is-picked');
+        mCir.setAttribute('stroke', '#4ade80');
+        mIco.setAttribute('fill', '#4ade80');
+        mIco.textContent = '✓';
+        mTxt.setAttribute('fill', '#4ade80');
+        mTxt.textContent = c.nodes.dagPickedMerge;
+        if (!(await wait(480, id))) return;
+      }
+
+      dl.dlML.classList.add('is-on');
+      dl.dlMR.classList.add('is-on');
+      dn.dnMerge.classList.add('is-on');
+      setNodeStates({ term: 'is-ok', scan: 'is-ok', git: 'is-ok' });
+      if (!(await wait(540, id))) return;
+
+      dl.dlOut.classList.add('is-on');
+      wires.wUp.classList.add('is-lit');
+      setBeat(3);
+      setNodeStates({ term: 'is-ok', scan: 'is-ok', git: 'is-ok', gh: 'is-focus' });
+      setHud('github', c.hud.ghTitle, 'salveandtango/agear');
+      caption.textContent = c.captions.ghPush;
+      goCam(CAM.ghUp);
+      if (!(await wait(980, id))) return;
+
+      ghLogo.classList.add('is-pushed');
+      ghPill.className = 'syn-gh-pill is-ok';
+      ghPill.textContent = c.nodes.ghPillPushed;
+      setNodeStates({ term: 'is-ok', scan: 'is-ok', git: 'is-ok', gh: 'is-gh-ok' });
+      if (!(await wait(1100, id))) return;
+
+      setHud('ok', c.hud.doneTitle, c.hud.doneSub);
+      caption.textContent = c.captions.termDone;
+      goCam(CAM.term);
+      if (!(await wait(960, id))) return;
+      appendLine('<span class="syn-to">✓ Pushed 7c1a2f3 → origin/main</span>');
+      appendLine('<span class="syn-to">✓ Sync complete (exit 0)</span>');
+      appendLine('<span class="syn-td">  Mac Studio can pull anytime later.</span>');
+      if (!(await wait(1100, id))) return;
+
+      setBeat(4);
+      setNodeStates({ term: 'is-ok', scan: 'is-ok', git: 'is-ok', gh: 'is-gh-ok', other: 'is-pull' });
+      setHud('ok', c.hud.overviewTitle, c.hud.overviewSub);
+      caption.textContent = c.captions.overview;
+      goCam(CAM.full);
+      if (!(await wait(1020, id))) return;
+
+      wires.wPull.classList.add('is-lit');
+      pullLabel.classList.add('is-lit');
+      otherCmd.classList.add('is-on');
+      otherNote.textContent = c.nodes.otherNoteSynced;
+      for (let i = 0; i < trows.length; i += 1) {
+        if (!(await wait(320, id))) return;
+        trows[i].el.classList.add('is-on');
+        trows[i].st.textContent = c.nodes.otherSynced;
+      }
+    }
+
+    modeBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        mode = (btn.dataset.mode as Mode) || 'clean';
+        modeBtns.forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-selected', String(active));
+        });
+        play();
+      });
+    });
+
+    overviewBtn.addEventListener('click', () => {
+      started = true;
+      observer?.disconnect();
+      overview = !overview;
+      overviewBtn.classList.toggle('is-active', overview);
+      overviewBtn.setAttribute('aria-pressed', String(overview));
+      applyBox(overview ? CAM.full : activeBox);
+    });
+
+    replayBtn.addEventListener('click', () => play());
+
+    beatBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        started = true;
+        observer?.disconnect();
+        runId += 1;
+        clearTimers();
+        renderInstant(Number(btn.dataset.jump));
+      });
+    });
+
+    if (reduced) {
+      renderInstant(4);
+    } else {
+      resetAll();
+      caption.textContent = c.captions.termStart;
+      if ('IntersectionObserver' in window) {
+        observer = new IntersectionObserver(
+          (entries) => {
+            if (started) return;
+            for (const entry of entries) {
+              if (entry.isIntersecting) {
+                play();
+                break;
+              }
+            }
+          },
+          { threshold: 0.25 },
+        );
+        observer.observe(root);
+      } else {
+        play();
+      }
+    }
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-sync-demo]').forEach(mountSyncDemo);
+</script>

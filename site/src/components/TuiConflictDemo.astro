@@ -1,0 +1,1155 @@
+---
+import type { Locale } from '../config';
+import { TUI_DEMO_COPY } from '../content/demos';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const c = TUI_DEMO_COPY[locale];
+---
+
+<div class="interactive-demo tui-demo" data-tui-demo data-locale={locale}>
+  <div class="demo-toolbar">
+    <div class="demo-btn-group" role="tablist" aria-label={c.tablistAria}>
+      <button type="button" class="demo-pill is-active" role="tab" aria-selected="true" data-el="manualBtn">{c.manualBtn}</button>
+      <button type="button" class="demo-pill" role="tab" aria-selected="false" data-el="autoBtn">{c.autoBtn}</button>
+    </div>
+    <div class="demo-btn-group">
+      <button type="button" class="demo-pill" data-el="dashBtn">{c.dashBtn}</button>
+      <button type="button" class="demo-pill" data-el="resetBtn">{c.resetBtn}</button>
+    </div>
+  </div>
+
+  <div class="tui-term">
+    <div class="tui-chrome">
+      <span class="tui-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+      <span class="tui-title" data-el="termTitle">agear — sync conflicts</span>
+      <span class="tui-dims">84×24</span>
+    </div>
+    <div class="tui-scroll">
+      <div class="tui-screen" data-el="screen" tabindex="0" role="region" aria-label={c.termAria} aria-live="polite"></div>
+    </div>
+  </div>
+
+  <p class="demo-caption-text" data-el="caption">{c.captions.initial}</p>
+</div>
+
+<script>
+  import { TUI_DEMO_COPY } from '../content/demos';
+
+  type Locale = 'en' | 'zh';
+  type ScreenName =
+    | 'dashboard'
+    | 'syncing'
+    | 'list'
+    | 'file'
+    | 'preview'
+    | 'editor'
+    | 'diff'
+    | 'abort-confirm'
+    | 'done'
+    | 'aborted';
+
+  interface Hunk {
+    label: string;
+    ctxBefore: string[];
+    ctxAfter: string[];
+    local: string[];
+    remote: string[];
+    both: string;
+    warn: string;
+    note: string;
+    choice: 'local' | 'remote' | 'both' | 'custom' | 'delete' | null;
+    resultText: string;
+  }
+
+  interface ConflictFile {
+    id: string;
+    path: string;
+    kind: 'content' | 'deleted-remotely';
+    hunks: Hunk[];
+    resolved: boolean;
+    summary: string;
+  }
+
+  interface MenuItem {
+    sep?: string;
+    id?: string;
+    label?: string;
+    badge?: string;
+    tone?: 'ok' | 'warn' | 'err' | 'dim';
+    muted?: boolean;
+    danger?: boolean;
+    desc?: string;
+    safety?: string;
+  }
+
+  const DIV = '─'.repeat(160);
+  const SPIN = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+  const WORDMARK = '▄▀█ █▀▀ █▀▀ ▄▀█ █▀█\n█▀█ █▄█ ██▄ █▀█ █▀▄';
+  const MARKER_RE = /^(?:<<<<<<<|=======|>>>>>>>)(?:\s|$)/m;
+  const SECRET_RES = [
+    /\bsk-[a-zA-Z0-9_-]{4,}/,
+    /\bghp_[a-zA-Z0-9]{4,}/,
+    /\bAKIA[0-9A-Z]{8,}/,
+    /(?:^|[^a-zA-Z0-9])[a-zA-Z0-9_]*(?:password|token|secret)\s*=\s*\S+/i,
+  ];
+
+  function makeFiles(): ConflictFile[] {
+    return [
+      {
+        id: 'db-report',
+        path: 'skills/db-report/SKILL.md',
+        kind: 'content',
+        hunks: [
+          {
+            label: 'hunk 1/2 · compatible additions',
+            ctxBefore: ['name: db-report', 'env: [DB_USER, DB_PASSWORD]'],
+            ctxAfter: ['mode: read-only'],
+            local: ['+ timeout: 15s'],
+            remote: ['+ format: csv'],
+            both: 'timeout: 15s\nformat: csv',
+            warn: '',
+            note: 'Both sides added different keys. Choose [3] to preview keeping both.',
+            choice: null,
+            resultText: '',
+          },
+          {
+            label: 'hunk 2/2 · same key modified',
+            ctxBefore: ['query:'],
+            ctxAfter: ['audit_log: true'],
+            local: ['max_rows: 500'],
+            remote: ['max_rows: 1000'],
+            both: 'max_rows: 500\n# warning: duplicate key — edit to one value\nmax_rows: 1000',
+            warn: 'Same key `max_rows` modified on both sides — pick one or edit manually.',
+            note: 'Mutually exclusive change. Pick [1]/[2], or press [e] to enter e.g. 750.',
+            choice: null,
+            resultText: '',
+          },
+        ],
+        resolved: false,
+        summary: '',
+      },
+      {
+        id: 'api-guard',
+        path: 'projects/web-app/skills/api-guard/SKILL.md',
+        kind: 'deleted-remotely',
+        hunks: [
+          {
+            label: 'deleted remotely · modified locally',
+            ctxBefore: ['name: api-guard'],
+            ctxAfter: [],
+            local: ['+ retry: 2', '+ backoff: exponential'],
+            remote: [],
+            warn: 'File was deleted on origin/main while modified locally.',
+            note: 'Keep the local file or accept the remote deletion.',
+            choice: null,
+            resultText: '',
+          },
+        ],
+        resolved: false,
+        summary: '',
+      },
+    ];
+  }
+
+  function esc(s: string): string {
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function stripPlus(arr: string[]): string {
+    return arr.map((l) => l.replace(/^\+\s?/, '')).join('\n');
+  }
+
+  function validateText(txt: string): string {
+    if (MARKER_RE.test(txt)) {
+      return 'Unresolved conflict markers remain (<<<<<<<, =======, >>>>>>>).';
+    }
+    for (const re of SECRET_RES) {
+      if (re.test(txt)) {
+        return 'SECRET_DETECTED (exit 3): possible plaintext credential — use an env var name instead.';
+      }
+    }
+    return '';
+  }
+
+  function mountTuiDemo(root: HTMLElement) {
+    const locale: Locale = root.dataset.locale === 'zh' ? 'zh' : 'en';
+    const c = TUI_DEMO_COPY[locale];
+    const q = <T extends Element = HTMLElement>(name: string) => root.querySelector(`[data-el="${name}"]`) as T;
+
+    const manualBtn = q<HTMLButtonElement>('manualBtn');
+    const autoBtn = q<HTMLButtonElement>('autoBtn');
+    const dashBtn = q<HTMLButtonElement>('dashBtn');
+    const resetBtn = q<HTMLButtonElement>('resetBtn');
+    const termTitle = q<HTMLElement>('termTitle');
+    const screenEl = q<HTMLElement>('screen');
+    const caption = q<HTMLElement>('caption');
+
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    let files = makeFiles();
+    let screen: ScreenName = 'list';
+    let cursor = 0;
+    let fileIdx = 0;
+    let hunkIdx = 0;
+    let draftText = '';
+    let editorErr = '';
+    let banner: { tone: 'ok' | 'warn' | 'err'; text: string } | null = null;
+    let spinIdx = 0;
+    let syncStage = 0;
+    let spinTimer: number | null = null;
+    let transTimer: number | null = null;
+    let autoMode = false;
+    let autoRunId = 0;
+    let autoTimers: number[] = [];
+    let transitioning = false;
+    let currentItems: MenuItem[] = [];
+
+    function resolvedCount() {
+      return files.filter((f) => f.resolved).length;
+    }
+
+    function clearTimers() {
+      if (spinTimer !== null) {
+        window.clearInterval(spinTimer);
+        spinTimer = null;
+      }
+      if (transTimer !== null) {
+        window.clearTimeout(transTimer);
+        transTimer = null;
+      }
+      autoTimers.forEach((t) => window.clearTimeout(t));
+      autoTimers = [];
+    }
+
+    function setModeButtons(isAuto: boolean) {
+      manualBtn.classList.toggle('is-active', !isAuto);
+      manualBtn.setAttribute('aria-selected', String(!isAuto));
+      autoBtn.classList.toggle('is-active', isAuto);
+      autoBtn.setAttribute('aria-selected', String(isAuto));
+    }
+
+    function stopAuto() {
+      autoRunId += 1;
+      autoTimers.forEach((t) => window.clearTimeout(t));
+      autoTimers = [];
+      if (autoMode) {
+        autoMode = false;
+        setModeButtons(false);
+      }
+    }
+
+    function waitAuto(ms: number, id: number): Promise<boolean> {
+      return new Promise((resolve) => {
+        const t = window.setTimeout(() => resolve(id === autoRunId), ms);
+        autoTimers.push(t);
+      });
+    }
+
+    function summarizeFile(f: ConflictFile): string {
+      if (f.kind === 'deleted-remotely') {
+        return f.hunks[0].choice === 'delete' ? 'delete' : 'keep local';
+      }
+      return f.hunks
+        .map((h) => {
+          if (h.choice === 'local') return 'local';
+          if (h.choice === 'remote') return 'remote';
+          if (h.choice === 'both') return 'both';
+          if (h.choice === 'custom') return 'edited';
+          return '?';
+        })
+        .join(' + ');
+    }
+
+    function buildFilePreview(f: ConflictFile): string[] {
+      if (f.kind === 'deleted-remotely') {
+        if (f.hunks[0].choice === 'delete') return ['(deleted from repository on merge commit)'];
+        return ['name: api-guard', ...f.hunks[0].local.map((l) => l.replace(/^\+\s?/, ''))];
+      }
+      const out: string[] = [];
+      f.hunks.forEach((h, idx) => {
+        if (idx > 0) out.push('---');
+        out.push(...h.ctxBefore);
+        const body = h.resultText || stripPlus(h.local);
+        body.split('\n').forEach((l) => out.push(l));
+        out.push(...h.ctxAfter);
+      });
+      return out;
+    }
+
+    function nextUnresolvedCursor(fromIdx: number): number {
+      for (let i = 0; i < files.length; i += 1) {
+        const idx = (fromIdx + i) % files.length;
+        if (!files[idx].resolved) return idx;
+      }
+      return files.length;
+    }
+
+    function getMenuItems(): MenuItem[] {
+      if (screen === 'dashboard') {
+        return [
+          { sep: 'Recommended' },
+          { id: 'dash-sync', label: 'Sync local changes & pull updates', badge: '2 changes', tone: 'warn', desc: 'Preview diff and merge with origin/main; opens interactive resolver on conflict.', safety: 'preview + confirm · pauses before pushing if conflicts appear.' },
+          { sep: 'Main' },
+          { id: 'dash-sync', label: 'Sync', badge: '2 changes', tone: 'warn', desc: 'Commit local changes, fetch/merge origin/main, push, and apply to 4 hosts.', safety: 'Shows conflicts interactively when both sides diverged.' },
+          { id: 'noop', label: 'Browse', badge: '12 skills · 3 proj', tone: 'dim', muted: true, desc: 'Search skills & extensions, inspect diffs, check updates, or remove items.', safety: 'read-only (demo focuses on Sync conflict resolution).' },
+          { id: 'noop', label: 'Add', badge: '', tone: 'dim', muted: true, desc: 'Paste a GitHub URL, npx skills add ..., local folder, or project path.', safety: 'confirm (demo focuses on Sync conflict resolution).' },
+          { id: 'noop', label: 'Projects', badge: '2 bound', tone: 'dim', muted: true, desc: 'Manage project-level skills bound to local repositories.', safety: 'confirm (demo focuses on Sync conflict resolution).' },
+          { id: 'noop', label: 'Settings', badge: '', tone: 'dim', muted: true, desc: 'AI tools, local secrets (secrets.env), doctor, updates & wizard.', safety: 'machine configuration.' },
+          { id: 'noop', label: 'Exit', badge: '', tone: 'dim', muted: true, desc: 'Exit the interactive dashboard cleanly.', safety: '' },
+        ];
+      }
+      if (screen === 'list') {
+        const done = resolvedCount();
+        const allDone = done === files.length;
+        const list: MenuItem[] = [{ sep: 'Conflicted files' }];
+        files.forEach((f, idx) => {
+          if (f.resolved) {
+            list.push({
+              id: `file:${idx}`,
+              label: f.path,
+              badge: `✓ staged (${f.summary})`,
+              tone: 'ok',
+              desc: 'Resolved and staged via git add. Press Enter to reopen and adjust.',
+              safety: 'Validated: 0 conflict markers · 0 secrets detected.',
+            });
+          } else if (f.kind === 'deleted-remotely') {
+            list.push({
+              id: `file:${idx}`,
+              label: f.path,
+              badge: 'deleted remotely',
+              tone: 'err',
+              desc: 'Modified locally while deleted on origin/main. Choose keep local or delete.',
+              safety: 'Returns here automatically once staged.',
+            });
+          } else {
+            list.push({
+              id: `file:${idx}`,
+              label: f.path,
+              badge: `${f.hunks.length} hunks · unresolved`,
+              tone: 'warn',
+              desc: '2 conflicted hunks (1 compatible addition, 1 same-key edit on max_rows).',
+              safety: 'Resolves hunk-by-hunk, validates, stages, and returns here.',
+            });
+          }
+        });
+        if (allDone) {
+          list.push({ sep: 'Finish sync' });
+          list.push({
+            id: 'commit',
+            label: 'Commit merge & push to origin/main',
+            badge: 'ready',
+            tone: 'ok',
+            desc: 'Re-run secret scan, create merge commit, push GitHub, and apply to 4 hosts.',
+            safety: 'Local terminal exits 0 immediately after push (no wait for other machines).',
+          });
+          list.push({
+            id: 'diff',
+            label: 'Preview merged diff',
+            badge: 'read-only',
+            tone: 'dim',
+            desc: 'Inspect the final combined contents of both files before committing.',
+            safety: 'read-only — makes no changes.',
+          });
+        }
+        list.push({ sep: 'Actions' });
+        list.push({
+          id: 'abort',
+          label: 'Abort in-progress merge (--abort)',
+          badge: '',
+          tone: 'err',
+          danger: true,
+          desc: 'Cancel MERGE_HEAD and restore pre-merge local working tree.',
+          safety: 'Remote GitHub repository is not touched.',
+        });
+        return list;
+      }
+      if (screen === 'file') {
+        const f = files[fileIdx];
+        const h = f.hunks[hunkIdx];
+        if (f.kind === 'deleted-remotely') {
+          return [
+            { sep: 'Choose resolution' },
+            { id: 'pick-local', label: '[1] Keep local modified file', badge: 'keep', tone: 'ok', desc: 'Restore the locally edited api-guard/SKILL.md and stage it.', safety: 'Overrides the remote deletion on merge commit.' },
+            { id: 'pick-delete', label: '[2] Accept remote deletion', badge: 'delete', tone: 'err', danger: true, desc: 'Stage removal of projects/web-app/skills/api-guard/SKILL.md.', safety: 'Matches origin/main deletion when you finish sync.' },
+            { sep: 'Navigation' },
+            { id: 'back-list', label: 'Back to conflicted files', badge: 'Esc', tone: 'dim', desc: 'Leave this file unresolved and return to the conflict list.', safety: '' },
+          ];
+        }
+        return [
+          { sep: 'Choose resolution' },
+          { id: 'pick-local', label: '[1] Keep local', badge: 'local', tone: 'dim', desc: `Stage: ${stripPlus(h.local).replace(/\n/g, ' · ')}`, safety: 'Uses the MacBook Pro version for this hunk only.' },
+          { id: 'pick-remote', label: '[2] Use remote (GitHub)', badge: 'remote', tone: 'dim', desc: `Stage: ${stripPlus(h.remote).replace(/\n/g, ' · ')}`, safety: 'Uses origin/main for this hunk only.' },
+          { id: 'open-preview', label: '[3] Keep both (preview merge)', badge: h.warn ? 'duplicate key' : 'recommended', tone: h.warn ? 'warn' : 'ok', desc: 'Combine both additions and preview the merged lines before confirming.', safety: h.warn ? 'Warning: both sides edited max_rows — verify before confirming.' : 'Validated for markers and secrets before staging.' },
+          { id: 'open-editor', label: '[e] Edit hunk manually', badge: 'inline', tone: 'dim', desc: 'Write a custom merged result (e.g. max_rows: 750) in the terminal buffer.', safety: 'Blocks save if conflict markers or plaintext secrets are present.' },
+          { sep: 'Navigation' },
+          { id: 'back-list', label: 'Back to conflicted files', badge: 'Esc', tone: 'dim', desc: 'Return to the file list without changing this hunk.', safety: '' },
+        ];
+      }
+      if (screen === 'preview') {
+        const h = files[fileIdx].hunks[hunkIdx];
+        return [
+          { sep: 'Confirm merge' },
+          { id: 'confirm-both', label: 'Confirm and stage this merge', badge: h.warn ? 'check warning' : 'staged', tone: h.warn ? 'warn' : 'ok', desc: 'Apply the previewed lines to this hunk and advance.', safety: 'Passes conflict-marker and secret scans automatically.' },
+          { id: 'open-editor-from-preview', label: 'Edit manually instead', badge: 'e', tone: 'dim', desc: 'Open the combined lines in the inline editor buffer to tweak them.', safety: '' },
+          { id: 'cancel-sub', label: 'Back to options', badge: 'Esc', tone: 'dim', desc: 'Return to the hunk comparison without applying.', safety: '' },
+        ];
+      }
+      if (screen === 'abort-confirm') {
+        return [
+          { id: 'do-abort', label: 'Abort merge', badge: 'restore tree', tone: 'err', danger: true, desc: 'Run `agear sync --abort` and discard staged conflict choices.', safety: 'Will not touch remote repository (salveandtango/agear).' },
+          { id: 'back-list', label: 'Cancel', badge: 'Esc', tone: 'dim', desc: 'Return to the conflicted files list and continue resolving.', safety: '' },
+        ];
+      }
+      return [];
+    }
+
+    function selectableIndices(items: MenuItem[]): number[] {
+      const out: number[] = [];
+      items.forEach((it, i) => {
+        if (!it.sep) out.push(i);
+      });
+      return out;
+    }
+
+    function renderRows(items: MenuItem[]) {
+      const selectable = selectableIndices(items);
+      const activeItemIdx = selectable[cursor] ?? selectable[0] ?? -1;
+      let html = '';
+      items.forEach((it, i) => {
+        if (it.sep) {
+          html += `<div class="tui-sec">${esc(it.sep)}</div>`;
+          return;
+        }
+        const selIdx = selectable.indexOf(i);
+        const isSel = i === activeItemIdx;
+        const cls = ['tui-row', isSel ? 'is-sel' : '', it.muted ? 'is-muted' : '', it.danger ? 'is-danger' : '']
+          .filter(Boolean)
+          .join(' ');
+        const toneCls = it.tone === 'ok' ? 'tui-ok' : it.tone === 'warn' ? 'tui-warn' : it.tone === 'err' ? 'tui-err' : 'tui-dim';
+        const badgeHtml = it.badge
+          ? `<span class="tui-status ${toneCls}">${esc(it.badge)}</span>`
+          : '<span class="tui-status"></span>';
+        html += `<button type="button" class="${cls}" data-sel="${selIdx}" data-id="${esc(it.id || '')}"><span></span><span class="tui-ptr">${isSel ? '❯' : ' '}</span><span class="tui-lbl">${esc(it.label || '')}</span>${badgeHtml}</button>`;
+      });
+      return { html, focused: activeItemIdx >= 0 ? items[activeItemIdx] : null };
+    }
+
+    function footerLinks(pairs: Array<[string, string | null]>) {
+      return pairs
+        .map(([label, act]) =>
+          act
+            ? `<button type="button" class="tui-inline-link" data-act="${esc(act)}">${esc(label)}</button>`
+            : `<span>${esc(label)}</span>`,
+        )
+        .join('  ·  ');
+    }
+
+    function render() {
+      if (screen === 'dashboard') {
+        termTitle.textContent = 'agear — dashboard';
+        currentItems = getMenuItems();
+        const { html, focused } = renderRows(currentItems);
+        screenEl.innerHTML = `<div class="tui-top">
+  <div class="tui-brand"><div class="tui-brand-art">${esc(WORDMARK)}</div><div class="tui-brand-meta">0.1.0  ·  Interactive Control Center\nGit-backed AI Skills &amp; Extensions Sync</div></div>
+  <span class="tui-blank"></span>
+  <div class="tui-kv"><span class="tui-kv-k">Repo</span><span>salveandtango/agear  <span class="tui-dim">(main)</span></span></div>
+  <div class="tui-kv"><span class="tui-kv-k">Overview</span><span>Skills 12/12 synced  <span class="tui-dim">·</span>  4 hosts  <span class="tui-dim">·</span>  Projects 2 (3 skills)</span></div>
+  <div class="tui-kv"><span class="tui-kv-k">Status</span><span><span class="tui-warn">•</span> 2 local changes  <span class="tui-dim">·  remote ahead</span></span></div>
+  <span class="tui-blank"></span>
+  ${html}
+</div>
+<div class="tui-bottom">
+  <div class="tui-div">${DIV}</div>
+  <div class="tui-detail">${focused ? esc(focused.desc || '') + (focused.safety ? `\n<span class="tui-d-sub">${esc(focused.safety)}</span>` : '') : ''}</div>
+  <div class="tui-footer">${footerLinks([['↑/↓ Move', null], ['Enter Select', 'enter'], ['Reset', 'reset']])}</div>
+</div>`;
+        return;
+      }
+
+      if (screen === 'syncing') {
+        termTitle.textContent = 'agear sync — running';
+        const frame = SPIN[spinIdx % SPIN.length];
+        const lines = [
+          `<span class="tui-line">  <span class="tui-cyan">${frame}</span> <span class="tui-bold">Sync In Progress</span></span>`,
+          `<span class="tui-blank"></span>`,
+          `<span class="tui-line">  <span class="tui-ok">✓</span> Scanning local changes for secrets (0 issues)</span>`,
+        ];
+        if (syncStage >= 1) lines.push('<span class="tui-line">  <span class="tui-ok">✓</span> Fetching origin/main (salveandtango/agear)</span>');
+        if (syncStage >= 2) lines.push('<span class="tui-line">  <span class="tui-warn">!</span> Merge conflicts detected in 2 file(s) — opening resolver…</span>');
+        else lines.push('<span class="tui-line">  <span class="tui-dim">  Merging origin/main…</span></span>');
+        screenEl.innerHTML = `<div class="tui-top">${lines.join('')}</div><div class="tui-bottom"><div class="tui-div">${DIV}</div><div class="tui-footer">${footerLinks([['Running inside agear sync', null], ['Reset', 'reset']])}</div></div>`;
+        return;
+      }
+
+      if (screen === 'list') {
+        const done = resolvedCount();
+        const allDone = done === files.length;
+        termTitle.textContent = `agear sync — conflicts (${done}/${files.length})`;
+        currentItems = getMenuItems();
+        const { html, focused } = renderRows(currentItems);
+        const headerMark = allDone ? '<span class="tui-ok">✓</span>' : '<span class="tui-warn">!</span>';
+        const headerTitle = allDone
+          ? `Merge Conflicts Resolved (${done}/${files.length} staged)`
+          : `Merge Conflicts (${done}/${files.length} resolved)`;
+        const bannerHtml = banner
+          ? `<span class="tui-blank"></span><div class="tui-co-line"><span class="tui-co-bar ${banner.tone}">│</span><span class="tui-co-txt ${banner.tone === 'ok' ? 'tui-ok' : banner.tone === 'warn' ? 'tui-warn' : 'tui-err'}">${esc(banner.text)}</span></div>`
+          : '';
+        const subLine = allDone
+          ? 'All conflicts staged. Press Enter to commit, push, and apply.'
+          : 'Paused at MERGE_HEAD (nothing pushed). Enter a file to resolve hunk-by-hunk.';
+        screenEl.innerHTML = `<div class="tui-top">
+  <span class="tui-line">  ${headerMark} <span class="tui-bold">${esc(headerTitle)}</span></span>
+  <span class="tui-line">    <span class="tui-dim">${esc(subLine)}</span></span>
+  ${bannerHtml}
+  <span class="tui-blank"></span>
+  ${html}
+</div>
+<div class="tui-bottom">
+  <div class="tui-div">${DIV}</div>
+  <div class="tui-detail">${focused ? esc(focused.desc || '') + (focused.safety ? `\n<span class="tui-d-sub">${esc(focused.safety)}</span>` : '') : ''}</div>
+  <div class="tui-footer">${footerLinks(
+    allDone
+      ? [['↑/↓ Move', null], ['Enter Commit & push', 'enter'], ['d Diff', 'diff'], ['a Abort', 'abort']]
+      : [['↑/↓ Move', null], ['Enter Open file', 'enter'], ['a Abort merge', 'abort'], ['Dashboard', 'dash']],
+  )}</div>
+</div>`;
+        return;
+      }
+
+      if (screen === 'file') {
+        const f = files[fileIdx];
+        const h = f.hunks[hunkIdx];
+        const isDel = f.kind === 'deleted-remotely';
+        termTitle.textContent = `agear sync › ${f.path}`;
+        currentItems = getMenuItems();
+        const { html, focused } = renderRows(currentItems);
+        const co: string[] = [];
+        h.ctxBefore.forEach((l) => co.push(`<div class="tui-co-line"><span class="tui-co-bar dim">│</span><span class="tui-co-txt tui-dim">${esc(l)}</span></div>`));
+        co.push(`<div class="tui-co-line"><span class="tui-co-bar local">│</span><span class="tui-co-txt"><span class="tui-cyan">Local (MacBook Pro)</span>  <span class="tui-dim">— ${isDel ? 'modified locally' : 'HEAD'}</span></span></div>`);
+        h.local.forEach((l) => co.push(`<div class="tui-co-line"><span class="tui-co-bar local">│</span><span class="tui-co-txt">${esc(l)}</span></div>`));
+        if (isDel) {
+          co.push('<div class="tui-co-line"><span class="tui-co-bar err">│</span><span class="tui-co-txt"><span class="tui-err">Remote (GitHub origin/main)  — file deleted</span></span></div>');
+        } else {
+          co.push('<div class="tui-co-line"><span class="tui-co-bar remote">│</span><span class="tui-co-txt"><span class="tui-purple">Remote (GitHub origin/main)</span>  <span class="tui-dim">— incoming</span></span></div>');
+          h.remote.forEach((l) => co.push(`<div class="tui-co-line"><span class="tui-co-bar remote">│</span><span class="tui-co-txt">${esc(l)}</span></div>`));
+        }
+        h.ctxAfter.forEach((l) => co.push(`<div class="tui-co-line"><span class="tui-co-bar dim">│</span><span class="tui-co-txt tui-dim">${esc(l)}</span></div>`));
+        const bannerHtml = banner
+          ? `<span class="tui-blank"></span><div class="tui-co-line"><span class="tui-co-bar ${banner.tone}">│</span><span class="tui-co-txt ${banner.tone === 'ok' ? 'tui-ok' : 'tui-warn'}">${esc(banner.text)}</span></div>`
+          : '';
+        const warnHtml = h.warn
+          ? `<div class="tui-co-line" style="margin-top:4px"><span class="tui-co-bar warn">│</span><span class="tui-co-txt tui-warn">! ${esc(h.warn)}</span></div>`
+          : '';
+
+        screenEl.innerHTML = `<div class="tui-top">
+  <span class="tui-line">  <span class="tui-cyan">›</span> <span class="tui-bold">${esc(f.path)}</span>  <span class="tui-dim">(${esc(h.label)})</span></span>
+  <span class="tui-line">    <span class="tui-dim">agear sync › conflict list › file ${fileIdx + 1}/${files.length}</span></span>
+  <span class="tui-blank"></span>
+  <div class="tui-callout">${co.join('')}${warnHtml}</div>
+  ${bannerHtml}
+  <span class="tui-blank"></span>
+  ${html}
+</div>
+<div class="tui-bottom">
+  <div class="tui-div">${DIV}</div>
+  <div class="tui-detail">${focused ? esc(focused.desc || '') + (focused.safety ? `\n<span class="tui-d-sub">${esc(focused.safety)}</span>` : '') : esc(h.note)}</div>
+  <div class="tui-footer">${footerLinks(
+    isDel
+      ? [['↑/↓ Move', null], ['1 Keep', 'k1'], ['2 Delete', 'k2'], ['Esc Back', 'back']]
+      : [['↑/↓ Move', null], ['1 Local', 'k1'], ['2 Remote', 'k2'], ['3 Both', 'k3'], ['e Edit', 'ke'], ['Esc Back', 'back']],
+  )}</div>
+</div>`;
+        return;
+      }
+
+      if (screen === 'preview') {
+        const f = files[fileIdx];
+        const h = f.hunks[hunkIdx];
+        termTitle.textContent = 'agear sync › preview merge';
+        currentItems = getMenuItems();
+        const { html, focused } = renderRows(currentItems);
+        const co: string[] = [];
+        h.ctxBefore.forEach((l) => co.push(`<div class="tui-co-line"><span class="tui-co-bar merged">│</span><span class="tui-co-txt tui-dim">${esc(l)}</span></div>`));
+        h.both.split('\n').forEach((l) => {
+          const cls = l.startsWith('# warning') ? 'tui-warn' : 'tui-ok';
+          co.push(`<div class="tui-co-line"><span class="tui-co-bar merged">│</span><span class="tui-co-txt ${cls}">+ ${esc(l)}</span></div>`);
+        });
+        h.ctxAfter.forEach((l) => co.push(`<div class="tui-co-line"><span class="tui-co-bar merged">│</span><span class="tui-co-txt tui-dim">${esc(l)}</span></div>`));
+        screenEl.innerHTML = `<div class="tui-top">
+  <span class="tui-line">  <span class="tui-cyan">›</span> <span class="tui-bold">Preview Merged Hunk</span>  <span class="tui-dim">${esc(f.path)}</span></span>
+  <span class="tui-blank"></span>
+  <div class="tui-callout">${co.join('')}</div>
+  ${
+    h.warn
+      ? '<div class="tui-co-line"><span class="tui-co-bar warn">│</span><span class="tui-co-txt tui-warn">! Duplicate key detected — consider editing manually.</span></div>'
+      : '<div class="tui-co-line"><span class="tui-co-bar merged">│</span><span class="tui-co-txt tui-dim">Validated: 0 conflict markers · 0 secrets</span></div>'
+  }
+  <span class="tui-blank"></span>
+  ${html}
+</div>
+<div class="tui-bottom">
+  <div class="tui-div">${DIV}</div>
+  <div class="tui-detail">${focused ? esc(focused.desc || '') : ''}</div>
+  <div class="tui-footer">${footerLinks([['Enter Confirm', 'confirm-both'], ['e Edit', 'edit-preview'], ['Esc Back', 'cancel-sub']])}</div>
+</div>`;
+        return;
+      }
+
+      if (screen === 'editor') {
+        const f = files[fileIdx];
+        termTitle.textContent = 'agear sync › edit hunk';
+        currentItems = [];
+        const statusLine = editorErr
+          ? `<div class="tui-co-line" style="margin-top:6px"><span class="tui-co-bar err">│</span><span class="tui-co-txt tui-err">✗ ${esc(editorErr)}</span></div>`
+          : '<div class="tui-co-line" style="margin-top:6px"><span class="tui-co-bar dim">│</span><span class="tui-co-txt tui-dim">Try saving max_rows: 750 — or type &lt;&lt;&lt;&lt;&lt;&lt;&lt; / DB_PASSWORD=123 to test guards.</span></div>';
+        screenEl.innerHTML = `<div class="tui-top">
+  <span class="tui-line">  <span class="tui-cyan">›</span> <span class="tui-bold">Edit Hunk Buffer</span>  <span class="tui-dim">${esc(f.path)}</span></span>
+  <span class="tui-line">    <span class="tui-dim">Runs conflict-marker and secret scans before staging.</span></span>
+  <span class="tui-blank"></span>
+  <div class="tui-ed-wrap"><span class="tui-ed-bar">│</span><textarea class="tui-ed-ta" data-el="edTa" spellcheck="false" aria-label="Edit merged hunk">${esc(draftText)}</textarea></div>
+  ${statusLine}
+</div>
+<div class="tui-bottom">
+  <div class="tui-div">${DIV}</div>
+  <div class="tui-footer">${footerLinks([['Ctrl/⌘+Enter Save & validate', 'save-ed'], ['Esc Cancel', 'cancel-sub']])}</div>
+</div>`;
+        const ta = screenEl.querySelector<HTMLTextAreaElement>('[data-el="edTa"]');
+        if (ta) {
+          ta.focus({ preventScroll: true });
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        }
+        return;
+      }
+
+      if (screen === 'diff') {
+        termTitle.textContent = 'agear sync › merged diff';
+        currentItems = [];
+        const blocks = files
+          .map((f) => {
+            const lines = buildFilePreview(f)
+              .map((l) => `<div class="tui-co-line"><span class="tui-co-bar dim">│</span><span class="tui-co-txt">${esc(l)}</span></div>`)
+              .join('');
+            return `<span class="tui-line">  <span class="tui-ok">✓</span> <span class="tui-bold">${esc(f.path)}</span>  <span class="tui-dim">[${esc(f.summary)}]</span></span>${lines}<span class="tui-blank"></span>`;
+          })
+          .join('');
+        screenEl.innerHTML = `<div class="tui-top">
+  <span class="tui-line">  <span class="tui-cyan">›</span> <span class="tui-bold">Merged Diff Preview</span>  <span class="tui-dim">read-only · 2/2 staged</span></span>
+  <span class="tui-blank"></span>
+  ${blocks}
+</div>
+<div class="tui-bottom">
+  <div class="tui-div">${DIV}</div>
+  <div class="tui-footer">${footerLinks([['Enter Commit & push', 'commit'], ['Esc Back to list', 'back-list']])}</div>
+</div>`;
+        return;
+      }
+
+      if (screen === 'abort-confirm') {
+        termTitle.textContent = 'agear sync — confirm abort';
+        currentItems = getMenuItems();
+        const { html, focused } = renderRows(currentItems);
+        screenEl.innerHTML = `<div class="tui-top">
+  <span class="tui-line">  <span class="tui-warn">!</span> <span class="tui-bold">Confirm Merge Abort</span></span>
+  <span class="tui-blank"></span>
+  <div class="tui-co-line"><span class="tui-co-bar warn">│</span><span class="tui-co-txt">Will do:       Abort paused merge and restore pre-merge working tree</span></div>
+  <div class="tui-co-line"><span class="tui-co-bar dim">│</span><span class="tui-co-txt tui-dim">Will not touch: Remote repository (salveandtango/agear)</span></div>
+  <span class="tui-blank"></span>
+  ${html}
+</div>
+<div class="tui-bottom">
+  <div class="tui-div">${DIV}</div>
+  <div class="tui-detail">${focused ? esc(focused.desc || '') : ''}</div>
+  <div class="tui-footer">${footerLinks([['↑/↓ Switch', null], ['Enter Confirm', 'enter'], ['Esc Cancel', 'back-list']])}</div>
+</div>`;
+        return;
+      }
+
+      if (screen === 'done') {
+        termTitle.textContent = 'agear sync — done (exit 0)';
+        currentItems = [];
+        screenEl.innerHTML = `<div class="tui-top">
+  <span class="tui-line">  <span class="tui-ok">✓</span> <span class="tui-bold">Sync Result</span>  <span class="tui-dim">exit 0</span></span>
+  <span class="tui-blank"></span>
+  <div class="tui-co-line"><span class="tui-co-bar merged">│</span><span class="tui-co-txt"><span class="tui-ok">✓</span> Secret scan passed (0 issues)</span></div>
+  <div class="tui-co-line"><span class="tui-co-bar merged">│</span><span class="tui-co-txt"><span class="tui-ok">✓</span> Completed merge commit <span class="tui-purple">9f4b21e</span></span></div>
+  <div class="tui-co-line"><span class="tui-co-bar merged">│</span><span class="tui-co-txt"><span class="tui-ok">✓</span> Pushed main to origin (salveandtango/agear)</span></div>
+  <div class="tui-co-line"><span class="tui-co-bar merged">│</span><span class="tui-co-txt"><span class="tui-ok">✓</span> Applied to 4 local hosts <span class="tui-dim">(Claude Code, Codex, Cursor, Pi &amp; OMP)</span></span></div>
+  <span class="tui-blank"></span>
+  <span class="tui-wrap">    <span class="tui-dim">Other machines pull on demand the next time they run agear sync.</span></span>
+  <span class="tui-wrap">    <span class="tui-dim">Agents keep the exact same JSON contract via </span>agear resolve -j<span class="tui-dim">.</span></span>
+</div>
+<div class="tui-bottom">
+  <div class="tui-div">${DIV}</div>
+  <div class="tui-footer">${footerLinks([['Enter Dashboard', 'dash'], ['r Reset conflict demo', 'reset']])}</div>
+</div>`;
+        return;
+      }
+
+      if (screen === 'aborted') {
+        termTitle.textContent = 'agear sync — aborted';
+        currentItems = [];
+        screenEl.innerHTML = `<div class="tui-top">
+  <span class="tui-line">  <span class="tui-ok">✓</span> <span class="tui-bold">Merge Aborted</span>  <span class="tui-dim">exit 0</span></span>
+  <span class="tui-blank"></span>
+  <div class="tui-co-line"><span class="tui-co-bar dim">│</span><span class="tui-co-txt">Aborted in-progress merge. Local working tree restored.</span></div>
+  <div class="tui-co-line"><span class="tui-co-bar dim">│</span><span class="tui-co-txt tui-dim">Remote repository (salveandtango/agear) was not modified.</span></div>
+</div>
+<div class="tui-bottom">
+  <div class="tui-div">${DIV}</div>
+  <div class="tui-footer">${footerLinks([['Enter Dashboard', 'dash'], ['r Reset conflict demo', 'reset']])}</div>
+</div>`;
+      }
+    }
+
+    function enterFile(idx: number) {
+      fileIdx = idx;
+      hunkIdx = 0;
+      cursor = 0;
+      banner = null;
+      editorErr = '';
+      screen = 'file';
+      caption.textContent =
+        files[idx].kind === 'deleted-remotely' ? c.captions.fileDeleted : c.captions.fileContent(files[idx].path);
+      render();
+    }
+
+    function finishHunk(choice: Hunk['choice'], text: string) {
+      if (transitioning) return;
+      const f = files[fileIdx];
+      const h = f.hunks[hunkIdx];
+      h.choice = choice;
+      h.resultText = text;
+      if (hunkIdx + 1 < f.hunks.length) {
+        hunkIdx += 1;
+        cursor = 0;
+        banner = { tone: 'ok', text: `✓ staged hunk ${hunkIdx}/${f.hunks.length} — continue below` };
+        screen = 'file';
+        caption.textContent = c.captions.hunkNext;
+        render();
+        return;
+      }
+
+      f.resolved = true;
+      f.summary = summarizeFile(f);
+      transitioning = true;
+      banner = { tone: 'ok', text: `✓ Validated (0 markers, 0 secrets) · staged ${f.path}` };
+      screen = 'file';
+      caption.textContent = c.captions.fileStaged;
+      render();
+
+      const delay = reduced ? 80 : 480;
+      if (transTimer !== null) window.clearTimeout(transTimer);
+      transTimer = window.setTimeout(() => {
+        transTimer = null;
+        transitioning = false;
+        cursor = nextUnresolvedCursor(fileIdx + 1);
+        screen = 'list';
+        const done = resolvedCount();
+        banner =
+          done === files.length
+            ? { tone: 'ok', text: `✓ All ${files.length} conflicts staged — ready to commit & push` }
+            : { tone: 'ok', text: `✓ Staged ${f.path} — cursor moved to next file` };
+        caption.textContent = done === files.length ? c.captions.listStagedAll : c.captions.listStagedOne;
+        render();
+      }, delay);
+    }
+
+    function saveEditor() {
+      const ta = screenEl.querySelector<HTMLTextAreaElement>('[data-el="edTa"]');
+      draftText = ta ? ta.value : draftText;
+      const err = validateText(draftText);
+      if (err) {
+        editorErr = err;
+        render();
+        return;
+      }
+      editorErr = '';
+      finishHunk('custom', draftText.trim());
+    }
+
+    function startSyncSpinner(fromAuto = false, id = 0) {
+      clearTimers();
+      screen = 'syncing';
+      spinIdx = 0;
+      syncStage = 0;
+      caption.textContent = c.captions.syncing;
+      render();
+      spinTimer = window.setInterval(() => {
+        spinIdx += 1;
+        if (spinIdx === 5) syncStage = 1;
+        if (spinIdx === 10) syncStage = 2;
+        render();
+        if (spinIdx >= 16) {
+          if (spinTimer !== null) {
+            window.clearInterval(spinTimer);
+            spinTimer = null;
+          }
+          if (fromAuto && id !== autoRunId) return;
+          screen = 'list';
+          cursor = 0;
+          banner = null;
+          caption.textContent = c.captions.listReady;
+          render();
+        }
+      }, 85);
+    }
+
+    function runItem(id: string) {
+      if (transitioning) return;
+      if (id === 'dash-sync') {
+        startSyncSpinner(false, 0);
+        return;
+      }
+      if (id === 'noop') {
+        banner = null;
+        caption.textContent = c.captions.noop;
+        return;
+      }
+      if (id.startsWith('file:')) {
+        enterFile(Number(id.slice(5)));
+        return;
+      }
+      if (id === 'commit') {
+        screen = 'done';
+        caption.textContent = c.captions.done;
+        render();
+        return;
+      }
+      if (id === 'diff') {
+        screen = 'diff';
+        caption.textContent = c.captions.diff;
+        render();
+        return;
+      }
+      if (id === 'abort') {
+        screen = 'abort-confirm';
+        cursor = 1;
+        caption.textContent = c.captions.abortConfirm;
+        render();
+        return;
+      }
+      if (id === 'do-abort') {
+        screen = 'aborted';
+        caption.textContent = c.captions.aborted;
+        render();
+        return;
+      }
+      if (id === 'back-list') {
+        screen = 'list';
+        cursor = nextUnresolvedCursor(0);
+        banner = null;
+        caption.textContent = c.captions.listReturned;
+        render();
+        return;
+      }
+      if (id === 'pick-local') {
+        const h = files[fileIdx].hunks[hunkIdx];
+        finishHunk('local', stripPlus(h.local));
+        return;
+      }
+      if (id === 'pick-remote') {
+        const h = files[fileIdx].hunks[hunkIdx];
+        finishHunk('remote', stripPlus(h.remote));
+        return;
+      }
+      if (id === 'pick-delete') {
+        finishHunk('delete', '');
+        return;
+      }
+      if (id === 'open-preview') {
+        screen = 'preview';
+        cursor = 0;
+        caption.textContent = c.captions.preview;
+        render();
+        return;
+      }
+      if (id === 'confirm-both') {
+        const h = files[fileIdx].hunks[hunkIdx];
+        finishHunk('both', h.both);
+        return;
+      }
+      if (id === 'open-editor' || id === 'open-editor-from-preview') {
+        const h = files[fileIdx].hunks[hunkIdx];
+        draftText = id === 'open-editor-from-preview' ? h.both : stripPlus(h.local);
+        editorErr = '';
+        screen = 'editor';
+        caption.textContent = c.captions.editor;
+        render();
+        return;
+      }
+      if (id === 'cancel-sub') {
+        editorErr = '';
+        screen = 'file';
+        cursor = 0;
+        render();
+      }
+    }
+
+    function resetToList() {
+      clearTimers();
+      stopAuto();
+      transitioning = false;
+      files = makeFiles();
+      screen = 'list';
+      cursor = 0;
+      fileIdx = 0;
+      hunkIdx = 0;
+      draftText = '';
+      editorErr = '';
+      banner = null;
+      setModeButtons(false);
+      caption.textContent = c.captions.initial;
+      render();
+    }
+
+    function openDashboard() {
+      clearTimers();
+      stopAuto();
+      transitioning = false;
+      files = makeFiles();
+      screen = 'dashboard';
+      cursor = 0;
+      banner = null;
+      setModeButtons(false);
+      caption.textContent = c.captions.dashboard;
+      render();
+    }
+
+    async function playFullDemo() {
+      clearTimers();
+      stopAuto();
+      const id = ++autoRunId;
+      autoMode = true;
+      transitioning = false;
+      setModeButtons(true);
+      files = makeFiles();
+      banner = null;
+      editorErr = '';
+
+      screen = 'dashboard';
+      cursor = 0;
+      caption.textContent = c.captions.autoDash;
+      render();
+      if (!(await waitAuto(1200, id))) return;
+
+      startSyncSpinner(true, id);
+      if (!(await waitAuto(1700, id))) return;
+
+      if (!(await waitAuto(1100, id))) return;
+      enterFile(0);
+      if (!(await waitAuto(1000, id))) return;
+
+      cursor = 2;
+      render();
+      if (!(await waitAuto(600, id))) return;
+      runItem('open-preview');
+      if (!(await waitAuto(1100, id))) return;
+      runItem('confirm-both');
+      if (!(await waitAuto(1050, id))) return;
+
+      cursor = 1;
+      render();
+      if (!(await waitAuto(650, id))) return;
+      runItem('pick-remote');
+      if (!(await waitAuto(1400, id))) return;
+
+      if (!(await waitAuto(950, id))) return;
+      enterFile(1);
+      if (!(await waitAuto(1100, id))) return;
+
+      cursor = 0;
+      render();
+      if (!(await waitAuto(650, id))) return;
+      runItem('pick-local');
+      if (!(await waitAuto(1400, id))) return;
+
+      if (!(await waitAuto(1000, id))) return;
+      runItem('commit');
+      autoMode = false;
+      setModeButtons(false);
+    }
+
+    screenEl.addEventListener('pointerover', (e) => {
+      if (autoMode || transitioning) return;
+      const target = e.target as HTMLElement | null;
+      const row = target?.closest<HTMLButtonElement>('.tui-row');
+      if (!row) return;
+      const next = Number(row.dataset.sel);
+      if (!Number.isNaN(next) && next !== cursor) {
+        cursor = next;
+        const rows = screenEl.querySelectorAll('.tui-row');
+        rows.forEach((r, idx) => {
+          const active = idx === cursor;
+          r.classList.toggle('is-sel', active);
+          const ptr = r.querySelector('.tui-ptr');
+          if (ptr) ptr.textContent = active ? '❯' : ' ';
+        });
+        const sel = selectableIndices(currentItems);
+        const item = currentItems[sel[cursor]];
+        const det = screenEl.querySelector('.tui-detail');
+        if (det && item) {
+          det.innerHTML = esc(item.desc || '') + (item.safety ? `\n<span class="tui-d-sub">${esc(item.safety)}</span>` : '');
+        }
+      }
+    });
+
+    screenEl.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement | null;
+      const link = target?.closest<HTMLButtonElement>('[data-act]');
+      if (link) {
+        stopAuto();
+        const act = link.dataset.act;
+        if (act === 'enter') {
+          const sel = selectableIndices(currentItems);
+          const item = currentItems[sel[cursor]];
+          if (item?.id) runItem(item.id);
+        } else if (act === 'reset') resetToList();
+        else if (act === 'dash') openDashboard();
+        else if (act === 'abort') runItem('abort');
+        else if (act === 'diff') runItem('diff');
+        else if (act === 'back' || act === 'back-list') runItem('back-list');
+        else if (act === 'k1') runItem('pick-local');
+        else if (act === 'k2') runItem(files[fileIdx].kind === 'deleted-remotely' ? 'pick-delete' : 'pick-remote');
+        else if (act === 'k3') runItem('open-preview');
+        else if (act === 'ke') runItem('open-editor');
+        else if (act === 'confirm-both') runItem('confirm-both');
+        else if (act === 'edit-preview') runItem('open-editor-from-preview');
+        else if (act === 'cancel-sub') runItem('cancel-sub');
+        else if (act === 'save-ed') saveEditor();
+        else if (act === 'commit') runItem('commit');
+        if (screen !== 'editor') screenEl.focus({ preventScroll: true });
+        return;
+      }
+      const row = target?.closest<HTMLButtonElement>('.tui-row');
+      if (row) {
+        stopAuto();
+        cursor = Number(row.dataset.sel);
+        if (row.dataset.id) runItem(row.dataset.id);
+        if (screen !== 'editor') screenEl.focus({ preventScroll: true });
+      }
+    });
+
+    manualBtn.addEventListener('click', resetToList);
+    autoBtn.addEventListener('click', playFullDemo);
+    dashBtn.addEventListener('click', openDashboard);
+    resetBtn.addEventListener('click', resetToList);
+
+    // Scope keyboard shortcuts strictly to focus inside this TUI container
+    root.addEventListener('keydown', (e) => {
+      const target = e.target as HTMLElement | null;
+      const inScreen = target === screenEl || screenEl.contains(target);
+      if (!inScreen) return;
+
+      const inEd = Boolean(target && target.dataset.el === 'edTa');
+      if (screen === 'editor' && inEd) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          runItem('cancel-sub');
+          screenEl.focus({ preventScroll: true });
+        } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+          e.preventDefault();
+          saveEditor();
+          if (screen !== 'editor') screenEl.focus({ preventScroll: true });
+        }
+        return;
+      }
+      if (transitioning) return;
+
+      const k = e.key;
+      if (autoMode && ['ArrowUp', 'ArrowDown', 'Enter', '1', '2', '3', 'e', 'a', 'd', 'Escape', 'r'].includes(k)) {
+        stopAuto();
+      }
+
+      const sel = selectableIndices(currentItems);
+      if (sel.length && (k === 'ArrowDown' || k === 'j')) {
+        e.preventDefault();
+        cursor = (cursor + 1) % sel.length;
+        render();
+        return;
+      }
+      if (sel.length && (k === 'ArrowUp' || k === 'k')) {
+        e.preventDefault();
+        cursor = (cursor - 1 + sel.length) % sel.length;
+        render();
+        return;
+      }
+      if (k === 'Enter' && sel.length) {
+        e.preventDefault();
+        const item = currentItems[sel[cursor]];
+        if (item?.id) runItem(item.id);
+        return;
+      }
+      if (screen === 'list') {
+        if (k === 'a') {
+          e.preventDefault();
+          runItem('abort');
+        } else if (k === 'd' && resolvedCount() === files.length) {
+          e.preventDefault();
+          runItem('diff');
+        }
+      } else if (screen === 'file') {
+        const isDel = files[fileIdx].kind === 'deleted-remotely';
+        if (k === '1') {
+          e.preventDefault();
+          runItem('pick-local');
+        } else if (k === '2') {
+          e.preventDefault();
+          runItem(isDel ? 'pick-delete' : 'pick-remote');
+        } else if (k === '3' && !isDel) {
+          e.preventDefault();
+          runItem('open-preview');
+        } else if (k === 'e' && !isDel) {
+          e.preventDefault();
+          runItem('open-editor');
+        } else if (k === 'Escape') {
+          e.preventDefault();
+          runItem('back-list');
+        }
+      } else if (screen === 'preview') {
+        if (k === 'e') {
+          e.preventDefault();
+          runItem('open-editor-from-preview');
+        } else if (k === 'Escape') {
+          e.preventDefault();
+          runItem('cancel-sub');
+        }
+      } else if (screen === 'diff') {
+        if (k === 'Enter') {
+          e.preventDefault();
+          runItem('commit');
+        } else if (k === 'Escape') {
+          e.preventDefault();
+          runItem('back-list');
+        }
+      } else if (screen === 'abort-confirm') {
+        if (k === 'y') {
+          e.preventDefault();
+          runItem('do-abort');
+        } else if (k === 'Escape') {
+          e.preventDefault();
+          runItem('back-list');
+        }
+      } else if (screen === 'done' || screen === 'aborted') {
+        if (k === 'Enter') {
+          e.preventDefault();
+          openDashboard();
+        } else if (k === 'r') {
+          e.preventDefault();
+          resetToList();
+        }
+      }
+    });
+
+    render();
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-tui-demo]').forEach(mountTuiDemo);
+</script>

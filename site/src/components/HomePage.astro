@@ -2,6 +2,9 @@
 import BaseLayout from '../layouts/BaseLayout.astro';
 import CommandBox from './CommandBox.astro';
 import CodeDemo from './CodeDemo.astro';
+import SecretsSkylineDemo from './SecretsSkylineDemo.astro';
+import SyncSkylineDemo from './SyncSkylineDemo.astro';
+import TuiConflictDemo from './TuiConflictDemo.astro';
 import RepoMap from './RepoMap.astro';
 import ProjectMap from './ProjectMap.astro';
 import SyncPipeline from './SyncPipeline.astro';
@@ -41,6 +44,25 @@ const isEn = locale === 'en';
       </div>
     </section>
 
+    {copy.sections.map((section) => (
+      <section class="home-section" id={section.id}>
+        <div class="prose-col">
+          <h2 class="section-heading">{section.title}</h2>
+          {section.paragraphs.map((paragraph) => (
+            <p><InlineText text={paragraph} /></p>
+          ))}
+        </div>
+        {section.visual === 'secretsDemo' && <SecretsSkylineDemo locale={locale} />}
+        {section.visual === 'syncDemo' && <SyncSkylineDemo locale={locale} />}
+        {section.visual === 'tuiConflictDemo' && <TuiConflictDemo locale={locale} />}
+        {section.visual === 'repoMap' && <RepoMap locale={locale} />}
+        {section.visual === 'projectMap' && <ProjectMap locale={locale} />}
+        {section.visual === 'syncPipeline' && <SyncPipeline locale={locale} />}
+        {section.visual === 'commandFlow' && <CommandFlow locale={locale} />}
+        {section.film && <CodeDemo sceneId={section.film} locale={locale} />}
+      </section>
+    ))}
+
     <section class="home-section use-cases" id="when">
       <div class="prose-col">
         <h2 class="section-heading">{copy.useCases.heading}</h2>
@@ -52,22 +74,6 @@ const isEn = locale === 'en';
         <p class="use-cases-note">{copy.useCases.note}</p>
       </div>
     </section>
-
-    {copy.sections.map((section) => (
-      <section class="home-section" id={section.id}>
-        <div class="prose-col">
-          <h2 class="section-heading">{section.title}</h2>
-          {section.paragraphs.map((paragraph) => (
-            <p><InlineText text={paragraph} /></p>
-          ))}
-        </div>
-        {section.visual === 'repoMap' && <RepoMap locale={locale} />}
-        {section.visual === 'projectMap' && <ProjectMap locale={locale} />}
-        {section.visual === 'syncPipeline' && <SyncPipeline locale={locale} />}
-        {section.visual === 'commandFlow' && <CommandFlow locale={locale} />}
-        {section.film && <CodeDemo sceneId={section.film} locale={locale} />}
-      </section>
-    ))}
 
     <section class="faq" aria-labelledby="faq-heading">
       <div class="prose-col">

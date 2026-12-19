@@ -2,6 +2,8 @@
    Agear site — single stylesheet, zero framework, light/dark tokens.
    ========================================================================== */
 
+@import './demos.css';
+
 :root {
   color-scheme: light;
 
@@ -349,7 +351,7 @@ code {
    -------------------------------------------------------------------------- */
 
 .page-container {
-  max-width: 928px;
+  max-width: 1088px;
   margin: 0 auto;
   padding: 0 24px;
 }

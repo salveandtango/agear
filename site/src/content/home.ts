@@ -38,7 +38,14 @@ export interface SectionCopy {
   title: string;
   paragraphs: string[];
   film?: string;
-  visual?: 'repoMap' | 'projectMap' | 'syncPipeline' | 'commandFlow';
+  visual?:
+    | 'secretsDemo'
+    | 'syncDemo'
+    | 'tuiConflictDemo'
+    | 'repoMap'
+    | 'projectMap'
+    | 'syncPipeline'
+    | 'commandFlow';
 }
 
 export interface HomeCopy {
@@ -82,7 +89,7 @@ const EN: HomeCopy = {
     installNoteAfter: ' · Requires Node.js >= 20 & Git · Zero dependencies',
     arch: `Your Git Repo (skills / extensions / projects)
        │
-       ├── Mac · Linux · Any Machine
+       ├── Mac · Linux · Windows
        ▼
 Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
   },
@@ -100,17 +107,34 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
   sections: [
     {
       id: 'credentials',
-      title: 'Per-skill credentials, handled end to end',
-      film: 'credentials',
+      title: 'Per-skill isolated credentials, never in Git',
+      visual: 'secretsDemo',
       paragraphs: [
-        'Each skill declares the environment variables it needs—names only, safe to commit. Before anything is committed, adopted, or merged, Agear scans for `.env` files, raw tokens, and private keys and blocks the sync.',
-        'Real values stay in a local `0600` file on each machine, never in Git. `agear run --skill deploy -- ./deploy-check.sh` injects only the variables that skill declared, and only into that child process; your script just reads standard environment variables.',
+        'Each skill declares only the variable names it needs in `env-profiles.json`—safe to commit and share across machines. Real values stay in your local `~/.config/agear/secrets.env` (`0600`) file and are never uploaded. Dropping a `.env` file or plaintext password into a skill directory triggers a pre-commit block (`exit 3`).',
+        'Run `agear run --skill db-report -- ./query.sh` to inject only `DB_USER` and `DB_PASSWORD` into that child process; `ssh-health` receives only `SSH_HOST` and `SSH_PASSWORD`, and neither process can see the other’s secrets. On a second machine like Mac Studio, Agear lists the missing variable names so you can run `agear env setup` once.',
+      ],
+    },
+    {
+      id: 'sync',
+      title: 'Diff-first sync, from local scan straight to GitHub',
+      visual: 'syncDemo',
+      paragraphs: [
+        'One command runs the full chain: adopt new skills, harvest one-sided project edits, scan every outgoing file calmly for secrets, commit and merge with `diff3`, and push straight up to GitHub. Switch scenarios below to compare a clean sync, a blocked `.env` leak, and a merge conflict.',
+        'As soon as the push succeeds, your local terminal returns `exit 0`—no waiting around for another machine. When you switch to Mac Studio later, run `agear sync` along the dashed path to align every installed tool.',
+      ],
+    },
+    {
+      id: 'resolve',
+      title: 'Resolve merge conflicts right inside the TUI',
+      visual: 'tuiConflictDemo',
+      paragraphs: [
+        'When both machines edit the same skill, `agear sync` pauses safely at `MERGE_HEAD` and opens a flat, keyboard-first conflict resolver inside the terminal. Drill into each file, compare Local and Remote hunk by hunk, pick `[1]`, `[2]`, `[3]`, or edit inline with `[e]`—every save validates for leftover conflict markers and plaintext secrets before staging.',
+        'Click any row below, focus the terminal to use `↑/↓`, `Enter`, `1`/`2`/`3`/`e`, and `Esc`, or select “Guided Walkthrough” to watch the whole flow from the dashboard to commit and push.',
       ],
     },
     {
       id: 'machines',
       title: 'One setup across every machine and tool',
-      film: 'machines',
       visual: 'repoMap',
       paragraphs: [
         'Point Agear at a Git repo you own. `agear init` detects the coding agents installed on the machine and links shared skills, extensions, and bound projects into each tool’s directory.',
@@ -120,7 +144,6 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
     {
       id: 'projects',
       title: 'Project-level skills, bound to the repo',
-      film: 'projects',
       visual: 'projectMap',
       paragraphs: [
         'Bind a local repository with `agear project add .`. Agear detects its skill directories (`.agents/skills`, `.claude/skills`, `.opencode/skills`, `.cursor/skills`), imports existing skills into `projects/<name>/skills/` in your sync repo, and projects them back into the workspace as copies.',
@@ -128,14 +151,12 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
       ],
     },
     {
-      id: 'sync',
-      title: 'Diff-first sync that respects your edits and deletes',
-      film: 'sync',
+      id: 'pipeline',
+      title: 'Guard rails when sync needs your decision',
       visual: 'syncPipeline',
       paragraphs: [
-        'New skills in managed directories are adopted automatically, upstream updates skip locally edited skills, and deleted skills never silently resurrect. Conflicts and local deletions pause with a clear diff.',
-        'In the TUI, selecting sync shows an immediate loading state and then one complete preview with the code diff. Press Enter once to commit, merge, push, and apply; press Esc to cancel without side effects.',
-        'Under the hood, `agear sync` runs one pipeline: adopt new skills → harvest project edits → secret scan → commit → fetch and merge → push → apply. If a merge conflict, a local deletion, or a locally modified upstream skill needs a decision, it stops with a clear diff and an exit code instead of guessing.',
+        'New skills in managed directories are adopted automatically, upstream updates skip locally edited skills, and deleted skills never silently resurrect.',
+        'Whenever a merge conflict, a local deletion, or a locally modified upstream skill needs judgment, Agear stops with a clear diff and a semantic exit code instead of guessing.',
       ],
     },
     {
@@ -148,11 +169,11 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
     },
     {
       id: 'agents',
-      title: 'An interactive TUI for you, a strict JSON contract for agents',
+      title: 'A strict JSON contract for AI agents',
       film: 'agents',
       paragraphs: [
-        'Use the interactive dashboard at the keyboard: two-step setup on a fresh machine, searchable browsing, and preview-before-confirm for every mutating action.',
-        'When an AI agent calls Agear, core commands return versioned `-j` JSON (`schema_version: 1`) with semantic exit codes and never block on terminal prompts. `agear env check --skill deploy -j` reports missing variable names without ever returning their values.',
+        'When an AI agent calls Agear, core commands return versioned `-j` JSON (`schema_version: 1`) with semantic exit codes and never block on terminal prompts.',
+        '`agear env check --skill db-report -j` reports missing variable names (`DB_USER`, `DB_PASSWORD`) and the exact setup command without ever returning secret values.',
       ],
     },
   ],
@@ -201,7 +222,7 @@ const ZH: HomeCopy = {
     installNoteAfter: ' · 需要 Node.js >= 20 与 Git · 零外部依赖',
     arch: `你的 Git 仓库（skills / extensions / projects）
        │
-       ├── Mac · Linux · 多台机器
+       ├── Mac · Linux · Windows
        ▼
 Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
   },
@@ -219,17 +240,34 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
   sections: [
     {
       id: 'credentials',
-      title: '每个 Skill 独立的凭证管理',
-      film: 'credentials',
+      title: '每个 Skill 独立隔离凭证，密码永不进 Git',
+      visual: 'secretsDemo',
       paragraphs: [
-        '每个 Skill 只声明自己需要哪些环境变量名——仓库里只有名字，可以放心提交。在提交、自动纳入和解决冲突前，Agear 会自动扫描并拦截 `.env`、明文 Token 与私钥。',
-        '真实值只保存在每台机器本地的 `0600` 文件里，永不进 Git。运行 `agear run --skill deploy -- ./deploy-check.sh` 时，只把该 Skill 声明的变量注入这一次子进程；脚本照常读标准环境变量即可。',
+        '每个 Skill 只在 `env-profiles.json` 里声明变量名，放心提交并随仓库同步；真实值只存在本机 `~/.config/agear/secrets.env`（`0600`），与 GitHub 物理隔离。误放 `.env` 或明文密码时，提交前会被直接拦下（`exit 3`）。',
+        '运行 `agear run --skill db-report -- ./query.sh` 时，只给这个子进程注入 `DB_USER` 和 `DB_PASSWORD`；`ssh-health` 只拿到 `SSH_HOST` 和 `SSH_PASSWORD`，彼此互不可见。换到 Mac Studio 等新电脑时，Agear 会列出缺失的变量名，执行一次 `agear env setup` 即可补齐。',
+      ],
+    },
+    {
+      id: 'sync',
+      title: '先扫描再同步，一条链路直推 GitHub',
+      visual: 'syncDemo',
+      paragraphs: [
+        '一条 `agear sync` 串联整条流程：纳入新技能、回采项目改动、提交前逐项做敏感扫描、本地提交并与远端 `diff3` 合并，然后直推顶部 GitHub。你可以直接切换三种场景，看清正常同步、拦下 `.env` 密钥和合并冲突各自怎么走。',
+        '推送完成后本机终端立刻返回 `exit 0`，不用等待其他电脑同步。下次切到 Mac Studio 时，再沿着虚线按需执行一次 `agear sync` 对齐全部工具。',
+      ],
+    },
+    {
+      id: 'resolve',
+      title: '合并冲突不离终端，在 TUI 里逐块解决',
+      visual: 'tuiConflictDemo',
+      paragraphs: [
+        '两台电脑改到同一处时，`agear sync` 会停在 `MERGE_HEAD`，直接打开极简键盘交互的嵌套冲突解决器。进入冲突文件逐块对比 Local 和 Remote，按 `[1]` / `[2]` / `[3]` 选择或用 `[e]` 行内编辑；保存前自动检查冲突标记与明文密钥，暂存后自动返回文件列表。',
+        '直接点击下面终端里的任意行，或聚焦终端后用 `↑/↓`、`Enter`、`1`/`2`/`3`/`e` 和 `Esc` 操作；也可以点「从主面板完整演练」，从主面板一路走到提交并推送。',
       ],
     },
     {
       id: 'machines',
       title: '所有机器和工具，共用同一份配置',
-      film: 'machines',
       visual: 'repoMap',
       paragraphs: [
         '指定一个归你所有的 Git 仓库，`agear init` 会识别本机安装的编码 Agent，把共享 Skills、各工具扩展和绑定项目链接到对应目录。',
@@ -239,7 +277,6 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
     {
       id: 'projects',
       title: '项目级 Skill，跟随仓库双向管理',
-      film: 'projects',
       visual: 'projectMap',
       paragraphs: [
         '用 `agear project add .` 绑定本地项目。Agear 会自动识别项目里的技能目录（`.agents/skills`、`.claude/skills`、`.opencode/skills`、`.cursor/skills`），把已有技能导入同步仓库的 `projects/<name>/skills/`，再以副本投影回项目工作区。',
@@ -247,14 +284,12 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
       ],
     },
     {
-      id: 'sync',
-      title: '改动和删除，先看清 Diff 再同步',
-      film: 'sync',
+      id: 'pipeline',
+      title: '需要决定时，sync 会停下来等你确认',
       visual: 'syncPipeline',
       paragraphs: [
-        '受管目录中的新技能会自动纳入，上游更新会跳过你改过的版本，删掉的技能不会静默复活；跨机器冲突和本地删除会暂停并展示清晰 diff。',
-        '在交互面板里选中 sync，会立刻出现 Loading，随后只展示一次包含完整 code diff 的预览：按 Enter 一次即提交、合并、推送并在本机应用；按 Esc 取消且无副作用。',
-        '`agear sync` 背后只有一条流水线：自动纳入新技能 → 回采项目改动 → 密钥扫描 → 提交 → 拉取合并 → 推送 → 应用到本机。遇到合并冲突、本地删除或上游技能有本地修改时，它不会擅自决定，而是停在清晰的 diff 和退出码上等你确认。',
+        '受管目录中的新技能会自动纳入，上游更新会跳过你改过的版本，删掉的技能不会静默复活。',
+        '遇到合并冲突、本地删除或上游技能有本地修改时，它不会擅自猜答案，而是停在清晰的 diff 和退出码上等你决定。',
       ],
     },
     {
@@ -267,11 +302,11 @@ Claude Code · Codex · Cursor · OpenCode · OMP · Pi · DSH-TUI · OpenClaw`,
     },
     {
       id: 'agents',
-      title: '人用交互面板，Agent 用结构化协议',
+      title: '交给 Agent 调用的结构化协议',
       film: 'agents',
       paragraphs: [
-        '自己操作时用交互式 TUI：新机器两步引导、可搜索浏览、所有写操作先预览再确认。',
-        '交给 AI Agent 调用时，核心命令返回带版本的 `-j` JSON（`schema_version: 1`）与语义化退出码，且永不阻塞在终端提示上；`agear env check --skill deploy -j` 只报告缺失的变量名，绝不回显密钥值。',
+        '交给 AI Agent 调用时，核心命令返回带版本的 `-j` JSON（`schema_version: 1`）与语义化退出码，永不卡在终端确认提示上。',
+        '`agear env check --skill db-report -j` 只报告缺失的变量名（`DB_USER`、`DB_PASSWORD`）和录入命令，绝不回显密钥值。',
       ],
     },
   ],
