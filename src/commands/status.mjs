@@ -25,7 +25,7 @@ import { getKnownUpstreamUpdates, refreshUpstreamUpdateCache } from '../core/ups
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { safeRealpath } from '../hosts/common.mjs';
 import { auditBoundProjects, inspectProjects } from '../hosts/projects.mjs';
-import { auditLocalSkills, inspectSkills } from '../hosts/skills.mjs';
+import { auditLocalSkills, inspectSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 
 function detectCurrentProject(cfg, projectReports, projectAudit, cwd = process.cwd()) {
   const bindings = cfg.projects ?? {};
@@ -190,8 +190,8 @@ export async function runStatus(opts = {}) {
 
   const ledger = loadApplied();
   const skills = inspectSkills(cfg.repoPath, ledger, cfg.skillTargets);
-  const audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, { ignoredSkills: cfg.ignoredSkills });
-  const adoptPlan = planAdoption(cfg.repoPath, cfg);
+  const audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, { ignoredSkills: cfg.ignoredSkills, recordedSkills: ledger.skills });
+  const adoptPlan = planAdoption(cfg.repoPath, cfg, { ledger });
   const adoptItems = [...adoptPlan.global, ...adoptPlan.projects];
   const deletionPlan = planLocalDeletions(cfg.repoPath, cfg, ledger);
   const deletedItems = [...deletionPlan.global, ...deletionPlan.projects];
@@ -279,6 +279,7 @@ export async function runStatus(opts = {}) {
   const skillSummary = [
     style.ok(`${countBy(skills, 'synced')} synced`),
     countBy(skills, 'needs-link') ? style.cyan(`${countBy(skills, 'needs-link')} to link`) : null,
+    countBy(skills, 'needs-copy-update') ? style.cyan(`${countBy(skills, 'needs-copy-update')} to refresh`) : null,
     countBy(skills, 'updated') ? style.cyan(`${countBy(skills, 'updated')} updated`) : null,
     countBy(skills, 'adoptable') ? style.yellow(`${countBy(skills, 'adoptable')} adoptable`) : null,
     countBy(skills, 'legacy-managed') ? style.yellow(`${countBy(skills, 'legacy-managed')} legacy-v1`) : null,
@@ -347,14 +348,15 @@ export async function runStatus(opts = {}) {
     }
   }
 
-  if (audit.untrackedSkills.length || audit.invalidEntries.length) {
+  const uniqueUntracked = uniqueUntrackedSkills(audit.untrackedSkills);
+  if (uniqueUntracked.length || audit.invalidEntries.length) {
     lines.push('', section('Local skills audit:'));
-    if (audit.untrackedSkills.length) {
-      const sample = formatSampleList(audit.untrackedSkills, 5, s => style.bold(s.id), {
+    if (uniqueUntracked.length) {
+      const sample = formatSampleList(uniqueUntracked, 5, s => style.bold(s.id), {
         separator: style.dim(', '),
         dimMore: true,
       });
-      lines.push(`  ${icon.warn()} ${style.yellow(`Untracked local skills (${audit.untrackedSkills.length}):`)} ${sample}`);
+      lines.push(`  ${icon.warn()} ${style.yellow(`Untracked local skills (${uniqueUntracked.length}):`)} ${sample}`);
       lines.push(`    ${style.dim('The next')} ${style.cmd('agear sync')} ${style.dim('adopts them automatically; keep one out with')} ${style.cmd('agear ignore <id>')}`);
     }
     if (audit.invalidEntries.length) {
@@ -444,7 +446,7 @@ export async function runStatus(opts = {}) {
       ? `Run ${style.cmd('agear sync')} to harvest local project edits, pull/merge, push, and apply changes.`
       : `Run ${style.cmd('agear sync')} to pull, merge, push, and apply changes.`;
     lines.push(callout('Next', [msg, ...(adoptItems.length ? [`It will also adopt ${adoptItems.length} new skill(s).`] : [])], 'info'));
-  } else if (skills.some(s => ['needs-link', 'stale-removed'].includes(s.status)) ||
+  } else if (skills.some(s => ['needs-link', 'needs-copy-update', 'stale-removed'].includes(s.status)) ||
       Object.values(hostReports).some(list => list.some(i => ['needs-install', 'needs-relink', 'needs-refresh', 'stale-removed'].includes(i.status))) ||
       projectNeedsApply) {
     lines.push(callout('Next', [`Run ${style.cmd('agear apply')} to project skills, extensions, and bound projects.`], 'info'));
@@ -501,7 +503,7 @@ export async function runStatus(opts = {}) {
           ? `Adopt ${adoptItems.length} new skill(s)`
           : 'Sync local and remote changes',
       });
-    } else if (projectNeedsApply || skills.some(s => ['needs-link', 'stale-removed'].includes(s.status))) {
+    } else if (projectNeedsApply || skills.some(s => ['needs-link', 'needs-copy-update', 'stale-removed'].includes(s.status))) {
       nextActions.push({ command: 'agear apply', reason: 'Project repo assets locally' });
     }
     const jsonPayload = jsonEnvelope(

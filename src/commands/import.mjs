@@ -153,7 +153,7 @@ export function runImport(args, opts = {}) {
       const ledger = loadApplied();
       const applied = applySkills(cfg.repoPath, ledger, { adopt: true, migrateLegacy: true, prune: false, targets: cfg.skillTargets });
       saveApplied({ ...ledger, skills: applied.nextSkills });
-      const linkedCount = applied.actions.filter(a => ['link', 'adopt-link', 'migrate-link'].includes(a.action)).length;
+      const linkedCount = applied.actions.filter(a => ['link', 'adopt-link', 'migrate-link', 'copy', 'adopt-copy'].includes(a.action)).length;
       lines.push(`${icon.ok()} ${style.green(`Linked ${linkedCount} skill link(s)`)} ${style.dim(`across ${cfg.skillTargets.join(', ')} to the Git workspace.`)}`);
     }
     lines.push('', callout('Next steps', [

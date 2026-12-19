@@ -1,0 +1,510 @@
+import assert from 'node:assert/strict';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { runCli } from '../src/cli.mjs';
+import { planAdoption } from '../src/core/adopt.mjs';
+import { saveApplied } from '../src/core/config.mjs';
+import { directoryHash } from '../src/core/safety.mjs';
+import * as ompProjector from '../src/hosts/omp.mjs';
+import {
+  createDirectoryLink,
+  linkMatchesTarget,
+  normalizeLinkTarget,
+  removeEntrySync,
+  removeLinkSync,
+  samePath,
+} from '../src/hosts/links.mjs';
+import {
+  adoptDirectoryAsSymlink,
+  applySkills,
+  auditLocalSkills,
+  inspectSkills,
+  uniqueUntrackedSkills,
+} from '../src/hosts/skills.mjs';
+
+const SKILL_MD = '---\nname: demo\n---\n# Demo\n';
+
+function writeSkill(repoDir, id, content = SKILL_MD) {
+  const dir = join(repoDir, 'skills', id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'SKILL.md'), content, 'utf8');
+  return dir;
+}
+
+function withIsolatedEnv(t, overrides) {
+  const keys = [
+    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME',
+    'AGEAR_REPO', 'AGEAR_SKILLS_DIR', 'AGEAR_SECRETS_FILE',
+    'PI_CODING_AGENT_DIR', 'DSH_HOME', 'CODEX_HOME', 'OPENCODE_CONFIG_DIR',
+    'OMP_BIN', 'PI_BIN', 'DSH_BIN', 'CODEX_BIN', 'OPENCODE_BIN',
+  ];
+  const prev = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+  for (const k of keys) {
+    if (overrides[k] === undefined) delete process.env[k];
+    else process.env[k] = overrides[k];
+  }
+  t.after(() => {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+}
+
+test('createDirectoryLink prefers absolute Windows junctions and leaves POSIX symlinks unchanged', () => {
+  const calls = [];
+  const fakeSymlink = (...args) => calls.push(args);
+  const resolved = createDirectoryLink('relative/skills/demo', '/tmp/agear-link', { platform: 'win32', symlinkSyncImpl: fakeSymlink });
+  assert.equal(resolved, 'junction');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][2], 'junction');
+  assert.equal(calls[0][1], '/tmp/agear-link');
+  assert.ok(isAbsolute(calls[0][0]), 'junction target must be absolute');
+
+  calls.length = 0;
+  const posix = createDirectoryLink('/repo/skills/demo', '/home/u/.agents/skills/demo', { platform: 'linux', symlinkSyncImpl: fakeSymlink });
+  assert.equal(posix, 'symlink');
+  assert.deepEqual(calls[0], ['/repo/skills/demo', '/home/u/.agents/skills/demo']);
+});
+
+test('link target normalization handles Windows NT prefixes and case-insensitive matching', () => {
+  const linkPath = '/tmp/skills/demo';
+  assert.equal(normalizeLinkTarget(`\\\\?\\${linkPath}`, linkPath, { platform: 'win32' }), resolve(linkPath));
+  assert.equal(normalizeLinkTarget(`\\??\\${linkPath}`, linkPath, { platform: 'win32' }), resolve(linkPath));
+  assert.equal(samePath('/Users/Foo/Skill', '/users/foo/skill', { platform: 'win32' }), true);
+  assert.equal(samePath('/Users/Foo/Skill', '/users/foo/skill', { platform: 'linux' }), false);
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-win-linkmatch-')));
+  try {
+    const target = join(root, 'target');
+    mkdirSync(target, { recursive: true });
+    const link = join(root, 'link');
+    symlinkSync(target, link);
+    assert.equal(linkMatchesTarget(link, [target], { platform: 'win32' }), true);
+    assert.equal(linkMatchesTarget(link, [join(root, 'other')], { platform: 'win32' }), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('removeLinkSync/removeEntrySync remove Windows-style junctions without touching targets', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-win-remove-')));
+  try {
+    const target = join(root, 'target');
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, 'keep.txt'), 'keep', 'utf8');
+
+    const link = join(root, 'link');
+    symlinkSync(target, link);
+    removeLinkSync(link, { platform: 'win32' });
+    assert.equal(existsSync(link), false);
+    assert.equal(readFileSync(join(target, 'keep.txt'), 'utf8'), 'keep');
+
+    const link2 = join(root, 'link2');
+    symlinkSync(target, link2);
+    removeEntrySync(link2, { platform: 'win32' });
+    assert.equal(existsSync(link2), false);
+    assert.equal(existsSync(join(target, 'keep.txt')), true);
+
+    // rmdir may report ENOENT for file symlinks on Windows; unlink must still run.
+    const calls = [];
+    removeLinkSync('/fake', {
+      platform: 'win32',
+      fsOps: {
+        rmdirSync() {
+          const err = new Error('not found');
+          err.code = 'ENOENT';
+          throw err;
+        },
+        unlinkSync(p) {
+          calls.push(p);
+        },
+      },
+    });
+    assert.deepEqual(calls, ['/fake']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('win32 skill projection uses junctions, recognizes existing junctions, migrates links, and prunes safely', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-win-junction-')));
+  withIsolatedEnv(t, {
+    HOME: join(root, 'home'),
+    XDG_CONFIG_HOME: join(root, 'config'),
+    XDG_STATE_HOME: join(root, 'state'),
+  });
+  try {
+    const repoDir = join(root, 'repo');
+    const targetDir = join(root, 'home', '.agents', 'skills');
+    mkdirSync(targetDir, { recursive: true });
+    const repoSkill = writeSkill(repoDir, 'demo');
+
+    const captured = [];
+    const linkOps = {
+      createLink: (target, linkPath, opts) => createDirectoryLink(target, linkPath, {
+        platform: opts.platform,
+        symlinkSyncImpl: (...args) => {
+          captured.push(args);
+          return symlinkSync(...args);
+        },
+      }),
+    };
+
+    const first = applySkills(repoDir, { version: 1, skills: {} }, {
+      targets: [targetDir],
+      platform: 'win32',
+      linkOps,
+    });
+    const linkPath = join(targetDir, 'demo');
+    assert.equal(first.actions.length, 1);
+    assert.equal(first.actions[0].action, 'link');
+    assert.equal(captured.at(-1)[2], 'junction');
+    assert.ok(isAbsolute(captured.at(-1)[0]));
+    assert.equal(lstatSync(linkPath).isSymbolicLink(), true);
+    assert.equal(readlinkSync(linkPath), repoSkill);
+    assert.equal(first.nextSkills[targetDir].demo.mode, undefined);
+    assert.equal(first.nextSkills[targetDir].demo.target, repoSkill);
+
+    const inspected = inspectSkills(repoDir, { skills: first.nextSkills }, [targetDir], { platform: 'win32' });
+    assert.equal(inspected.length, 1);
+    assert.equal(inspected[0].status, 'synced');
+    assert.equal(inspected[0].managedMode, 'link');
+
+    const again = applySkills(repoDir, { skills: first.nextSkills }, {
+      targets: [targetDir],
+      platform: 'win32',
+      linkOps,
+    });
+    assert.deepEqual(again.actions, []);
+
+    // Legacy v1 cloud link migration replaces the existing link with a junction.
+    const cloudTree = join(root, 'state', 'agear', 'cloud', 'versions', 'skill', 'migrate-me', 'hash', 'tree');
+    mkdirSync(cloudTree, { recursive: true });
+    writeFileSync(join(cloudTree, 'SKILL.md'), '---\nname: migrate-me\n---\n# Old\n', 'utf8');
+    writeSkill(repoDir, 'migrate-me', '---\nname: migrate-me\n---\n# New repo\n');
+    const legacyLink = join(targetDir, 'migrate-me');
+    symlinkSync(cloudTree, legacyLink);
+    const migrated = applySkills(repoDir, { skills: first.nextSkills }, {
+      targets: [targetDir],
+      platform: 'win32',
+      linkOps,
+      migrateLegacy: true,
+    });
+    assert.match(migrated.actions.map(a => a.action).join(','), /migrate-link/);
+    assert.equal(readlinkSync(legacyLink), join(repoDir, 'skills', 'migrate-me'));
+    assert.equal(existsSync(cloudTree), true);
+
+    // Removing the repo skill prunes the existing junctions without touching other dirs.
+    rmSync(join(repoDir, 'skills', 'demo'), { recursive: true, force: true });
+    rmSync(join(repoDir, 'skills', 'migrate-me'), { recursive: true, force: true });
+    const pruned = applySkills(repoDir, { skills: migrated.nextSkills }, {
+      targets: [targetDir],
+      platform: 'win32',
+      linkOps,
+    });
+    assert.equal(pruned.actions.filter(a => a.action === 'unlink').length, 2);
+    assert.equal(existsSync(linkPath), false);
+    assert.equal(existsSync(legacyLink), false);
+    assert.deepEqual(pruned.nextSkills[targetDir], {});
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('win32 junction failure falls back to a managed copy that is idempotent, updated, protected, pruned, and not re-adopted', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-win-copy-fallback-')));
+  try {
+    const repoDir = join(root, 'repo');
+    const targetDir = join(root, 'home', '.agents', 'skills');
+    mkdirSync(targetDir, { recursive: true });
+    writeSkill(repoDir, 'demo', SKILL_MD);
+    let linkAttempts = 0;
+    const linkOps = {
+      createLink() {
+        linkAttempts += 1;
+        const err = new Error('operation not permitted, symlink');
+        err.code = 'EPERM';
+        throw err;
+      },
+    };
+    const entryPath = join(targetDir, 'demo');
+
+    const first = applySkills(repoDir, { version: 1, skills: {} }, {
+      targets: [targetDir],
+      platform: 'win32',
+      linkOps,
+    });
+    assert.equal(linkAttempts, 1);
+    assert.equal(first.actions.length, 1);
+    assert.equal(first.actions[0].action, 'copy');
+    assert.equal(first.actions[0].fallback, 'copy');
+    assert.match(first.actions[0].hint, /junction unavailable/);
+    assert.equal(lstatSync(entryPath).isDirectory(), true);
+    assert.equal(lstatSync(entryPath).isSymbolicLink(), false);
+    assert.equal(readFileSync(join(entryPath, 'SKILL.md'), 'utf8'), SKILL_MD);
+    assert.equal(first.nextSkills[targetDir].demo.mode, 'copy');
+    assert.equal(first.nextSkills[targetDir].demo.treeHash, first.inspected[0].treeHash);
+
+    // Repeating apply is a no-op and does not retry links or rewrite the copy.
+    const second = applySkills(repoDir, { skills: first.nextSkills }, {
+      targets: [targetDir],
+      platform: 'win32',
+      linkOps,
+    });
+    assert.deepEqual(second.actions, []);
+    assert.equal(linkAttempts, 1);
+    assert.equal(second.nextSkills[targetDir].demo.mode, 'copy');
+
+    // Repo update refreshes an unmodified managed copy without using junction creation.
+    writeFileSync(join(repoDir, 'skills', 'demo', 'SKILL.md'), '---\nname: demo\n---\n# Demo v2\n', 'utf8');
+    const third = applySkills(repoDir, { skills: second.nextSkills }, {
+      targets: [targetDir],
+      platform: 'win32',
+      linkOps,
+    });
+    assert.equal(third.actions.length, 1);
+    assert.equal(third.actions[0].action, 'updated');
+    assert.match(third.actions[0].hint, /managed copy refreshed/);
+    assert.equal(readFileSync(join(entryPath, 'SKILL.md'), 'utf8'), '---\nname: demo\n---\n# Demo v2\n');
+    assert.equal(third.nextSkills[targetDir].demo.mode, 'copy');
+    assert.equal(linkAttempts, 1);
+
+    // Local edits to a managed copy are protected as conflicts, never silently overwritten or deleted.
+    writeFileSync(join(entryPath, 'SKILL.md'), '---\nname: demo\n---\n# Local edit\n', 'utf8');
+    const fourth = applySkills(repoDir, { skills: third.nextSkills }, {
+      targets: [targetDir],
+      platform: 'win32',
+      linkOps,
+    });
+    assert.equal(fourth.actions.length, 1);
+    assert.equal(fourth.actions[0].action, 'conflict');
+    assert.match(fourth.actions[0].hint, /Local edits in managed copy/);
+    assert.equal(readFileSync(join(entryPath, 'SKILL.md'), 'utf8'), '---\nname: demo\n---\n# Local edit\n');
+    assert.equal(fourth.nextSkills[targetDir].demo.mode, 'copy');
+
+    // Unmodified managed copies of repo-removed skills are hidden from local-skill audits and pruned.
+    writeSkill(repoDir, 'clean-copy', '---\nname: clean-copy\n---\n# Clean\n');
+    const cleanFirst = applySkills(repoDir, { skills: fourth.nextSkills }, {
+      targets: [targetDir],
+      platform: 'win32',
+      linkOps,
+    });
+    const cleanAction = cleanFirst.actions.find(a => a.id === 'clean-copy');
+    assert.ok(cleanAction, 'clean-copy projected');
+    assert.equal(cleanAction.action, 'copy');
+    assert.equal(cleanFirst.nextSkills[targetDir]['clean-copy'].mode, 'copy');
+
+    rmSync(join(repoDir, 'skills', 'clean-copy'), { recursive: true, force: true });
+    const audit = auditLocalSkills(repoDir, [targetDir], { recordedSkills: cleanFirst.nextSkills });
+    assert.equal(audit.untrackedSkills.some(s => s.id === 'clean-copy'), false);
+
+    const pruned = applySkills(repoDir, { skills: cleanFirst.nextSkills }, {
+      targets: [targetDir],
+      platform: 'win32',
+      linkOps,
+    });
+    assert.equal(pruned.actions.some(a => a.id === 'clean-copy' && a.action === 'unlink'), true);
+    assert.equal(existsSync(join(targetDir, 'clean-copy')), false);
+    assert.equal(pruned.nextSkills[targetDir]['clean-copy'], undefined);
+    assert.equal(existsSync(entryPath), true, 'other managed copy untouched');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('win32 adopt falls back to keeping the identical directory as a managed copy', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-win-adopt-fallback-')));
+  try {
+    const repoDir = join(root, 'repo');
+    const targetDir = join(root, 'home', '.agents', 'skills');
+    const localDir = join(targetDir, 'demo');
+    mkdirSync(localDir, { recursive: true });
+    writeFileSync(join(localDir, 'SKILL.md'), SKILL_MD, 'utf8');
+    writeSkill(repoDir, 'demo', SKILL_MD);
+    const direct = adoptDirectoryAsSymlink(join(repoDir, 'skills', 'demo'), localDir, directoryHash(join(repoDir, 'skills', 'demo')), {
+      platform: 'win32',
+      createLink() {
+        const err = new Error('operation not permitted');
+        err.code = 'EPERM';
+        throw err;
+      },
+    });
+    assert.equal(direct.mode, 'copy');
+    assert.equal(lstatSync(localDir).isSymbolicLink(), false);
+
+    const result = applySkills(repoDir, { version: 1, skills: {} }, {
+      adopt: true,
+      targets: [targetDir],
+      platform: 'win32',
+      linkOps: {
+        createLink() {
+          const err = new Error('operation not permitted');
+          err.code = 'EPERM';
+          throw err;
+        },
+      },
+    });
+    assert.equal(result.actions.length, 1);
+    assert.equal(result.actions[0].action, 'adopt-copy');
+    assert.equal(result.actions[0].fallback, 'copy');
+    assert.equal(result.nextSkills[targetDir].demo.mode, 'copy');
+    assert.equal(lstatSync(localDir).isSymbolicLink(), false);
+    assert.equal(readFileSync(join(localDir, 'SKILL.md'), 'utf8'), SKILL_MD);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('init deduplicates the same untracked skill found in multiple skillTargets while still surfacing adopt conflicts', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-init-dedupe-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const agentsSkills = join(home, '.agents', 'skills');
+  const claudeSkills = join(home, '.claude', 'skills');
+  mkdirSync(join(agentsSkills, 'dup-skill'), { recursive: true });
+  writeFileSync(join(agentsSkills, 'dup-skill', 'SKILL.md'), '---\nname: dup-skill\n---\n# Dup\n', 'utf8');
+  mkdirSync(join(claudeSkills, 'dup-skill'), { recursive: true });
+  writeFileSync(join(claudeSkills, 'dup-skill', 'SKILL.md'), '---\nname: dup-skill\n---\n# Dup\n', 'utf8');
+  mkdirSync(join(agentsSkills, 'other-skill'), { recursive: true });
+  writeFileSync(join(agentsSkills, 'other-skill', 'SKILL.md'), '---\nname: other-skill\n---\n# Other\n', 'utf8');
+  // Same id with different content in another target still produces an adopt conflict.
+  mkdirSync(join(claudeSkills, 'conflict-skill'), { recursive: true });
+  writeFileSync(join(claudeSkills, 'conflict-skill', 'SKILL.md'), '---\nname: conflict-skill\n---\n# A\n', 'utf8');
+  mkdirSync(join(agentsSkills, 'conflict-skill'), { recursive: true });
+  writeFileSync(join(agentsSkills, 'conflict-skill', 'SKILL.md'), '---\nname: conflict-skill\n---\n# B\n', 'utf8');
+
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+
+  const initOut = await runCli(['init']);
+  assert.match(initOut, /Found 3 local skill\(s\) not yet in the sync repo/);
+  assert.equal((initOut.match(/dup-skill/g) ?? []).length, 1, 'dup-skill appears once in the init notice');
+
+  const normalized = uniqueUntrackedSkills([
+    { id: 'dup-skill', targetDir: agentsSkills },
+    { id: 'dup-skill', targetDir: claudeSkills },
+    { id: 'other-skill', targetDir: agentsSkills },
+  ]);
+  assert.deepEqual(normalized.map(s => s.id), ['dup-skill', 'other-skill']);
+  assert.deepEqual(normalized[0].targetDirs, [agentsSkills, claudeSkills]);
+
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  const plan = planAdoption(repo, {
+    skillTargets: [agentsSkills, claudeSkills],
+    ignoredSkills: [],
+    projects: {},
+  }, { ledger: { version: 1, skills: {}, extensions: {}, projects: {} } });
+  assert.deepEqual(plan.conflicts.map(c => c.id), ['conflict-skill']);
+  assert.equal(plan.global.some(g => g.id === 'dup-skill'), true);
+  assert.equal(plan.global.some(g => g.id === 'conflict-skill'), false);
+});
+
+test('OMP agent-dir extension uses win32 junction, falls back to a managed copy, and prunes safely', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-win-omp-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const repoDir = join(root, 'repo');
+  const extDir = join(repoDir, 'extensions', 'omp', 'dir-ext');
+  mkdirSync(extDir, { recursive: true });
+  writeFileSync(join(extDir, 'package.json'), JSON.stringify({ name: 'dir-ext', version: '1.0.0' }), 'utf8');
+  writeFileSync(join(extDir, 'index.ts'), 'export default () => {};\n', 'utf8');
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(root, 'config'),
+    XDG_STATE_HOME: join(root, 'state'),
+  });
+
+  // Junction success path
+  const junctionApplied = ompProjector.apply(repoDir, { version: 1, extensions: {} }, {
+    platform: 'win32',
+    linkOps: { createLink: (target, linkPath, opts) => createDirectoryLink(target, linkPath, { platform: opts.platform }) },
+  });
+  assert.equal(junctionApplied.actions[0].action, 'link-dir');
+  const extLink = join(home, '.omp', 'agent', 'extensions', 'dir-ext');
+  assert.equal(lstatSync(extLink).isSymbolicLink(), true);
+  assert.equal(ompProjector.inspect(repoDir, { extensions: junctionApplied.next }, { platform: 'win32' })[0].status, 'synced');
+
+  // Remove junction and simulate a junction failure -> managed copy fallback
+  removeLinkSync(extLink, { platform: 'win32' });
+  const copyApplied = ompProjector.apply(repoDir, { version: 1, extensions: {} }, {
+    platform: 'win32',
+    linkOps: {
+      createLink() {
+        const err = new Error('operation not permitted');
+        err.code = 'EPERM';
+        throw err;
+      },
+    },
+  });
+  assert.equal(copyApplied.actions[0].action, 'copy-dir');
+  assert.equal(copyApplied.actions[0].fallback, 'copy');
+  assert.equal(copyApplied.next['dir-ext'].linkMode, 'copy');
+  assert.equal(lstatSync(extLink).isDirectory(), true);
+  assert.equal(lstatSync(extLink).isSymbolicLink(), false);
+  assert.equal(ompProjector.inspect(repoDir, { extensions: { omp: copyApplied.next } }, { platform: 'win32' })[0].status, 'synced');
+
+  // Remove repo extension -> prune removes the managed copy
+  rmSync(extDir, { recursive: true, force: true });
+  const pruned = ompProjector.apply(repoDir, { version: 1, extensions: { omp: copyApplied.next } }, { platform: 'win32' });
+  assert.equal(pruned.actions.some(a => a.id === 'dir-ext' && a.action === 'unlink-dir'), true);
+  assert.equal(existsSync(extLink), false);
+  assert.equal(pruned.next['dir-ext'], undefined);
+});
+
+test('remove cleans unmodified Windows managed copies and protects locally modified copies', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-win-remove-copy-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+  await runCli(['init']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  const skillsDir = join(home, '.agents', 'skills');
+  const cleanRepo = writeSkill(repo, 'clean-copy', '---\nname: clean-copy\n---\n# Clean\n');
+  const keepRepo = writeSkill(repo, 'keep-copy', '---\nname: keep-copy\n---\n# Repo\n');
+  const cleanDest = join(skillsDir, 'clean-copy');
+  const keepDest = join(skillsDir, 'keep-copy');
+  mkdirSync(cleanDest, { recursive: true });
+  writeFileSync(join(cleanDest, 'SKILL.md'), '---\nname: clean-copy\n---\n# Clean\n', 'utf8');
+  mkdirSync(keepDest, { recursive: true });
+  writeFileSync(join(keepDest, 'SKILL.md'), '---\nname: keep-copy\n---\n# Local edit\n', 'utf8');
+  saveApplied({
+    version: 1,
+    skills: {
+      [skillsDir]: {
+        'clean-copy': { target: cleanRepo, treeHash: directoryHash(cleanRepo), mode: 'copy' },
+        'keep-copy': { target: keepRepo, treeHash: directoryHash(keepRepo), mode: 'copy' },
+      },
+    },
+    extensions: {},
+    projects: {},
+  });
+
+  const cleanOut = await runCli(['remove', 'clean-copy']);
+  assert.match(cleanOut, /skill\/clean-copy: unlink/);
+  assert.equal(existsSync(cleanDest), false);
+
+  const keepOut = await runCli(['remove', 'keep-copy']);
+  assert.match(keepOut, /Protected unmanaged local entry/);
+  assert.match(keepOut, /locally modified managed copy/);
+  assert.equal(readFileSync(join(keepDest, 'SKILL.md'), 'utf8'), '---\nname: keep-copy\n---\n# Local edit\n');
+});
