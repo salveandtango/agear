@@ -1,11 +1,12 @@
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join, sep } from 'node:path';
-import { isSkillIgnored, saveApplied } from './config.mjs';
+import { isSkillIgnored, loadApplied, saveApplied } from './config.mjs';
 import { createSecretBlockError, directoryHash, IGNORED_DIR_NAMES, loadAllowSecretRules, scanMappedFilesForSecrets } from './safety.mjs';
 import { inheritUpstreamsFromLock } from './upstream.mjs';
 import { copyTreeDereference, safeLstat, safeRealpath } from '../hosts/common.mjs';
+import { removeEntrySync, resolveLinkOps } from '../hosts/links.mjs';
 import { auditProjectSkillsInDir, discoverRepoProjects, resolveProjectSkillTargets } from '../hosts/projects.mjs';
-import { adoptDirectoryAsSymlink, auditLocalSkills, normalizeSkillLedger, replaceSymlinkAtomic } from '../hosts/skills.mjs';
+import { adoptDirectoryAsSymlink, auditLocalSkills, normalizeSkillLedger, projectLinkWithFallback } from '../hosts/skills.mjs';
 
 /**
  * Plan which untracked skills inside agear-managed directories (global skillTargets and bound project
@@ -19,12 +20,13 @@ import { adoptDirectoryAsSymlink, auditLocalSkills, normalizeSkillLedger, replac
  * Skills whose id already exists in the repo are never candidates: identical copies are handled by
  * `apply --adopt` and differing copies stay in the existing conflict flow.
  */
-export function planAdoption(repoDir, cfg, { excludeLabels = null } = {}) {
+export function planAdoption(repoDir, cfg, { excludeLabels = null, ledger = null } = {}) {
   const ignoredList = cfg.ignoredSkills ?? [];
+  const applied = ledger ?? loadApplied();
   const plan = { global: [], projects: [], conflicts: [], skipped: [], ignored: [] };
 
   // ── Global skill targets ──
-  const audit = auditLocalSkills(repoDir, cfg.skillTargets ?? []);
+  const audit = auditLocalSkills(repoDir, cfg.skillTargets ?? [], { recordedSkills: applied?.skills ?? null });
   const byId = new Map();
   for (const u of audit.untrackedSkills) {
     const resolvedPath = safeRealpath(u.path);
@@ -159,8 +161,15 @@ export function assertAdoptionHasNoSecrets(repoDir, plan) {
  * (repo symlink for global targets, ledger-tracked managed copy for project dirs). Also inherits GitHub
  * upstreams from `~/.agents/.skill-lock.json` for adopted global skills.
  */
-export function adoptNewSkills(repoDir, cfg, ledger, { plan = null, lockFile, excludeLabels = null } = {}) {
-  const effectivePlan = plan ?? planAdoption(repoDir, cfg, { excludeLabels });
+export function adoptNewSkills(repoDir, cfg, ledger, {
+  plan = null,
+  lockFile,
+  excludeLabels = null,
+  platform = process.platform,
+  linkOps = {},
+} = {}) {
+  const ops = resolveLinkOps({ platform, ...(linkOps ?? {}) });
+  const effectivePlan = plan ?? planAdoption(repoDir, cfg, { excludeLabels, ledger });
   if (plan && excludeLabels?.size) {
     effectivePlan.global = effectivePlan.global.filter(item => !excludeLabels.has(adoptionLabel(item)));
     effectivePlan.projects = effectivePlan.projects.filter(item => !excludeLabels.has(adoptionLabel(item)));
@@ -168,6 +177,7 @@ export function adoptNewSkills(repoDir, cfg, ledger, { plan = null, lockFile, ex
   assertAdoptionHasNoSecrets(repoDir, effectivePlan);
 
   const adopted = [];
+  const copyFallbacks = [];
   const skipped = [...effectivePlan.skipped];
   const defaultTarget = (cfg.skillTargets ?? [])[0];
   const nextSkills = { ...normalizeSkillLedger(ledger.skills, defaultTarget) };
@@ -190,16 +200,31 @@ export function adoptNewSkills(repoDir, cfg, ledger, { plan = null, lockFile, ex
     }
     const linked = [];
     for (const src of item.realSources) {
-      adoptDirectoryAsSymlink(repoReal, src.path, repoHash);
-      nextSkills[src.targetDir] = { ...(nextSkills[src.targetDir] ?? {}), [item.id]: { target: repoReal, treeHash: repoHash } };
+      const result = adoptDirectoryAsSymlink(repoReal, src.path, repoHash, ops);
+      if (result.mode === 'copy') {
+        nextSkills[src.targetDir] = { ...(nextSkills[src.targetDir] ?? {}), [item.id]: { target: repoReal, treeHash: repoHash, mode: 'copy' } };
+        copyFallbacks.push({ scope: 'global', id: item.id, path: src.path, reason: result.fallbackError?.code || result.fallbackError?.message || 'junction-failed' });
+      } else {
+        nextSkills[src.targetDir] = { ...(nextSkills[src.targetDir] ?? {}), [item.id]: { target: repoReal, treeHash: repoHash } };
+      }
       linked.push(src.path);
     }
     for (const alias of item.aliasSymlinks ?? []) {
       const aliasPath = typeof alias === 'string' ? alias : alias.path;
       const aliasTargetDir = typeof alias === 'string' ? null : alias.targetDir;
-      replaceSymlinkAtomic(repoReal, aliasPath);
+      const aliasProjection = projectLinkWithFallback(repoReal, aliasPath, ops);
+      if (aliasProjection.mode === 'copy') {
+        copyFallbacks.push({ scope: 'global', id: item.id, path: aliasPath, reason: aliasProjection.fallbackError?.code || aliasProjection.fallbackError?.message || 'junction-failed' });
+      }
       if (aliasTargetDir) {
-        nextSkills[aliasTargetDir] = { ...(nextSkills[aliasTargetDir] ?? {}), [item.id]: { target: repoReal, treeHash: repoHash } };
+        nextSkills[aliasTargetDir] = {
+          ...(nextSkills[aliasTargetDir] ?? {}),
+          [item.id]: {
+            target: repoReal,
+            treeHash: repoHash,
+            ...(aliasProjection.mode === 'copy' ? { mode: 'copy' } : {}),
+          },
+        };
       }
       linked.push(aliasPath);
     }
@@ -232,7 +257,7 @@ export function adoptNewSkills(repoDir, cfg, ledger, { plan = null, lockFile, ex
     for (const src of item.sources) {
       if (src.isSymlink) {
         // Project dirs use real in-workspace copies; materialize symlinked copies from the repo.
-        rmSync(src.path, { recursive: true, force: true });
+        removeEntrySync(src.path, ops);
         copyTreeDereference(repoReal, src.path);
       }
       if (directoryHash(src.path) !== repoHash) continue;
@@ -256,5 +281,6 @@ export function adoptNewSkills(repoDir, cfg, ledger, { plan = null, lockFile, ex
     skipped,
     ignored: effectivePlan.ignored,
     upstreams,
+    copyFallbacks,
   };
 }

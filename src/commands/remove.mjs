@@ -7,8 +7,9 @@ import { callout, formatActionTag, icon, style } from '../core/ui.mjs';
 import { loadUpstreams, saveUpstreams } from '../core/upstream.mjs';
 import { discoverHostExtensions, safeLstat, safeRealpath } from '../hosts/common.mjs';
 import { HOST_PROJECTORS } from '../hosts/index.mjs';
+import { isPathWithin, linkMatchesTarget, normalizeLinkTarget, removeEntrySync, removeLinkSync } from '../hosts/links.mjs';
 import { ensureRepoProjectSkillsDir, resolveProjectSkillTargets } from '../hosts/projects.mjs';
-import { normalizeSkillLedger } from '../hosts/skills.mjs';
+import { groupSkillTargets, normalizeSkillLedger } from '../hosts/skills.mjs';
 
 const INSTALLED_EXT_STATUSES = new Set(['synced', 'code-updated', 'needs-relink', 'needs-refresh']);
 
@@ -184,48 +185,51 @@ function removeSkill(cfg, id, { dryRun, envOpts = {} }) {
   // Pre-resolve every target symlink BEFORE unlinking any target so chain symlinks (e.g. ~/.claude/skills/foo -> ~/.agents/skills/foo) resolve reliably.
   const repoSkillReal = safeRealpath(repoSkillDir);
   const repoSkillResolved = resolve(repoSkillDir);
+  const repoSkillHash = directoryHash(repoSkillReal ?? repoSkillDir);
 
   const upstreams = loadUpstreams(cfg.repoPath);
   const upstreamMeta = Object.hasOwn(upstreams.skills, id) ? upstreams.skills[id] : null;
 
   const ledger = loadApplied();
-  const normalizedSkills = normalizeSkillLedger(ledger.skills, cfg.skillTargets[0]);
+  const targetGroups = groupSkillTargets(cfg.skillTargets);
+  const normalizedSkills = normalizeSkillLedger(ledger.skills, targetGroups[0]?.target ?? cfg.skillTargets[0]);
   const nextSkills = { ...normalizedSkills };
 
   const preResolved = [];
-  for (const targetBase of cfg.skillTargets) {
-    const recordedTarget = normalizedSkills[targetBase]?.[id]?.target ?? null;
+  for (const group of targetGroups) {
+    const targetBase = group.target;
+    const memberTargets = [targetBase, ...group.aliases.filter(t => t !== targetBase)];
+    const recordedEntries = memberTargets.map(t => normalizedSkills[t]?.[id]).filter(Boolean);
+    const recordedTargets = recordedEntries
+      .map(r => r?.target)
+      .filter(t => typeof t === 'string' && t.length > 0);
     const linkPath = join(targetBase, id);
     const stat = safeLstat(linkPath);
     if (!stat) {
-      preResolved.push({ targetBase, linkPath, stat: null, recordedTarget });
+      preResolved.push({ targetBase, memberTargets, recordedEntries, linkPath, stat: null });
       continue;
     }
     if (stat.isSymbolicLink()) {
       const rawTarget = readlinkSync(linkPath);
-      const resolvedTarget = safeRealpath(linkPath) ?? resolve(dirname(linkPath), rawTarget);
-      const matchesRepo = (repoSkillReal && resolvedTarget === repoSkillReal)
-        || resolve(dirname(linkPath), rawTarget) === repoSkillResolved
-        || (recordedTarget && (
-          rawTarget === recordedTarget
-          || resolvedTarget === recordedTarget
-          || resolve(dirname(linkPath), rawTarget) === recordedTarget
-        ));
-      preResolved.push({ targetBase, linkPath, stat, isSymlink: true, rawTarget, matchesRepo });
+      const matchesRepo = linkMatchesTarget(
+        linkPath,
+        [repoSkillReal, repoSkillResolved, ...recordedTargets],
+        { rawTarget },
+      );
+      preResolved.push({ targetBase, memberTargets, recordedEntries, linkPath, stat, isSymlink: true, rawTarget, matchesRepo });
     } else {
-      preResolved.push({ targetBase, linkPath, stat, isSymlink: false });
+      preResolved.push({ targetBase, memberTargets, recordedEntries, linkPath, stat, isSymlink: false });
     }
   }
 
   const targetActions = [];
   for (const entry of preResolved) {
-    const nextForTarget = { ...(normalizedSkills[entry.targetBase] ?? {}) };
     if (entry.stat) {
       if (entry.isSymlink) {
         if (entry.matchesRepo) {
           targetActions.push({ action: 'unlink', targetDir: entry.targetBase, path: entry.linkPath });
           if (!dryRun) {
-            rmSync(entry.linkPath, { force: true });
+            removeLinkSync(entry.linkPath);
           }
         } else {
           targetActions.push({
@@ -235,20 +239,53 @@ function removeSkill(cfg, id, { dryRun, envOpts = {} }) {
             hint: `unmanaged symlink points to ${entry.rawTarget}`,
           });
         }
+      } else if (entry.stat.isDirectory()) {
+        const localHash = directoryHash(entry.linkPath);
+        const recordedCopies = entry.recordedEntries.filter(r => r?.mode === 'copy');
+        const isManagedCopy = recordedCopies.some(r => (
+          (r.treeHash && localHash === r.treeHash)
+          || (repoSkillHash && localHash === repoSkillHash)
+        ));
+        if (isManagedCopy) {
+          targetActions.push({ action: 'unlink', targetDir: entry.targetBase, path: entry.linkPath });
+          if (!dryRun) {
+            removeEntrySync(entry.linkPath);
+          }
+        } else {
+          targetActions.push({
+            action: 'protected',
+            targetDir: entry.targetBase,
+            path: entry.linkPath,
+            hint: recordedCopies.length > 0
+              ? 'locally modified managed copy differs from repo'
+              : 'unmanaged local directory',
+          });
+        }
       } else {
         targetActions.push({
           action: 'protected',
           targetDir: entry.targetBase,
           path: entry.linkPath,
-          hint: `unmanaged local ${entry.stat.isDirectory() ? 'directory' : 'file'}`,
+          hint: 'unmanaged local file',
         });
       }
     }
 
-    if (!dryRun && Object.hasOwn(nextForTarget, id)) {
-      delete nextForTarget[id];
+    if (!dryRun) {
+      const nextForCanonical = { ...(normalizedSkills[entry.targetBase] ?? {}) };
+      if (Object.hasOwn(nextForCanonical, id)) {
+        delete nextForCanonical[id];
+      }
+      nextSkills[entry.targetBase] = nextForCanonical;
+      for (const memberTarget of entry.memberTargets) {
+        if (memberTarget === entry.targetBase) continue;
+        if (normalizedSkills[memberTarget] && Object.hasOwn(normalizedSkills[memberTarget], id)) {
+          const nextForAlias = { ...normalizedSkills[memberTarget] };
+          delete nextForAlias[id];
+          nextSkills[memberTarget] = nextForAlias;
+        }
+      }
     }
-    nextSkills[entry.targetBase] = nextForTarget;
   }
 
   if (!dryRun) {
@@ -528,17 +565,14 @@ function removeProjectSkill(cfg, projectName, id, { dryRun, envOpts = {} }) {
     if (stat) {
       if (stat.isSymbolicLink()) {
         const rawTarget = readlinkSync(destPath);
-        const resolvedTarget = safeRealpath(destPath) ?? resolve(dirname(destPath), rawTarget);
-        const matchesRepo = (repoSkillReal && resolvedTarget === repoSkillReal)
-          || resolve(dirname(destPath), rawTarget) === repoSkillResolved
-          || (recorded?.target && (
-            rawTarget === recorded.target
-            || resolvedTarget === recorded.target
-            || resolve(dirname(destPath), rawTarget) === recorded.target
-          ));
+        const matchesRepo = linkMatchesTarget(
+          destPath,
+          [repoSkillReal, repoSkillResolved, recorded?.target],
+          { rawTarget },
+        );
         if (matchesRepo) {
           targetActions.push({ action: 'remove', targetDir: targetBase, path: destPath });
-          if (!dryRun) rmSync(destPath, { force: true });
+          if (!dryRun) removeLinkSync(destPath);
         } else {
           targetActions.push({
             action: 'protected',
@@ -552,7 +586,7 @@ function removeProjectSkill(cfg, projectName, id, { dryRun, envOpts = {} }) {
         const isUnmodifiedManaged = localHash === repoSkillHash || (recorded?.hash && localHash === recorded.hash);
         if (isUnmodifiedManaged) {
           targetActions.push({ action: 'remove', targetDir: targetBase, path: destPath });
-          if (!dryRun) rmSync(destPath, { recursive: true, force: true });
+          if (!dryRun) removeEntrySync(destPath);
         } else {
           targetActions.push({
             action: 'protected',
@@ -636,7 +670,7 @@ function removeProjectSkill(cfg, projectName, id, { dryRun, envOpts = {} }) {
   };
 }
 
-export function removeWholeProject(cfg, projectName, { dryRun = false, envOpts = {} } = {}) {
+export function removeWholeProject(cfg, projectName, { dryRun = false, envOpts = {}, platform = process.platform } = {}) {
   if (!isValidProjectName(projectName)) {
     throw new Error(`Invalid project name "${projectName}". Use letters, digits, dots, hyphens, or underscores.`);
   }
@@ -684,17 +718,37 @@ export function removeWholeProject(cfg, projectName, { dryRun = false, envOpts =
       const targetBase = key.slice(0, colonIdx);
       const id = key.slice(colonIdx + 1);
       if (!isValidId(id)) continue;
-      if (!resolve(targetBase).startsWith(resolvedRoot + sep)) continue;
+      if (!isPathWithin(targetBase, resolvedRoot, { platform })) continue;
       const destPath = join(targetBase, id);
       const st = safeLstat(destPath);
       if (!st) continue;
       const repoDir = join(repoProjectDir, 'skills', id);
       const repoHash = safeLstat(repoDir)?.isDirectory() ? directoryHash(repoDir) : null;
       if (st.isSymbolicLink()) {
+        let rawTarget = null;
+        try {
+          rawTarget = readlinkSync(destPath);
+        } catch {
+          rawTarget = null;
+        }
+        const repoDirReal = safeRealpath(repoDir);
+        const repoProjectReal = safeRealpath(repoProjectDir);
         const resolvedTarget = safeRealpath(destPath);
-        if ((recorded?.target && resolvedTarget === recorded.target) || (existsInRepo && resolvedTarget?.startsWith(resolve(repoProjectDir) + sep))) {
+        const normalizedRaw = rawTarget ? normalizeLinkTarget(rawTarget, destPath, { platform }) : null;
+        const matchesRecordedOrSkill = linkMatchesTarget(
+          destPath,
+          [repoDirReal, repoDir, recorded?.target],
+          { platform, rawTarget },
+        );
+        const matchesProjectTree = existsInRepo && [resolvedTarget, normalizedRaw].some(candidate => (
+          candidate && (
+            isPathWithin(candidate, repoProjectDir, { platform })
+            || (repoProjectReal && isPathWithin(candidate, repoProjectReal, { platform }))
+          )
+        ));
+        if (matchesRecordedOrSkill || matchesProjectTree) {
           targetActions.push({ action: 'remove', path: destPath });
-          if (!dryRun) rmSync(destPath, { force: true });
+          if (!dryRun) removeLinkSync(destPath, { platform });
         } else {
           targetActions.push({ action: 'protected', path: destPath, hint: 'unmanaged symlink' });
         }
@@ -702,7 +756,7 @@ export function removeWholeProject(cfg, projectName, { dryRun = false, envOpts =
         const localHash = directoryHash(destPath);
         if ((repoHash && localHash === repoHash) || (recorded?.hash && localHash === recorded.hash)) {
           targetActions.push({ action: 'remove', path: destPath });
-          if (!dryRun) rmSync(destPath, { recursive: true, force: true });
+          if (!dryRun) removeEntrySync(destPath, { platform });
         } else {
           targetActions.push({ action: 'protected', path: destPath, hint: 'locally modified or unmanaged copy' });
         }

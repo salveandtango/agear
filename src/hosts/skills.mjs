@@ -1,10 +1,21 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import { skillsTargetDir, stateDir } from '../core/config.mjs';
 import { formatDirectoryDiff } from '../core/diff.mjs';
 import { assertDirectoryHasNoSecrets, directoryHash, isValidId } from '../core/safety.mjs';
 import { copyTreeDereference, safeLstat, safeRealpath } from './common.mjs';
+import {
+  copyDirectoryProjection,
+  isLinkUnavailableError,
+  linkMatchesTarget,
+  normalizeLinkTarget,
+  pathKey,
+  probeDirectoryLinkSupport,
+  replaceManagedCopyWithLink,
+  replaceDirectoryWithCopy,
+  resolveLinkOps,
+} from './links.mjs';
 
 export function discoverRepoSkills(repoDir) {
   const base = join(repoDir, 'skills');
@@ -25,9 +36,14 @@ export function discoverRepoSkills(repoDir) {
   return items;
 }
 
-function isLegacyCloudTarget(target) {
-  if (typeof target !== 'string') return false;
-  return target.startsWith(join(stateDir(), 'cloud', 'versions', 'skill') + '/');
+function isLegacyCloudTarget(target, { platform = process.platform } = {}) {
+  if (typeof target !== 'string' || !target) return false;
+  const prefix = resolve(stateDir(), 'cloud', 'versions', 'skill');
+  const candidate = resolve(target);
+  const normalize = p => (platform === 'win32' ? p.toLowerCase() : p);
+  const normalizedPrefix = normalize(prefix);
+  const normalizedCandidate = normalize(candidate);
+  return normalizedCandidate === normalizedPrefix || normalizedCandidate.startsWith(normalizedPrefix + sep);
 }
 
 export function normalizeSkillLedger(rawSkills, defaultTarget) {
@@ -40,7 +56,8 @@ export function normalizeSkillLedger(rawSkills, defaultTarget) {
   return rawSkills;
 }
 
-export function inspectSkillsForTarget(repoDir, targetBase, recordedForTarget = {}) {
+export function inspectSkillsForTarget(repoDir, targetBase, recordedForTarget = {}, opts = {}) {
+  const platform = opts.platform ?? process.platform;
   const repoSkills = discoverRepoSkills(repoDir);
   const byId = new Map(repoSkills.map(s => [s.id, s]));
   const items = [];
@@ -57,11 +74,12 @@ export function inspectSkillsForTarget(repoDir, targetBase, recordedForTarget = 
 
     if (stat.isSymbolicLink()) {
       const rawTarget = readlinkSync(linkPath);
-      const resolvedTarget = safeRealpath(linkPath) ?? resolve(dirname(linkPath), rawTarget);
-      if (resolvedTarget === skill.path) {
+      const normalizedRaw = normalizeLinkTarget(rawTarget, linkPath, { platform });
+      const resolvedTarget = safeRealpath(linkPath) ?? normalizedRaw;
+      if (linkMatchesTarget(linkPath, [skill.path], { platform, rawTarget })) {
         const status = recorded?.treeHash && recorded.treeHash !== skill.treeHash ? 'updated' : 'synced';
-        items.push({ ...skill, targetDir: targetBase, linkPath, status });
-      } else if (isLegacyCloudTarget(rawTarget) || isLegacyCloudTarget(resolvedTarget)) {
+        items.push({ ...skill, targetDir: targetBase, linkPath, managedMode: 'link', status });
+      } else if (isLegacyCloudTarget(normalizedRaw, { platform }) || isLegacyCloudTarget(resolvedTarget, { platform })) {
         items.push({ ...skill, targetDir: targetBase, linkPath, currentTarget: rawTarget, status: 'legacy-managed' });
       } else {
         items.push({ ...skill, targetDir: targetBase, linkPath, currentTarget: rawTarget, status: 'unmanaged-conflict' });
@@ -71,7 +89,16 @@ export function inspectSkillsForTarget(repoDir, targetBase, recordedForTarget = 
 
     if (stat.isDirectory()) {
       const localHash = directoryHash(linkPath);
-      if (localHash === skill.treeHash) {
+      if (recorded?.mode === 'copy') {
+        if (localHash === skill.treeHash) {
+          const status = recorded?.treeHash && recorded.treeHash !== skill.treeHash ? 'updated' : 'synced';
+          items.push({ ...skill, targetDir: targetBase, linkPath, managedMode: 'copy', status });
+        } else if (recorded?.treeHash && localHash === recorded.treeHash) {
+          items.push({ ...skill, targetDir: targetBase, linkPath, managedMode: 'copy', status: 'needs-copy-update' });
+        } else {
+          items.push({ ...skill, targetDir: targetBase, linkPath, managedMode: 'copy', status: 'unmanaged-conflict' });
+        }
+      } else if (localHash === skill.treeHash) {
         items.push({ ...skill, targetDir: targetBase, linkPath, status: 'adoptable' });
       } else {
         items.push({ ...skill, targetDir: targetBase, linkPath, status: 'unmanaged-conflict' });
@@ -93,8 +120,13 @@ export function inspectSkillsForTarget(repoDir, targetBase, recordedForTarget = 
     }
     if (stat.isSymbolicLink()) {
       const rawTarget = readlinkSync(linkPath);
-      if (rawTarget === recorded.target || safeRealpath(linkPath) === recorded.target) {
-        items.push({ id, targetDir: targetBase, linkPath, recordedTarget: recorded.target, status: 'stale-removed' });
+      if (linkMatchesTarget(linkPath, [recorded.target], { platform, rawTarget })) {
+        items.push({ id, targetDir: targetBase, linkPath, recordedTarget: recorded.target, managedMode: 'link', status: 'stale-removed' });
+        continue;
+      }
+    } else if (stat.isDirectory() && recorded?.mode === 'copy' && recorded.treeHash) {
+      if (directoryHash(linkPath) === recorded.treeHash) {
+        items.push({ id, targetDir: targetBase, linkPath, recordedTarget: recorded.target, managedMode: 'copy', status: 'stale-removed' });
         continue;
       }
     }
@@ -104,38 +136,58 @@ export function inspectSkillsForTarget(repoDir, targetBase, recordedForTarget = 
   return items;
 }
 
-export function dedupeSkillTargets(targets = [skillsTargetDir()]) {
+export function groupSkillTargets(targets = [skillsTargetDir()], { platform = process.platform } = {}) {
   const seen = new Map();
   const ordered = [];
   for (const t of targets) {
     if (!t) continue;
     const st = safeLstat(t);
-    const phys = safeRealpath(t) ?? (st?.isSymbolicLink() ? resolve(dirname(t), readlinkSync(t)) : resolve(t));
-    if (!seen.has(phys)) {
-      const entry = { target: t, isSym: Boolean(st?.isSymbolicLink()) };
-      seen.set(phys, ordered.length);
-      ordered.push(entry);
+    let physRaw = safeRealpath(t);
+    if (!physRaw) {
+      if (st?.isSymbolicLink()) {
+        try {
+          physRaw = normalizeLinkTarget(readlinkSync(t), t, { platform });
+        } catch {
+          physRaw = resolve(t);
+        }
+      } else {
+        physRaw = resolve(t);
+      }
+    }
+    const key = pathKey(physRaw, { platform });
+    if (!seen.has(key)) {
+      seen.set(key, ordered.length);
+      ordered.push({ target: t, isSym: Boolean(st?.isSymbolicLink()), aliases: [t] });
     } else {
-      const idx = seen.get(phys);
+      const idx = seen.get(key);
+      if (!ordered[idx].aliases.includes(t)) {
+        ordered[idx].aliases.push(t);
+      }
       if (ordered[idx].isSym && !st?.isSymbolicLink()) {
-        ordered[idx] = { target: t, isSym: false };
+        ordered[idx].target = t;
+        ordered[idx].isSym = false;
       }
     }
   }
-  return ordered.map(e => e.target);
+  return ordered.map(({ target, aliases }) => ({ target, aliases }));
 }
 
-export function inspectSkills(repoDir, ledger, targets = [skillsTargetDir()]) {
-  const canonicalTargets = dedupeSkillTargets(targets);
+export function dedupeSkillTargets(targets = [skillsTargetDir()], opts = {}) {
+  return groupSkillTargets(targets, opts).map(e => e.target);
+}
+
+export function inspectSkills(repoDir, ledger, targets = [skillsTargetDir()], opts = {}) {
+  const canonicalTargets = dedupeSkillTargets(targets, { platform: opts.platform });
   const normalized = normalizeSkillLedger(ledger.skills, canonicalTargets[0] ?? targets[0]);
   const all = [];
   for (const targetBase of canonicalTargets) {
-    all.push(...inspectSkillsForTarget(repoDir, targetBase, normalized[targetBase] ?? {}));
+    all.push(...inspectSkillsForTarget(repoDir, targetBase, normalized[targetBase] ?? {}, opts));
   }
   return all;
 }
 
-export function replaceSymlinkAtomic(target, linkPath) {
+export function replaceSymlinkAtomic(target, linkPath, options = {}) {
+  const ops = resolveLinkOps(options);
   const dir = dirname(linkPath);
   const dirStat = safeLstat(dir);
   if (!dirStat) {
@@ -145,20 +197,112 @@ export function replaceSymlinkAtomic(target, linkPath) {
     mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
   }
   const existing = safeLstat(linkPath);
-  if (!existing) {
-    symlinkSync(target, linkPath);
+  if (ops.platform !== 'win32') {
+    if (!existing) {
+      ops.createLink(target, linkPath, ops);
+      return;
+    }
+    const tmp = join(dir, `.agear-${randomBytes(8).toString('hex')}`);
+    try {
+      ops.createLink(target, tmp, ops);
+      ops.renameSync(tmp, linkPath);
+    } finally {
+      try {
+        if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+      } catch {
+        // Best-effort cleanup so temp removal failure never masks the original error.
+      }
+    }
     return;
   }
+  if (!existing) {
+    ops.createLink(target, linkPath, ops);
+    return;
+  }
+  if (!existing.isSymbolicLink()) {
+    throw new Error(`Refusing to replace non-link path with a directory link: ${linkPath}`);
+  }
   const tmp = join(dir, `.agear-${randomBytes(8).toString('hex')}`);
+  const backup = join(dir, `.agear-old-${randomBytes(8).toString('hex')}`);
   try {
-    symlinkSync(target, tmp);
-    renameSync(tmp, linkPath);
+    // Create the junction beside the existing link first so a failure leaves
+    // the previous projection untouched.
+    ops.createLink(target, tmp, ops);
+  } catch (error) {
+    try {
+      if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    } catch {
+      // Best-effort cleanup so temp removal failure never masks the original error.
+    }
+    throw error;
+  }
+  let movedOld = false;
+  try {
+    // Move the old link aside so a failed swap can restore it (Windows cannot rename over
+    // an existing directory link). The previous projection is only removed after success.
+    ops.renameSync(linkPath, backup);
+    movedOld = true;
+    ops.renameSync(tmp, linkPath);
+  } catch (error) {
+    try {
+      if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    } catch {
+      // Best-effort cleanup
+    }
+    if (movedOld) {
+      try {
+        ops.renameSync(backup, linkPath);
+      } catch {
+        if (error && typeof error === 'object') error.backupPath = backup;
+      }
+    }
+    throw error;
   } finally {
-    rmSync(tmp, { force: true });
+    try {
+      if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    } catch {
+      // Best-effort cleanup so temp removal failure never masks the original error or rollback.
+    }
+  }
+  if (movedOld && safeLstat(backup)) {
+    try {
+      ops.removeEntry(backup, ops);
+    } catch {
+      // Best-effort cleanup of the replaced link.
+    }
   }
 }
 
-export function adoptDirectoryAsSymlink(target, dirPath, expectedHash) {
+export function projectLinkWithFallback(target, linkPath, options = {}) {
+  const ops = resolveLinkOps(options);
+  try {
+    replaceSymlinkAtomic(target, linkPath, ops);
+    return { mode: 'link' };
+  } catch (error) {
+    if (ops.platform !== 'win32' || !isLinkUnavailableError(error)) throw error;
+    const current = safeLstat(linkPath);
+    if (current && !current.isSymbolicLink()) throw error;
+    try {
+      if (current) {
+        // Replace the existing link via a fresh copy + swap so a failed copy keeps it.
+        replaceDirectoryWithCopy(target, linkPath, ops);
+      } else {
+        copyDirectoryProjection(target, linkPath, ops);
+      }
+    } catch (copyError) {
+      const wrapped = new Error(
+        `Failed to project ${linkPath} as a Windows junction (${error.code || error.message}) and managed copy fallback also failed (${copyError.code || copyError.message}). ` +
+        'Ensure the target directory is writable, the workspace is on a local NTFS drive, or enable Windows Developer Mode, then re-run `agear sync`.',
+      );
+      wrapped.cause = copyError;
+      throw wrapped;
+    }
+    return { mode: 'copy', fallbackError: error };
+  }
+}
+
+export function adoptDirectoryAsSymlink(target, dirPath, expectedHash, options = {}) {
+  const ops = resolveLinkOps(options);
   // Re-verify exact content match right before replacing the real directory.
   const stat = safeLstat(dirPath);
   if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -167,21 +311,83 @@ export function adoptDirectoryAsSymlink(target, dirPath, expectedHash) {
   if (directoryHash(dirPath) !== expectedHash) {
     throw new Error(`Directory changed before adoption; refusing to overwrite: ${dirPath}`);
   }
+  if (ops.platform !== 'win32') {
+    const parent = dirname(dirPath);
+    const backup = join(parent, `.agear-adopt-${randomBytes(8).toString('hex')}`);
+    ops.renameSync(dirPath, backup);
+    try {
+      ops.createLink(target, dirPath, ops);
+    } catch (error) {
+      // Restore original directory if creating symlink fails.
+      ops.renameSync(backup, dirPath);
+      throw error;
+    }
+    rmSync(backup, { recursive: true, force: true });
+    return { mode: 'link' };
+  }
   const parent = dirname(dirPath);
-  const backup = join(parent, `.agear-adopt-${randomBytes(8).toString('hex')}`);
-  renameSync(dirPath, backup);
+  const tmp = join(parent, `.agear-adopt-link-${randomBytes(8).toString('hex')}`);
   try {
-    symlinkSync(target, dirPath);
+    ops.createLink(target, tmp, ops);
   } catch (error) {
-    // Restore original directory if creating symlink fails.
-    renameSync(backup, dirPath);
+    try {
+      if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    } catch {
+      // Best-effort cleanup so temp removal failure never masks the original error.
+    }
+    if (!isLinkUnavailableError(error)) throw error;
+    // Keep the original directory in place and let the caller record a managed copy.
+    return { mode: 'copy', fallbackError: error };
+  }
+  const backup = join(parent, `.agear-adopt-${randomBytes(8).toString('hex')}`);
+  ops.renameSync(dirPath, backup);
+  try {
+    ops.renameSync(tmp, dirPath);
+  } catch (error) {
+    try {
+      if (safeLstat(tmp)) ops.removeEntry(tmp, ops);
+    } catch {
+      // Best-effort cleanup so temp removal failure never blocks backup rollback.
+    }
+    try {
+      ops.renameSync(backup, dirPath);
+    } catch {
+      // Preserve the original error and point at the backup so nothing is silently lost.
+      if (error && typeof error === 'object') error.backupPath = backup;
+    }
     throw error;
   }
-  rmSync(backup, { recursive: true, force: true });
+  try {
+    rmSync(backup, { recursive: true, force: true });
+  } catch {
+    // Best-effort cleanup of the replaced directory backup.
+  }
+  return { mode: 'link' };
 }
 
-export function applySkills(repoDir, ledger, { dryRun = false, migrateLegacy = false, adopt = false, prune = true, targets = [skillsTargetDir()] } = {}) {
-  const canonicalTargets = dedupeSkillTargets(targets);
+const COPY_FALLBACK_HINT = 'managed copy fallback (junction unavailable)';
+
+function joinHints(...hints) {
+  return hints.filter(Boolean).join('; ');
+}
+
+function ledgerSkillEntry(item, mode) {
+  return mode === 'copy'
+    ? { target: item.path, treeHash: item.treeHash, mode: 'copy' }
+    : { target: item.path, treeHash: item.treeHash };
+}
+
+export function applySkills(repoDir, ledger, {
+  dryRun = false,
+  migrateLegacy = false,
+  adopt = false,
+  prune = true,
+  targets = [skillsTargetDir()],
+  platform = process.platform,
+  linkOps = {},
+} = {}) {
+  const ops = resolveLinkOps({ platform, ...(linkOps ?? {}) });
+  const canonicalTargets = dedupeSkillTargets(targets, { platform: ops.platform });
   const normalized = normalizeSkillLedger(ledger.skills, canonicalTargets[0] ?? targets[0]);
   const actions = [];
   const inspected = [];
@@ -189,34 +395,130 @@ export function applySkills(repoDir, ledger, { dryRun = false, migrateLegacy = f
   const multi = canonicalTargets.length > 1;
 
   for (const targetBase of canonicalTargets) {
-    const items = inspectSkillsForTarget(repoDir, targetBase, normalized[targetBase] ?? {});
+    const items = inspectSkillsForTarget(repoDir, targetBase, normalized[targetBase] ?? {}, { platform: ops.platform });
     inspected.push(...items);
     const nextForTarget = { ...(normalized[targetBase] ?? {}) };
+
+    // Managed copies are a fallback, not a permanent mode: when this target has unmodified
+    // copy-mode entries, probe link support once and upgrade them back to junctions if possible.
+    // Locally modified copies (unmanaged-conflict) are never touched here.
+    const isUpgradeCandidate = item =>
+      item.managedMode === 'copy' && ['synced', 'updated', 'needs-copy-update'].includes(item.status);
+    let linkUpgradeReady = false;
+    if (!dryRun && ops.platform === 'win32' && items.some(isUpgradeCandidate)) {
+      linkUpgradeReady = probeDirectoryLinkSupport(repoDir, targetBase, ops).supported;
+    }
 
     for (const item of items) {
       const labelTarget = multi ? targetBase : undefined;
       if (item.status === 'needs-link' || (item.status === 'legacy-managed' && migrateLegacy)) {
-        actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: item.status === 'legacy-managed' ? 'migrate-link' : 'link', path: item.linkPath, hint: labelTarget });
-        if (!dryRun) {
-          replaceSymlinkAtomic(item.path, item.linkPath);
-          nextForTarget[item.id] = { target: item.path, treeHash: item.treeHash };
+        const baseAction = item.status === 'legacy-managed' ? 'migrate-link' : 'link';
+        if (dryRun) {
+          actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: baseAction, path: item.linkPath, hint: labelTarget });
+        } else {
+          const projected = projectLinkWithFallback(item.path, item.linkPath, ops);
+          if (projected.mode === 'copy') {
+            actions.push({
+              kind: 'skill',
+              id: item.id,
+              targetDir: targetBase,
+              action: 'copy',
+              path: item.linkPath,
+              hint: joinHints(labelTarget, COPY_FALLBACK_HINT),
+              fallback: 'copy',
+            });
+          } else {
+            actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: baseAction, path: item.linkPath, hint: labelTarget });
+          }
+          nextForTarget[item.id] = ledgerSkillEntry(item, projected.mode);
         }
       } else if (item.status === 'adoptable') {
         if (adopt) {
-          actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'adopt-link', path: item.linkPath, hint: labelTarget });
-          if (!dryRun) {
-            adoptDirectoryAsSymlink(item.path, item.linkPath, item.treeHash);
-            nextForTarget[item.id] = { target: item.path, treeHash: item.treeHash };
+          if (dryRun) {
+            actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'adopt-link', path: item.linkPath, hint: labelTarget });
+          } else {
+            const adopted = adoptDirectoryAsSymlink(item.path, item.linkPath, item.treeHash, ops);
+            if (adopted.mode === 'copy') {
+              actions.push({
+                kind: 'skill',
+                id: item.id,
+                targetDir: targetBase,
+                action: 'adopt-copy',
+                path: item.linkPath,
+                hint: joinHints(labelTarget, COPY_FALLBACK_HINT),
+                fallback: 'copy',
+              });
+            } else {
+              actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'adopt-link', path: item.linkPath, hint: labelTarget });
+            }
+            nextForTarget[item.id] = ledgerSkillEntry(item, adopted.mode);
           }
         } else {
           actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'skipped-adoptable', path: item.linkPath, hint: 'Identical local directory; run apply --adopt to link to repo' });
         }
-      } else if (item.status === 'synced' || item.status === 'updated') {
-        if (item.status === 'updated') {
-          actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'updated', path: item.linkPath, hint: labelTarget });
+      } else if (item.status === 'needs-copy-update') {
+        let upgraded = false;
+        if (linkUpgradeReady) {
+          try {
+            replaceManagedCopyWithLink(item.path, item.linkPath, ops);
+            upgraded = true;
+          } catch (error) {
+            if (!isLinkUnavailableError(error)) throw error;
+            linkUpgradeReady = false;
+          }
         }
-        if (!dryRun) {
-          nextForTarget[item.id] = { target: item.path, treeHash: item.treeHash };
+        if (upgraded) {
+          actions.push({
+            kind: 'skill',
+            id: item.id,
+            targetDir: targetBase,
+            action: 'updated',
+            path: item.linkPath,
+            hint: joinHints(labelTarget, 'managed copy replaced with junction'),
+          });
+          nextForTarget[item.id] = ledgerSkillEntry(item, 'link');
+        } else {
+          actions.push({
+            kind: 'skill',
+            id: item.id,
+            targetDir: targetBase,
+            action: 'updated',
+            path: item.linkPath,
+            hint: joinHints(labelTarget, 'managed copy refreshed'),
+          });
+          if (!dryRun) {
+            replaceDirectoryWithCopy(item.path, item.linkPath, ops);
+            nextForTarget[item.id] = ledgerSkillEntry(item, 'copy');
+          }
+        }
+      } else if (item.status === 'synced' || item.status === 'updated') {
+        let upgraded = false;
+        if (!dryRun && linkUpgradeReady && isUpgradeCandidate(item)) {
+          try {
+            replaceManagedCopyWithLink(item.path, item.linkPath, ops);
+            upgraded = true;
+          } catch (error) {
+            if (!isLinkUnavailableError(error)) throw error;
+            linkUpgradeReady = false;
+          }
+        }
+        if (upgraded) {
+          actions.push({
+            kind: 'skill',
+            id: item.id,
+            targetDir: targetBase,
+            action: 'relink',
+            path: item.linkPath,
+            hint: joinHints(labelTarget, 'managed copy replaced with junction'),
+          });
+          nextForTarget[item.id] = ledgerSkillEntry(item, 'link');
+        } else if (item.status === 'updated') {
+          actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'updated', path: item.linkPath, hint: labelTarget });
+          if (!dryRun) {
+            nextForTarget[item.id] = ledgerSkillEntry(item, item.managedMode === 'copy' ? 'copy' : 'link');
+          }
+        } else if (!dryRun) {
+          nextForTarget[item.id] = ledgerSkillEntry(item, item.managedMode === 'copy' ? 'copy' : 'link');
         }
       } else if (item.status === 'legacy-managed') {
         actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'skipped-legacy', path: item.linkPath, hint: 'Run apply --migrate-legacy to switch from v1 cloud symlink' });
@@ -238,14 +540,20 @@ export function applySkills(repoDir, ledger, { dryRun = false, migrateLegacy = f
           targetDir: targetBase,
           action: 'conflict',
           path: item.linkPath,
-          hint: 'Existing unmanaged skill differs from repo; not overwritten',
+          hint: item.managedMode === 'copy'
+            ? 'Local edits in managed copy differ from repo; not overwritten'
+            : 'Existing unmanaged skill differs from repo; not overwritten',
           diff,
         });
       } else if (item.status === 'stale-removed') {
         if (prune) {
           actions.push({ kind: 'skill', id: item.id, targetDir: targetBase, action: 'unlink', path: item.linkPath, hint: labelTarget });
           if (!dryRun) {
-            rmSync(item.linkPath, { force: true });
+            if (item.managedMode === 'copy') {
+              ops.removeEntry(item.linkPath, ops);
+            } else {
+              ops.removeLink(item.linkPath, ops);
+            }
             delete nextForTarget[item.id];
           }
         } else {
@@ -262,8 +570,9 @@ export function applySkills(repoDir, ledger, { dryRun = false, migrateLegacy = f
   return { actions, nextSkills, inspected };
 }
 
-export function auditLocalSkills(repoDir, targets = [skillsTargetDir()], { ignoredSkills = [] } = {}) {
+export function auditLocalSkills(repoDir, targets = [skillsTargetDir()], { ignoredSkills = [], recordedSkills = null } = {}) {
   const repoIds = new Set(discoverRepoSkills(repoDir).map(s => s.id));
+  const recordedByTarget = recordedSkills ? normalizeSkillLedger(recordedSkills, targets[0]) : {};
   const untrackedSkills = [];
   const invalidEntries = [];
   const ignored = [];
@@ -282,6 +591,18 @@ export function auditLocalSkills(repoDir, targets = [skillsTargetDir()], { ignor
       const entryPath = join(targetBase, name);
       const stat = safeLstat(entryPath);
       if (!stat) continue;
+      const recordedCandidates = [recordedByTarget?.[targetBase]?.[name]];
+      for (const map of Object.values(recordedByTarget ?? {})) {
+        if (map && typeof map === 'object' && map[name]) recordedCandidates.push(map[name]);
+      }
+      const copyHashes = recordedCandidates
+        .filter(rec => rec?.mode === 'copy' && typeof rec.treeHash === 'string')
+        .map(rec => rec.treeHash);
+      if (stat.isDirectory() && !stat.isSymbolicLink()
+        && copyHashes.length > 0 && copyHashes.includes(directoryHash(entryPath))) {
+        // Unmodified managed copy projection (e.g. Windows fallback): never report or re-adopt it.
+        continue;
+      }
 
       if (stat.isSymbolicLink()) {
         const resolved = safeRealpath(entryPath);
@@ -323,6 +644,27 @@ export function auditLocalSkills(repoDir, targets = [skillsTargetDir()], { ignor
   }
 
   return { untrackedSkills, invalidEntries, ignored };
+}
+
+/**
+ * Collapse duplicate untracked-skill rows (same id present in several skillTargets)
+ * for human-facing summaries and JSON lists, while preserving planAdoption conflict detection.
+ */
+export function uniqueUntrackedSkills(entries = []) {
+  const byId = new Map();
+  for (const entry of entries) {
+    if (!entry || typeof entry.id !== 'string') continue;
+    const existing = byId.get(entry.id);
+    if (!existing) {
+      const targetDirs = entry.targetDir ? [entry.targetDir] : [];
+      byId.set(entry.id, { ...entry, targetDirs });
+    } else {
+      if (entry.targetDir && !existing.targetDirs.includes(entry.targetDir)) {
+        existing.targetDirs.push(entry.targetDir);
+      }
+    }
+  }
+  return [...byId.values()];
 }
 
 export function importSkills(repoDir, sourceDir = skillsTargetDir(), { overwrite = false, skipIds = null } = {}) {

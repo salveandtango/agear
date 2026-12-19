@@ -5,6 +5,7 @@ import { cleanupOrphanFrontmatterSecrets, collectSkillFrontmatterKeyNames } from
 import { directoryHash } from './safety.mjs';
 import { loadUpstreams, saveUpstreams } from './upstream.mjs';
 import { safeLstat, safeRealpath } from '../hosts/common.mjs';
+import { linkMatchesTarget, removeEntrySync, removeLinkSync } from '../hosts/links.mjs';
 import { discoverRepoProjects, ensureRepoProjectSkillsDir, resolveProjectSkillTargets } from '../hosts/projects.mjs';
 import { discoverRepoSkills, normalizeSkillLedger } from '../hosts/skills.mjs';
 
@@ -144,16 +145,37 @@ export function applyLocalDeletions(repoDir, cfg, ledger, items, envOpts = {}) {
     if (item.scope === 'global') {
       const repoSkillReal = safeRealpath(item.repoPath) ?? resolve(item.repoPath);
       frontmatterKeysToCheck.push(...collectSkillFrontmatterKeyNames(join(item.repoPath, 'SKILL.md')));
+      const repoSkillHash = existsSync(item.repoPath) ? directoryHash(item.repoPath) : null;
+      const recordedForLink = linkPath => {
+        const targetBase = dirname(linkPath);
+        const direct = nextLedger.skills?.[targetBase]?.[item.id];
+        if (direct) return direct;
+        for (const map of Object.values(nextLedger.skills ?? {})) {
+          if (map && typeof map === 'object' && map[item.id]) return map[item.id];
+        }
+        return null;
+      };
 
       // Remove remaining managed symlinks in other targets (never touch unmanaged dirs)
       for (const linkPath of item.stillPresentIn ?? []) {
         const st = safeLstat(linkPath);
         if (!st) continue;
+        const recorded = recordedForLink(linkPath);
         if (st.isSymbolicLink()) {
           const raw = readlinkSync(linkPath);
-          const resolvedTarget = safeRealpath(linkPath) ?? resolve(dirname(linkPath), raw);
-          if (resolvedTarget === repoSkillReal || resolvedTarget === resolve(item.repoPath)) {
-            rmSync(linkPath, { force: true });
+          if (linkMatchesTarget(linkPath, [repoSkillReal, item.repoPath, resolve(item.repoPath), recorded?.target], { rawTarget: raw })) {
+            removeLinkSync(linkPath);
+          } else {
+            protectedLeftovers.push({ label: deletionLabel(item), path: linkPath });
+          }
+        } else if (st.isDirectory()) {
+          const localHash = directoryHash(linkPath);
+          const isManagedCopy = recorded?.mode === 'copy' && (
+            (recorded.treeHash && localHash === recorded.treeHash)
+            || (repoSkillHash && localHash === repoSkillHash)
+          );
+          if (isManagedCopy) {
+            removeEntrySync(linkPath);
           } else {
             protectedLeftovers.push({ label: deletionLabel(item), path: linkPath });
           }
@@ -190,14 +212,13 @@ export function applyLocalDeletions(repoDir, cfg, ledger, items, envOpts = {}) {
         if (!st) continue;
         if (st.isSymbolicLink()) {
           const raw = readlinkSync(destPath);
-          const resolvedTarget = safeRealpath(destPath) ?? resolve(dirname(destPath), raw);
-          if (resolvedTarget === repoSkillReal || resolvedTarget === resolve(item.repoPath)) {
-            rmSync(destPath, { force: true });
+          if (linkMatchesTarget(destPath, [repoSkillReal, item.repoPath, resolve(item.repoPath), recorded?.target], { rawTarget: raw })) {
+            removeLinkSync(destPath);
           } else {
             protectedLeftovers.push({ label: deletionLabel(item), path: destPath });
           }
         } else if (st.isDirectory() && recorded?.hash && directoryHash(destPath) === recorded.hash) {
-          rmSync(destPath, { recursive: true, force: true });
+          removeEntrySync(destPath);
         } else {
           protectedLeftovers.push({ label: deletionLabel(item), path: destPath });
         }
