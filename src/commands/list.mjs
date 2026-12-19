@@ -67,7 +67,7 @@ function summarizeSkillStatus(statuses) {
 function formatListStatus(paddedStatus, rawStatus) {
   if (rawStatus === 'synced') return style.ok(paddedStatus);
   if (rawStatus.includes('unmanaged-conflict')) return style.boldRed(paddedStatus);
-  if (['needs-link', 'needs-install', 'needs-relink', 'needs-copy', 'needs-update', 'updated', 'code-updated'].some(s => rawStatus.includes(s))) {
+  if (['needs-link', 'needs-install', 'needs-relink', 'needs-copy', 'needs-copy-update', 'needs-update', 'updated', 'code-updated'].some(s => rawStatus.includes(s))) {
     return style.cyan(paddedStatus);
   }
   return style.yellow(paddedStatus);
@@ -97,7 +97,7 @@ function buildListNextSteps({
   const steps = [];
   const hasConflict = allStatuses.some(s => s.includes('unmanaged-conflict'));
   const hasApplyable = allStatuses.some(s =>
-    ['needs-link', 'needs-install', 'needs-relink', 'needs-refresh', 'needs-copy', 'needs-update', 'updated', 'code-updated'].some(k => s.includes(k))
+    ['needs-link', 'needs-install', 'needs-relink', 'needs-refresh', 'needs-copy', 'needs-copy-update', 'needs-update', 'updated', 'code-updated'].some(k => s.includes(k))
   );
   const hasAdoptable = allStatuses.some(s => s.includes('adoptable'));
   const hasLegacy = allStatuses.some(s => s.includes('legacy-managed'));
