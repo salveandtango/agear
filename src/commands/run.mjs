@@ -102,6 +102,7 @@ export async function runRun(opts = {}) {
     secretsFile: opts.secretsFile,
     store: opts.store,
     stderr,
+    platform: opts.platform,
     warnOnLoad: true,
   });
   const storeValues = store.getAll();

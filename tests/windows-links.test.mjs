@@ -38,6 +38,14 @@ function writeSkill(repoDir, id, content = SKILL_MD) {
   return dir;
 }
 
+function createFixtureDirLink(target, linkPath) {
+  if (process.platform === 'win32') {
+    symlinkSync(resolve(target), linkPath, 'junction');
+  } else {
+    symlinkSync(target, linkPath);
+  }
+}
+
 function withIsolatedEnv(t, overrides) {
   const keys = [
     'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME',
@@ -86,7 +94,7 @@ test('link target normalization handles Windows NT prefixes and case-insensitive
     const target = join(root, 'target');
     mkdirSync(target, { recursive: true });
     const link = join(root, 'link');
-    symlinkSync(target, link);
+    createFixtureDirLink(target, link);
     assert.equal(linkMatchesTarget(link, [target], { platform: 'win32' }), true);
     assert.equal(linkMatchesTarget(link, [join(root, 'other')], { platform: 'win32' }), false);
   } finally {
@@ -102,13 +110,13 @@ test('removeLinkSync/removeEntrySync remove Windows-style junctions without touc
     writeFileSync(join(target, 'keep.txt'), 'keep', 'utf8');
 
     const link = join(root, 'link');
-    symlinkSync(target, link);
+    createFixtureDirLink(target, link);
     removeLinkSync(link, { platform: 'win32' });
     assert.equal(existsSync(link), false);
     assert.equal(readFileSync(join(target, 'keep.txt'), 'utf8'), 'keep');
 
     const link2 = join(root, 'link2');
-    symlinkSync(target, link2);
+    createFixtureDirLink(target, link2);
     removeEntrySync(link2, { platform: 'win32' });
     assert.equal(existsSync(link2), false);
     assert.equal(existsSync(join(target, 'keep.txt')), true);
@@ -260,7 +268,10 @@ test('win32 skill projection uses junctions, recognizes existing junctions, migr
     assert.equal(captured.at(-1)[2], 'junction');
     assert.ok(isAbsolute(captured.at(-1)[0]));
     assert.equal(lstatSync(linkPath).isSymbolicLink(), true);
-    assert.equal(readlinkSync(linkPath), repoSkill);
+    assert.equal(
+      samePath(normalizeLinkTarget(readlinkSync(linkPath), linkPath, { platform: 'win32' }), repoSkill, { platform: 'win32' }),
+      true,
+    );
     assert.equal(first.nextSkills[targetDir].demo.mode, undefined);
     assert.equal(first.nextSkills[targetDir].demo.target, repoSkill);
 
@@ -282,7 +293,7 @@ test('win32 skill projection uses junctions, recognizes existing junctions, migr
     writeFileSync(join(cloudTree, 'SKILL.md'), '---\nname: migrate-me\n---\n# Old\n', 'utf8');
     writeSkill(repoDir, 'migrate-me', '---\nname: migrate-me\n---\n# New repo\n');
     const legacyLink = join(targetDir, 'migrate-me');
-    symlinkSync(cloudTree, legacyLink);
+    createFixtureDirLink(cloudTree, legacyLink);
     const migrated = applySkills(repoDir, { skills: first.nextSkills }, {
       targets: [targetDir],
       platform: 'win32',
@@ -290,7 +301,10 @@ test('win32 skill projection uses junctions, recognizes existing junctions, migr
       migrateLegacy: true,
     });
     assert.match(migrated.actions.map(a => a.action).join(','), /migrate-link/);
-    assert.equal(readlinkSync(legacyLink), join(repoDir, 'skills', 'migrate-me'));
+    assert.equal(
+      samePath(normalizeLinkTarget(readlinkSync(legacyLink), legacyLink, { platform: 'win32' }), join(repoDir, 'skills', 'migrate-me'), { platform: 'win32' }),
+      true,
+    );
     assert.equal(existsSync(cloudTree), true);
 
     // Removing the repo skill prunes the existing junctions without touching other dirs.
@@ -750,7 +764,7 @@ test('removeSkill deduplicates aliased skillTargets for both target orders witho
   const aliasDir = join(home, '.claude', 'skills');
   mkdirSync(canonicalDir, { recursive: true });
   mkdirSync(join(home, '.claude'), { recursive: true });
-  symlinkSync(canonicalDir, aliasDir);
+  createFixtureDirLink(canonicalDir, aliasDir);
 
   for (const scenario of [
     { label: 'canonical-first', targets: [canonicalDir, aliasDir], copyId: 'copy-canon', symId: 'sym-canon', ledgerTarget: canonicalDir },
@@ -766,7 +780,7 @@ test('removeSkill deduplicates aliased skillTargets for both target orders witho
     writeFileSync(join(copyDest, 'SKILL.md'), copyContent, 'utf8');
 
     const symDest = join(canonicalDir, scenario.symId);
-    symlinkSync(symRepo, symDest);
+    createFixtureDirLink(symRepo, symDest);
 
     const cfg = loadConfig();
     saveConfig({ ...cfg, skillTargets: scenario.targets, ignoredSkills: [] });
@@ -928,7 +942,7 @@ test('adoptDirectoryAsSymlink and replaceSymlinkAtomic roll back backups even wh
     mkdirSync(oldTarget, { recursive: true });
     writeFileSync(join(oldTarget, 'SKILL.md'), '---\nname: demo\n---\n# Old\n', 'utf8');
     const linkPath = join(replaceDir, 'demo');
-    symlinkSync(oldTarget, linkPath);
+    createFixtureDirLink(oldTarget, linkPath);
 
     let replaceRenameCall = 0;
     assert.throws(() => replaceSymlinkAtomic(repoSkill, linkPath, {
@@ -946,7 +960,11 @@ test('adoptDirectoryAsSymlink and replaceSymlinkAtomic roll back backups even wh
     }), err => err.code === 'EACCES');
 
     assert.equal(lstatSync(linkPath).isSymbolicLink(), true, 'previous link restored');
-    assert.equal(readlinkSync(linkPath), oldTarget, 'previous link target preserved');
+    assert.equal(
+      samePath(normalizeLinkTarget(readlinkSync(linkPath), linkPath, { platform: 'win32' }), oldTarget, { platform: 'win32' }),
+      true,
+      'previous link target preserved',
+    );
     assert.equal(readFileSync(join(oldTarget, 'SKILL.md'), 'utf8'), '---\nname: demo\n---\n# Old\n');
     assert.equal(readdirSync(replaceDir).some(n => n.startsWith('.agear-old-')), false, 'backup link rolled back');
   } finally {
@@ -987,19 +1005,51 @@ test('removeWholeProject removes matching dangling/extended-prefix links safely 
   writeFileSync(join(otherTarget, 'other.txt'), 'stay untouched', 'utf8');
 
   const danglingDriveLink = join(targetBase, 'dangling-drive');
-  symlinkSync('\\\\?\\C:\\Removed\\Skill', danglingDriveLink);
-
   const danglingUncLink = join(targetBase, 'dangling-unc');
-  symlinkSync('\\\\?\\UNC\\server\\share\\skill', danglingUncLink);
-
   const livePrefixedLink = join(targetBase, 'live-prefixed');
-  symlinkSync(externalTarget, livePrefixedLink);
-
   const unmanagedLiveLink = join(targetBase, 'unmanaged-live');
-  symlinkSync(otherTarget, unmanagedLiveLink);
-
   const unmanagedDanglingLink = join(targetBase, 'unmanaged-dangling');
-  symlinkSync('\\\\?\\C:\\SomeoneElse\\Skill', unmanagedDanglingLink);
+
+  let danglingDriveLedgerTarget;
+  let unmanagedDanglingLedgerTarget;
+  let includeDanglingUnc = true;
+
+  if (process.platform === 'win32') {
+    const removedTarget = join(root, 'removed-skill');
+    mkdirSync(removedTarget, { recursive: true });
+    createFixtureDirLink(removedTarget, danglingDriveLink);
+    rmSync(removedTarget, { recursive: true, force: true });
+    danglingDriveLedgerTarget = `\\\\?\\${removedTarget.toUpperCase()}`;
+
+    const someoneElseTarget = join(root, 'someone-else-skill');
+    mkdirSync(someoneElseTarget, { recursive: true });
+    createFixtureDirLink(someoneElseTarget, unmanagedDanglingLink);
+    rmSync(someoneElseTarget, { recursive: true, force: true });
+    unmanagedDanglingLedgerTarget = join(root, 'expected-other');
+
+    try {
+      symlinkSync('\\\\?\\UNC\\server\\share\\skill', danglingUncLink, 'dir');
+    } catch (err) {
+      if (!isLinkUnavailableError(err)) throw err;
+      includeDanglingUnc = false;
+      assert.equal(
+        linkMatchesTarget(danglingDriveLink, ['\\\\SERVER\\SHARE\\SKILL'], {
+          platform: 'win32',
+          rawTarget: '\\\\?\\UNC\\server\\share\\skill',
+        }),
+        true,
+      );
+    }
+  } else {
+    symlinkSync('\\\\?\\C:\\Removed\\Skill', danglingDriveLink);
+    symlinkSync('\\\\?\\UNC\\server\\share\\skill', danglingUncLink);
+    symlinkSync('\\\\?\\C:\\SomeoneElse\\Skill', unmanagedDanglingLink);
+    danglingDriveLedgerTarget = 'c:\\removed\\skill';
+    unmanagedDanglingLedgerTarget = 'c:\\expected\\other';
+  }
+
+  createFixtureDirLink(externalTarget, livePrefixedLink);
+  createFixtureDirLink(otherTarget, unmanagedLiveLink);
 
   const cfg = loadConfig();
   saveConfig({ ...cfg, projects: { [projectName]: localDir } });
@@ -1010,11 +1060,11 @@ test('removeWholeProject removes matching dangling/extended-prefix links safely 
     projects: {
       [projectName]: {
         skills: {
-          [`${targetBase}:dangling-drive`]: { target: 'c:\\removed\\skill' },
-          [`${targetBase}:dangling-unc`]: { target: '\\\\SERVER\\SHARE\\SKILL' },
+          [`${targetBase}:dangling-drive`]: { target: danglingDriveLedgerTarget },
+          ...(includeDanglingUnc ? { [`${targetBase}:dangling-unc`]: { target: '\\\\SERVER\\SHARE\\SKILL' } } : {}),
           [`${targetBase}:live-prefixed`]: { target: `\\\\?\\${externalTarget.toUpperCase()}` },
           [`${targetBase}:unmanaged-live`]: { target: 'c:\\expected\\different' },
-          [`${targetBase}:unmanaged-dangling`]: { target: 'c:\\expected\\other' },
+          [`${targetBase}:unmanaged-dangling`]: { target: unmanagedDanglingLedgerTarget },
         },
         ompExtensions: {},
         files: {},
@@ -1025,13 +1075,17 @@ test('removeWholeProject removes matching dangling/extended-prefix links safely 
   const result = removeWholeProject(loadConfig(), projectName, { platform: 'win32' });
   const actionByPath = new Map(result.actions.map(a => [a.path, a.action]));
   assert.equal(actionByPath.get(danglingDriveLink), 'remove');
-  assert.equal(actionByPath.get(danglingUncLink), 'remove');
+  if (includeDanglingUnc) {
+    assert.equal(actionByPath.get(danglingUncLink), 'remove');
+  }
   assert.equal(actionByPath.get(livePrefixedLink), 'remove');
   assert.equal(actionByPath.get(unmanagedLiveLink), 'protected');
   assert.equal(actionByPath.get(unmanagedDanglingLink), 'protected');
 
   assert.equal(lstatSync(danglingDriveLink, { throwIfNoEntry: false }), undefined);
-  assert.equal(lstatSync(danglingUncLink, { throwIfNoEntry: false }), undefined);
+  if (includeDanglingUnc) {
+    assert.equal(lstatSync(danglingUncLink, { throwIfNoEntry: false }), undefined);
+  }
   assert.equal(lstatSync(livePrefixedLink, { throwIfNoEntry: false }), undefined);
   assert.equal(readFileSync(join(externalTarget, 'keep.txt'), 'utf8'), 'keep me');
   assert.equal(lstatSync(unmanagedLiveLink).isSymbolicLink(), true);

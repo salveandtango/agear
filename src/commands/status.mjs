@@ -210,6 +210,7 @@ export async function runStatus(opts = {}) {
     secretsFile: opts.secretsFile,
     checkGhAuth: opts.checkGhAuth,
     stderr: opts.stderr,
+    platform: opts.platform,
   });
   const onboardingLines = formatOnboardingNotices(onboarding);
 
@@ -218,6 +219,7 @@ export async function runStatus(opts = {}) {
   const secretStore = createSecretStore({
     secretsFile: opts.secretsFile,
     stderr: opts.stderr,
+    platform: opts.platform,
     warnOnLoad: false,
   });
   const secretPermissions = secretStore.inspectPermissions();
