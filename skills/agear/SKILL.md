@@ -55,6 +55,8 @@ Run this workflow when `agear sync -j`, `agear apply -j`, or `agear update -j` r
      ```
    - Use `agear update <id> --force -j` only when the user asks to discard local customizations and take upstream verbatim.
 
+Note: Locally modified Windows fallback managed copies (`mode: 'copy'`) also appear as `skill-unmanaged` conflicts in `agear resolve -j` and follow the same workflow.
+
 **Completion criterion:** `agear resolve -j` exits `0` (`conflicts: []`), no `skippedModified` remain, and `agear status --no-fetch -j` reports clean sync and projections.
 
 ## Workflow 2 — Refactoring Blocked Secrets (`exit 3`, `SECRET_DETECTED`)

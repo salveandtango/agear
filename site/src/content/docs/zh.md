@@ -71,8 +71,9 @@ agear
 | `a` | 标记当前可见的全部条目 |
 | `u` | 取消全部标记 |
 | `PageUp` / `PageDown` | 滚动较长的输出查看器 |
+| `1` / `2` / `3` / `e` | 交互式冲突解决器内：保留本地（`1`）、采用远端（`2`）、预览并保留两边（`3`），或用 `$VISUAL` / `$EDITOR` 手动编辑（`e`） |
 
-每个界面底部都会显示当前可用的按键提示。在唯一的同步预览页中，`Enter` 执行同步，`Esc` 取消。
+每个界面底部都会显示当前可用的按键提示。在唯一的同步预览页中，`Enter` 执行同步，`Esc` 取消；在交互式冲突解决器中，`Esc` 返回且不暂存或提交，`Abort` 确认框默认选中安全的 `Cancel`。
 
 ---
 
@@ -110,7 +111,7 @@ Agear 用一个可随时编辑的本地 Git 工作区作为唯一事实源（默
 | `agear status [--no-fetch]` | 查看 Git 同步状态、待自动纳入的新技能、本地删除、绑定项目与上游更新。 |
 | `agear diff [filter]` | 查看仓库未提交修改与绑定项目的统一 diff。 |
 | `agear sync` | 自动纳入受管目录新技能、同步回绑定项目修改、执行密钥扫描、提交合并推送并更新本机链接。 |
-| `agear resolve [<id> [local\|repo\|<file>\|-]]` | 在同一流程中查看并解决 Git 合并冲突与本地文件分歧。 |
+| `agear resolve [<id> [local\|repo\|<file>\|-]]` | 无参数在 TTY 下打开两层嵌套交互式冲突解决器；传入 `<id>` 或 `-j` 则保留可脚本化的 CLI / Agent JSON 协议。 |
 | `agear apply [--dry-run]` | 离线重新把仓库中的技能、扩展与项目配置链接到本机。 |
 
 #### 技能、上游更新与忽略列表
@@ -141,27 +142,66 @@ Agear 用一个可随时编辑的本地 Git 工作区作为唯一事实源（默
 
 1. **声明变量名（可安全提交进仓库）**：
    ```sh
-   agear env add my-skill API_TOKEN 'OPTIONAL_REGION?'
+   agear env add db-report DB_USER DB_PASSWORD
+   agear env add ssh-health SSH_HOST SSH_PASSWORD
    ```
-   也可以直接在技能的 `SKILL.md` frontmatter 中声明 `env: [API_TOKEN, OPTIONAL_REGION?]`。
+   可选变量可在变量名后加 `?` 并用引号包裹（如 `agear env add db-report DB_USER DB_PASSWORD 'DB_PORT?'`），也可以直接在技能的 `SKILL.md` frontmatter 中声明 `env: [DB_USER, DB_PASSWORD]`。
 
 2. **在本机录入真实密钥（永不入库）**：
    ```sh
-   agear env setup my-skill
+   agear env setup db-report
+   agear env setup ssh-health
    ```
    在终端隐蔽输入后写入 `~/.config/agear/secrets.env`（`0600` 权限）。`agear env set <KEY>` 明确拒绝从命令行位置参数读取密钥值（CI 场景请通过 `--stdin` 传入）。
 
-3. **运行时按需注入**：
+3. **检查就绪状态（绝不打印密钥值）**：
    ```sh
-   agear run --skill my-skill -- ./script.sh
+   agear env check --skill db-report
+   agear env check --skill ssh-health
    ```
-   技能脚本只需读取标准环境变量（`process.env` / `os.environ`），完全不依赖 Agear SDK。Agear 自身诊断信息统一输出到 `stderr`，保证子进程 `stdout` 纯净。
+   也可用 `agear env list` 查看全部 profile，或用 `agear env check <profile>` 按 profile 名称检查。
 
-4. **提交前密钥扫描**：
+4. **运行时按需注入**：
+   ```sh
+   agear run --skill db-report -- ./run-report.sh
+   agear run --skill ssh-health -- ./check-host.sh
+   ```
+   每个技能只会注入它自己声明的变量；技能脚本只需读取标准环境变量（`process.env` / `os.environ`），完全不依赖 Agear SDK。Agear 自身诊断信息统一输出到 `stderr`，保证子进程 `stdout` 纯净。
+
+5. **提交前密钥扫描**：
    在提交、自动纳入与冲突解决前自动扫描变更文件，命中敏感文件名（`.env`、`.env.*`、`id_rsa`、`id_ed25519`、`credentials.json`、`device.json`、`*.pem`、`*.key`、`*.p12`、`*.pfx`）或常见密钥/Token 模式（GitHub、OpenAI、AWS、Slack、Google、npm、私钥块、URL 凭据、硬编码密钥）立即拦截并返回退出码 `3`。已核实的文档占位示例可通过行内 `agear:allow-secret` 或 `sync.json` 显式放行。
 
-5. **诚实的安全边界**：
+6. **诚实的安全边界**：
    按 profile 执行 `agear run` 能显著收窄意外泄露面（防误提交进 Git、防日志与 Shell 历史泄露、避免暴露给无关子进程），但它**不是**针对可执行任意 Shell 命令的 Agent 的权限隔离沙箱；如需执行层隔离，请配合容器或操作系统沙箱。
+
+---
+
+### 6. 交互式冲突解决器
+
+在交互式 TTY 中遇到冲突时——无论是 `agear sync` 触发、无参数运行 `agear resolve`，还是从 `agear` TUI 控制面板进入冲突项——Agear 会启动**两层嵌套交互式冲突解决器**：
+
+1. **第一层——冲突文件列表**：列出所有 Git 合并冲突与未受管本地投影冲突，并展示状态徽标（`N hunks · unresolved`、`deleted locally` / `deleted remotely` / `deleted on both sides`、`binary · unresolved`、`unmanaged skill` / `unmanaged project`、`✓ staged` / `✓ applied`）。已暂存的 Git 条目在提交前仍可重新打开调整；已应用的投影条目会禁用重复进入，以保护同步后的副本。
+2. **第二层——逐 hunk 对比解决**：对于可解析的文本合并冲突，逐块展示上下文以及 `│ Local` 与 `│ Remote` 区块：
+   - `[1]`（`1` / `l`）：**Keep local** — 保留当前机器的本地版本。
+   - `[2]`（`2` / `r`）：**Use remote (GitHub)** — 采用远端版本。
+   - `[3]`（`3` / `b`）：**Keep both (preview merge)** — 先展示合并预览；若检测到两边修改了同一个配置键的不同值，或两段 JSON 拼接后会失效，会弹出风险提示。
+   - `[e]`：**Edit manually** — 退出 raw mode 并调用 `$VISUAL` 或 `$EDITOR` 手动编辑；保存退出后立即校验，拒绝残留冲突标记（`<<<<<<<` / `=======` / `>>>>>>>`）与明文密钥。
+   - `Esc`：返回冲突文件列表，不暂存当前文件。
+   当该文件的所有 hunk 都已解决后，会自动暂存并将光标移至下一个未解决项。
+
+- **特殊冲突类型**：删改冲突（`deleted-locally`、`deleted-remotely`）仅提供两个选项（不提供 `Keep both`），`both-deleted` 提供 `Accept deletion`，二进制冲突仅提供整文件 `[1]` / `[2]`，未受管投影冲突（`skill-unmanaged`、`project-unmanaged`）提供 `[1]` 保留本地 / `[2]` 采用仓库版本。
+- **单步完成与安全默认值**：全部冲突就绪后，可先查看 **`Preview merged diff`**，再单步执行 **`Commit merge & push`**（有远端的 Git 合并）、**`Commit merge (local only)`**（无远端或传入 `--no-push`）或 **`Apply projections`**（纯投影冲突）。选择 **`Abort in-progress merge (--abort)`** 时，确认框默认选中安全的 **`Cancel`**。
+- **与第二篇 Agent `-j` 协议的边界**：交互式解决器仅面向人工 TTY 会话。传入 `-j` / `--json`、处于非 TTY 环境（CI、管道或 Agent Shell）、带有 `--dry-run` / `--abort`，或显式指定 `<id>`（`agear resolve <id> [local|repo|<file>|-]`）时，会跳过交互界面并严格保持**第二篇：Agent 支持（For AI Agents）**中的 JSON 协议与退出码契约。
+
+---
+
+### 7. Windows 链接投影与受管副本回退/恢复
+
+在 Windows 上，Agear 使用 NTFS **junction**（`fs.symlink(..., 'junction')`）投影技能目录与 OMP agent 目录扩展，普通用户无需管理员权限也无需开启 Windows 开发者模式即可运行 `agear sync`。
+
+- **受管副本回退**：如果创建 junction 仍因链接不可用错误失败（例如位于 FAT/exFAT 分区或受限目录），Agear 会发出警告并回退为由本地账本追踪的**受管副本（managed copy，`mode: 'copy'`）**。副本会持续与仓库保持同步，本地修改会被保护为冲突而不会静默覆盖，`agear remove` 与 `agear apply --prune` 仍能正常清理未修改的副本。
+- **自动恢复为 junction**：受管副本只是临时回退。当后续 `agear apply` 发现未修改的受管副本且 junction 创建重新可用（例如将工作区移回 NTFS 或开启开发者模式）时，会自动将其升级回 junction（技能为 `relink`，OMP 扩展为 `relink-dir`）。已被本地修改的副本不会被覆盖。
+- **状态可见性与平台差异**：`agear status` 与 `agear doctor` 会显示当前的受管副本数量；macOS 与 Linux 继续使用常规符号链接。
 
 ---
 
