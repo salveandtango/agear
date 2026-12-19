@@ -66,16 +66,29 @@ agear sync                    # 纳入、确认、同步并应用
 | `a` | 标记当前可见的全部条目 |
 | `u` | 取消全部标记 |
 | `PageUp` / `PageDown` | 滚动较长的输出查看器 |
+| `1` / `2` / `3` / `e` | 交互式冲突解决器内：保留本地（`1`）、采用远端（`2`）、预览并保留两边（`3`），或用 `$VISUAL` / `$EDITOR` 手动编辑（`e`） |
 
-每个界面底部都会显示当前可用的按键提示。在唯一的同步预览页中，`Enter` 执行同步，`Esc` 取消。
+每个界面底部都会显示当前可用的按键提示。在唯一的同步预览页中，`Enter` 执行同步，`Esc` 取消；在交互式冲突解决器中，`Esc` 返回且不暂存或提交，`Abort` 确认框默认选中安全的 `Cancel`。
 
 ## 工作原理
 
 1. **一个可编辑的 Git 工作区**（默认 `~/.local/state/agear/repo`）作为唯一事实源：`skills/<id>/` 以符号链接挂到各工具技能目录，`extensions/<host>/<id>/` 存放各工具专属扩展，`projects/<name>/` 存放项目专属技能与文件。
 2. **`agear sync`** 自动纳入受管目录中的新技能、双向回采绑定项目的修改、提交前执行密钥扫描，然后提交/合并/推送并在本机应用。遇到冲突或本地删除时会暂停并展示清晰 diff——绝不静默覆盖或复活。
-3. **`agear resolve`** 把 Git 合并冲突与未受管的本地文件分歧统一到同一个查看/解决流程。
+3. **`agear resolve`** 把 Git 合并冲突与未受管的本地投影分歧统一到同一个查看/解决流程——在交互式 TTY 中打开两层嵌套交互式冲突解决器，在脚本与 AI Agent 场景下保持严格的 `-j` JSON 与非交互契约。
 4. **密钥只留在本地。** 用 `agear env add <skill> KEY1 'KEY2?'` 声明变量名；真实值只存于本机 `~/.config/agear/secrets.env`（`0600` 权限，永不提交）。技能脚本只读标准环境变量，通过 `agear run --skill <skill-id> -- <cmd>` 运行。提交、自动纳入与冲突解决前都会扫描并拦截明文 Token、`.env`、私钥与凭证文件（已核实的示例可用 `agear:allow-secret` 显式放行）。
 5. **同样为 AI Agent 设计。** `agear add agear` 安装内置 companion skill；核心命令支持 `-j / --json`（`schema_version: 1`）与语义化退出码：`0` 成功，`1` 错误，`2` 需要处理，`3` 密钥拦截，`4` 未初始化。非交互调用永不阻塞在 TTY 确认提示上。
+
+### 交互式冲突解决器
+
+在交互式 TTY 中，当 `agear sync` 遇到冲突、无参数运行 `agear resolve`，或从 TUI 控制面板进入冲突项时，会自动打开**两层嵌套交互式冲突解决器**：
+
+- **冲突文件列表 → 逐 hunk 对比解决**：选中冲突文件后逐块对比 `│ Local` 与 `│ Remote`，可按 `[1]` 保留本地、`[2]` 采用远端（GitHub）、`[3]` 保留两边（先展示合并预览，检测到同键不同值或 JSON 语法风险时告警），或按 `[e]` 调用 `$VISUAL` / `$EDITOR` 手动编辑（保存退出后实时校验，拦截残留冲突标记与明文密钥）。该文件所有 hunk 解决后自动暂存并返回文件列表。
+- **单步完成与安全默认值**：全部冲突就绪后，可先查看 **`Preview merged diff`**，再单步执行 **`Commit merge & push`**（纯本地投影冲突为 **`Apply projections`**，无远端或传入 `--no-push` 时为 **`Commit merge (local only)`**）。删改冲突仅提供两个选项（不提供 `Keep both`），`Esc` 返回且不提交，**`Abort`** 确认默认选中安全的 **`Cancel`**。
+- **保持 Agent 与非交互契约不变**：传入 `-j` / `--json`、处于非 TTY 环境、带有 `--dry-run` / `--abort`，或显式指定 `<id>`（`agear resolve <id> ...`）时不会进入交互界面，原有 Agent JSON 协议与命令行行为完全不变。
+
+### Windows 链接投影
+
+在 Windows 上，`agear` 使用 NTFS **junction**（`fs.symlink(..., 'junction')`）投影技能目录与 OMP agent 目录扩展，普通用户无需管理员权限也无需开启 Windows 开发者模式即可运行 `agear sync`。如果创建 junction 仍失败（例如位于 FAT/exFAT 分区或受限目录），`agear` 会发出警告并回退为本地账本（ledger）追踪的**受管副本（managed copy，`mode: 'copy'`）**：副本会持续与仓库保持同步，本地修改会被保护为冲突而不会静默覆盖，`agear remove` 与 `agear apply --prune` 也能正常清理。受管副本只是临时回退——当后续 `agear apply` 检测到未修改的受管副本且 junction 条件恢复（例如将工作区移回 NTFS 或开启开发者模式）时，会自动将其重新升级为 junction（`relink`），而已被本地修改的副本不会被覆盖。`agear status` 与 `agear doctor` 会显示当前的受管副本数量。macOS 与 Linux 继续使用常规符号链接。
 
 完整指南：[中文文档](https://agear.cc/zh/docs) · [English docs](https://agear.cc/docs)
 
@@ -89,7 +102,7 @@ agear sync                    # 纳入、确认、同步并应用
 | `agear diff [filter]` | 查看工作区与绑定项目的统一 diff |
 | `agear sync` | 自动纳入、回采、密钥扫描、提交、合并、推送并在本机应用 |
 | `agear apply [--dry-run]` | 把仓库中的技能、扩展与项目重新链接到本机 |
-| `agear resolve [<id> [local\|repo\|<file>\|-]]` | 查看并解决合并冲突或本地投影冲突 |
+| `agear resolve [<id> [local\|repo\|<file>\|-]]` | 无参数在 TTY 下打开交互式冲突解决器；传入 `<id>` 或 `-j` 则非交互查看并解决冲突 |
 | `agear add <url \| owner/repo \| path \| agear>` | 从 Git、`npx skills add ...` 命令或本地目录添加技能；或安装内置 companion skill |
 | `agear update [--check \| --sync \| --force] [id...]` | 检查或拉取上游更新；默认保护本地修改，`--force` 才会覆盖 |
 | `agear list [skills\|extensions\|projects] [query]` | 列出或过滤受管资产（也可用 `search` / `find`） |
