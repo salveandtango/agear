@@ -84,8 +84,8 @@ export function buildDashboardState(opts = {}) {
   const ledger = loadApplied();
   const skills = inspectSkills(cfg.repoPath, ledger, cfg.skillTargets);
   const activeSkills = skills.filter(s => s.status !== 'ledger-orphan');
-  const audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, { ignoredSkills: cfg.ignoredSkills });
-  const adoptPlan = planAdoption(cfg.repoPath, cfg);
+  const audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, { ignoredSkills: cfg.ignoredSkills, recordedSkills: ledger.skills });
+  const adoptPlan = planAdoption(cfg.repoPath, cfg, { ledger });
   const deletionPlan = planLocalDeletions(cfg.repoPath, cfg, ledger);
   const upstreamUpdates = getKnownUpstreamUpdates(cfg.repoPath);
   const hosts = activeHosts(cfg);
@@ -131,7 +131,7 @@ export function buildDashboardState(opts = {}) {
   let skillConflicts = 0;
   for (const statuses of skillsById.values()) {
     if (statuses.includes('unmanaged-conflict')) skillConflicts += 1;
-    else if (statuses.some(st => st === 'needs-link' || st === 'updated' || st === 'stale-removed')) pendingSkills += 1;
+    else if (statuses.some(st => st === 'needs-link' || st === 'needs-copy-update' || st === 'updated' || st === 'stale-removed')) pendingSkills += 1;
     else if (statuses.includes('adoptable')) adoptableSkills += 1;
     else if (statuses.includes('legacy-managed')) legacySkills += 1;
     else if (statuses.every(st => st === 'synced')) syncedSkills += 1;

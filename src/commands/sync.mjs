@@ -129,6 +129,7 @@ function serializeAdoptResult(adoptResult) {
     ...(adoptResult.conflicts.length ? { adopt_conflicts: adoptResult.conflicts } : {}),
     ...(adoptResult.skipped.length ? { adopt_skipped: adoptResult.skipped } : {}),
     ...(adoptResult.upstreams.length ? { inherited_upstreams: adoptResult.upstreams } : {}),
+    ...(adoptResult.copyFallbacks?.length ? { copy_fallbacks: adoptResult.copyFallbacks } : {}),
   };
 }
 
@@ -141,6 +142,13 @@ function formatAdoptLines(adoptResult) {
   }
   if (adoptResult.upstreams.length) {
     lines.push(`  ${style.dim('Tracked upstream from ~/.agents/.skill-lock.json:')} ${formatSampleList(adoptResult.upstreams, 4, u => `${u.id} (${u.source})`)}`);
+  }
+  if (adoptResult.copyFallbacks?.length) {
+    const items = formatSampleList(adoptResult.copyFallbacks, 4, f => adoptionLabel(f));
+    lines.push(
+      `${icon.warn()} ${style.yellow(`Kept ${adoptResult.copyFallbacks.length} adopted skill(s) as managed copies (Windows junction unavailable):`)} ${items}`,
+      `  ${style.dim('Managed copies stay in sync with the repo; local edits are protected from overwrite.')}`,
+    );
   }
   if (adoptResult.conflicts.length) {
     const items = formatSampleList(adoptResult.conflicts, 4, c => adoptionLabel(c));

@@ -258,6 +258,7 @@ export function formatActionTag(action) {
     case 'install':
     case 'copy':
     case 'adopt-copy':
+    case 'copy-dir':
       return style.green(action);
     case 'updated':
     case 'refresh':
