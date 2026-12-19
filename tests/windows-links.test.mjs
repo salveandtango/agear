@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { runCli } from '../src/cli.mjs';
+import { removeWholeProject } from '../src/commands/remove.mjs';
 import { planAdoption } from '../src/core/adopt.mjs';
-import { saveApplied } from '../src/core/config.mjs';
+import { loadApplied, loadConfig, saveApplied, saveConfig } from '../src/core/config.mjs';
 import { directoryHash } from '../src/core/safety.mjs';
 import * as ompProjector from '../src/hosts/omp.mjs';
 import {
@@ -13,6 +14,7 @@ import {
   createDirectoryLink,
   linkMatchesTarget,
   normalizeLinkTarget,
+  pathKey,
   removeEntrySync,
   removeLinkSync,
   samePath,
@@ -23,6 +25,7 @@ import {
   auditLocalSkills,
   inspectSkills,
   projectLinkWithFallback,
+  replaceSymlinkAtomic,
   uniqueUntrackedSkills,
 } from '../src/hosts/skills.mjs';
 
@@ -724,4 +727,314 @@ test('remove cleans unmodified Windows managed copies and protects locally modif
   assert.match(keepOut, /Protected unmanaged local entry/);
   assert.match(keepOut, /locally modified managed copy/);
   assert.equal(readFileSync(join(keepDest, 'SKILL.md'), 'utf8'), '---\nname: keep-copy\n---\n# Local edit\n');
+});
+
+test('removeSkill deduplicates aliased skillTargets for both target orders without ENOENT or false ignoredSkills', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-remove-alias-targets-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+  await runCli(['init']);
+
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  const canonicalDir = join(home, '.agents', 'skills');
+  const aliasDir = join(home, '.claude', 'skills');
+  mkdirSync(canonicalDir, { recursive: true });
+  mkdirSync(join(home, '.claude'), { recursive: true });
+  symlinkSync(canonicalDir, aliasDir);
+
+  for (const scenario of [
+    { label: 'canonical-first', targets: [canonicalDir, aliasDir], copyId: 'copy-canon', symId: 'sym-canon', ledgerTarget: canonicalDir },
+    { label: 'alias-first', targets: [aliasDir, canonicalDir], copyId: 'copy-alias', symId: 'sym-alias', ledgerTarget: aliasDir },
+  ]) {
+    const copyContent = `---\nname: ${scenario.copyId}\n---\n# ${scenario.label} copy\n`;
+    const symContent = `---\nname: ${scenario.symId}\n---\n# ${scenario.label} sym\n`;
+    const copyRepo = writeSkill(repo, scenario.copyId, copyContent);
+    const symRepo = writeSkill(repo, scenario.symId, symContent);
+
+    const copyDest = join(canonicalDir, scenario.copyId);
+    mkdirSync(copyDest, { recursive: true });
+    writeFileSync(join(copyDest, 'SKILL.md'), copyContent, 'utf8');
+
+    const symDest = join(canonicalDir, scenario.symId);
+    symlinkSync(symRepo, symDest);
+
+    const cfg = loadConfig();
+    saveConfig({ ...cfg, skillTargets: scenario.targets, ignoredSkills: [] });
+    saveApplied({
+      version: 1,
+      skills: {
+        [canonicalDir]: {
+          [scenario.copyId]: { target: copyRepo, treeHash: directoryHash(copyRepo), mode: 'copy' },
+          [scenario.symId]: { target: symRepo, treeHash: directoryHash(symRepo) },
+        },
+        [aliasDir]: {
+          [scenario.copyId]: { target: copyRepo, treeHash: directoryHash(copyRepo), mode: 'copy' },
+          [scenario.symId]: { target: symRepo, treeHash: directoryHash(symRepo) },
+        },
+      },
+      extensions: {},
+      projects: {},
+    });
+
+    const copyOut = await runCli(['remove', scenario.copyId]);
+    assert.match(copyOut, new RegExp(`skill/${scenario.copyId}: unlink`), scenario.label);
+    assert.doesNotMatch(copyOut, /Protected unmanaged local entry/, scenario.label);
+    assert.equal(existsSync(copyDest), false, `${scenario.label} copy local removed`);
+    assert.equal(existsSync(copyRepo), false, `${scenario.label} copy repo removed`);
+
+    const symOut = await runCli(['remove', scenario.symId]);
+    assert.match(symOut, new RegExp(`skill/${scenario.symId}: unlink`), scenario.label);
+    assert.doesNotMatch(symOut, /Protected unmanaged local entry/, scenario.label);
+    assert.equal(existsSync(symDest), false, `${scenario.label} sym local removed`);
+    assert.equal(existsSync(symRepo), false, `${scenario.label} sym repo removed`);
+
+    const ledgerAfter = loadApplied();
+    assert.equal(ledgerAfter.skills[canonicalDir]?.[scenario.copyId], undefined, `${scenario.label} canonical copy ledger cleared`);
+    assert.equal(ledgerAfter.skills[aliasDir]?.[scenario.copyId], undefined, `${scenario.label} alias copy ledger cleared`);
+    assert.equal(ledgerAfter.skills[canonicalDir]?.[scenario.symId], undefined, `${scenario.label} canonical sym ledger cleared`);
+    assert.equal(ledgerAfter.skills[aliasDir]?.[scenario.symId], undefined, `${scenario.label} alias sym ledger cleared`);
+    assert.deepEqual(loadConfig().ignoredSkills ?? [], [], `${scenario.label} ignoredSkills clean`);
+
+    // Alias-only ledger entry should still be recognized and cleaned when alias target is listed.
+    const aliasOnlyId = `${scenario.copyId}-only`;
+    const aliasOnlyContent = `---\nname: ${aliasOnlyId}\n---\n# Alias only\n`;
+    const aliasOnlyRepo = writeSkill(repo, aliasOnlyId, aliasOnlyContent);
+    const aliasOnlyDest = join(canonicalDir, aliasOnlyId);
+    mkdirSync(aliasOnlyDest, { recursive: true });
+    writeFileSync(join(aliasOnlyDest, 'SKILL.md'), aliasOnlyContent, 'utf8');
+    saveApplied({
+      version: 1,
+      skills: {
+        [scenario.ledgerTarget]: {
+          [aliasOnlyId]: { target: aliasOnlyRepo, treeHash: directoryHash(aliasOnlyRepo), mode: 'copy' },
+        },
+      },
+      extensions: {},
+      projects: {},
+    });
+    const aliasOnlyOut = await runCli(['remove', aliasOnlyId]);
+    assert.match(aliasOnlyOut, new RegExp(`skill/${aliasOnlyId}: unlink`), `${scenario.label} alias-only`);
+    assert.doesNotMatch(aliasOnlyOut, /Protected unmanaged local entry/, `${scenario.label} alias-only`);
+    assert.equal(existsSync(aliasOnlyDest), false);
+    assert.equal(existsSync(aliasOnlyRepo), false);
+    assert.equal(loadApplied().skills[scenario.ledgerTarget]?.[aliasOnlyId], undefined);
+    assert.deepEqual(loadConfig().ignoredSkills ?? [], []);
+  }
+});
+
+test('normalizeLinkTarget, pathKey, and samePath handle Windows extended-length and UNC prefixes', () => {
+  assert.equal(
+    normalizeLinkTarget('\\\\?\\UNC\\server\\share\\skills\\demo', 'C:\\Users\\me\\.agents\\skills\\demo', { platform: 'win32' }),
+    '\\\\server\\share\\skills\\demo',
+  );
+  assert.equal(
+    normalizeLinkTarget('\\??\\UNC\\server\\share\\skills\\demo', '/tmp/skills/demo', { platform: 'win32' }),
+    '\\\\server\\share\\skills\\demo',
+  );
+
+  assert.equal(pathKey('\\\\?\\C:\\A\\B', { platform: 'win32' }), 'c:\\a\\b');
+  assert.equal(pathKey('\\??\\C:\\A\\B\\', { platform: 'win32' }), 'c:\\a\\b');
+  assert.equal(pathKey('\\\\?\\UNC\\Server\\Share\\Dir', { platform: 'win32' }), '\\\\server\\share\\dir');
+  assert.equal(pathKey('\\??\\UNC\\Server\\Share\\Dir\\', { platform: 'win32' }), '\\\\server\\share\\dir');
+
+  assert.equal(samePath('\\\\?\\C:\\a', 'C:\\a', { platform: 'win32' }), true);
+  assert.equal(samePath('\\??\\C:\\A\\B', 'c:/a/b/', { platform: 'win32' }), true);
+  assert.equal(samePath('\\\\?\\UNC\\Server\\Share\\a', '\\\\server\\share\\a', { platform: 'win32' }), true);
+  assert.equal(samePath('\\??\\UNC\\Server\\Share\\a', '\\\\server\\share\\a', { platform: 'win32' }), true);
+  assert.equal(samePath('\\\\?\\C:\\a', 'C:\\b', { platform: 'win32' }), false);
+});
+
+test('isLinkUnavailableError strictly respects explicit non-allowlisted error codes', () => {
+  const deceptiveMessages = [
+    'path /tmp/privilege/skill busy',
+    'unsupported volume name',
+    'feature not supported check failed',
+    'operation not permitted by lock holder',
+    'permission denied in message text',
+  ];
+  for (const code of ['EBUSY', 'ENOSPC', 'ENOENT', 'EEXIST']) {
+    for (const msg of deceptiveMessages) {
+      assert.equal(
+        isLinkUnavailableError(Object.assign(new Error(msg), { code })),
+        false,
+        `${code} with message "${msg}" must not be treated as link-unavailable`,
+      );
+    }
+  }
+  for (const code of ['EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EINVAL', 'ENOTCAPABLE']) {
+    assert.equal(
+      isLinkUnavailableError(Object.assign(new Error('opaque error'), { code })),
+      true,
+      `${code} must be treated as link-unavailable`,
+    );
+  }
+  assert.equal(isLinkUnavailableError(new Error('A required privilege is not held by the client')), true);
+  assert.equal(isLinkUnavailableError(new Error('symlink operation unsupported')), true);
+  assert.equal(isLinkUnavailableError(new Error('disk full')), false);
+});
+
+test('adoptDirectoryAsSymlink and replaceSymlinkAtomic roll back backups even when temp cleanup throws', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-win-rollback-')));
+  try {
+    const repoDir = join(root, 'repo');
+    const repoSkill = writeSkill(repoDir, 'demo');
+
+    for (const cleanupCode of ['EBUSY', 'EPERM']) {
+      const targetDir = join(root, `adopt-${cleanupCode}`);
+      mkdirSync(targetDir, { recursive: true });
+      const adoptDir = join(targetDir, 'demo');
+      mkdirSync(adoptDir, { recursive: true });
+      writeFileSync(join(adoptDir, 'SKILL.md'), SKILL_MD, 'utf8');
+
+      let renameCall = 0;
+      assert.throws(() => adoptDirectoryAsSymlink(repoSkill, adoptDir, directoryHash(repoSkill), {
+        platform: 'win32',
+        renameSync(from, to) {
+          renameCall += 1;
+          if (renameCall === 2) {
+            throw Object.assign(new Error('simulated rename failure'), { code: 'EACCES' });
+          }
+          return renameSync(from, to);
+        },
+        removeEntry() {
+          throw Object.assign(new Error(`simulated ${cleanupCode}`), { code: cleanupCode });
+        },
+      }), err => err.code === 'EACCES');
+
+      assert.equal(lstatSync(adoptDir).isDirectory(), true, `${cleanupCode}: original dir restored`);
+      assert.equal(lstatSync(adoptDir).isSymbolicLink(), false, `${cleanupCode}: restored entry is real dir`);
+      assert.equal(readFileSync(join(adoptDir, 'SKILL.md'), 'utf8'), SKILL_MD, `${cleanupCode}: content intact`);
+      assert.equal(
+        readdirSync(targetDir).some(n => n.startsWith('.agear-adopt-') && !n.startsWith('.agear-adopt-link-')),
+        false,
+        `${cleanupCode}: backup dir rolled back`,
+      );
+    }
+
+    // replaceSymlinkAtomic also restores the previous link if swap fails and temp cleanup throws.
+    const replaceDir = join(root, 'replace');
+    mkdirSync(replaceDir, { recursive: true });
+    const oldTarget = join(root, 'old-target');
+    mkdirSync(oldTarget, { recursive: true });
+    writeFileSync(join(oldTarget, 'SKILL.md'), '---\nname: demo\n---\n# Old\n', 'utf8');
+    const linkPath = join(replaceDir, 'demo');
+    symlinkSync(oldTarget, linkPath);
+
+    let replaceRenameCall = 0;
+    assert.throws(() => replaceSymlinkAtomic(repoSkill, linkPath, {
+      platform: 'win32',
+      renameSync(from, to) {
+        replaceRenameCall += 1;
+        if (replaceRenameCall === 2) {
+          throw Object.assign(new Error('simulated swap failure'), { code: 'EACCES' });
+        }
+        return renameSync(from, to);
+      },
+      removeEntry() {
+        throw Object.assign(new Error('simulated EBUSY'), { code: 'EBUSY' });
+      },
+    }), err => err.code === 'EACCES');
+
+    assert.equal(lstatSync(linkPath).isSymbolicLink(), true, 'previous link restored');
+    assert.equal(readlinkSync(linkPath), oldTarget, 'previous link target preserved');
+    assert.equal(readFileSync(join(oldTarget, 'SKILL.md'), 'utf8'), '---\nname: demo\n---\n# Old\n');
+    assert.equal(readdirSync(replaceDir).some(n => n.startsWith('.agear-old-')), false, 'backup link rolled back');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('removeWholeProject removes matching dangling/extended-prefix links safely without touching target contents', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-win-remove-proj-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  });
+  await runCli(['init']);
+
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  const projectName = 'WinProj';
+  const localDir = join(root, 'project-local');
+  const targetBase = join(localDir, '.agents', 'skills');
+  mkdirSync(targetBase, { recursive: true });
+  mkdirSync(join(repo, 'projects', projectName, 'skills'), { recursive: true });
+
+  // External target directory to prove live link removal never deletes target contents.
+  const externalTarget = join(root, 'external-target');
+  mkdirSync(externalTarget, { recursive: true });
+  writeFileSync(join(externalTarget, 'keep.txt'), 'keep me', 'utf8');
+
+  const otherTarget = join(root, 'other-target');
+  mkdirSync(otherTarget, { recursive: true });
+  writeFileSync(join(otherTarget, 'other.txt'), 'stay untouched', 'utf8');
+
+  const danglingDriveLink = join(targetBase, 'dangling-drive');
+  symlinkSync('\\\\?\\C:\\Removed\\Skill', danglingDriveLink);
+
+  const danglingUncLink = join(targetBase, 'dangling-unc');
+  symlinkSync('\\\\?\\UNC\\server\\share\\skill', danglingUncLink);
+
+  const livePrefixedLink = join(targetBase, 'live-prefixed');
+  symlinkSync(externalTarget, livePrefixedLink);
+
+  const unmanagedLiveLink = join(targetBase, 'unmanaged-live');
+  symlinkSync(otherTarget, unmanagedLiveLink);
+
+  const unmanagedDanglingLink = join(targetBase, 'unmanaged-dangling');
+  symlinkSync('\\\\?\\C:\\SomeoneElse\\Skill', unmanagedDanglingLink);
+
+  const cfg = loadConfig();
+  saveConfig({ ...cfg, projects: { [projectName]: localDir } });
+  saveApplied({
+    version: 1,
+    skills: {},
+    extensions: {},
+    projects: {
+      [projectName]: {
+        skills: {
+          [`${targetBase}:dangling-drive`]: { target: 'c:\\removed\\skill' },
+          [`${targetBase}:dangling-unc`]: { target: '\\\\SERVER\\SHARE\\SKILL' },
+          [`${targetBase}:live-prefixed`]: { target: `\\\\?\\${externalTarget.toUpperCase()}` },
+          [`${targetBase}:unmanaged-live`]: { target: 'c:\\expected\\different' },
+          [`${targetBase}:unmanaged-dangling`]: { target: 'c:\\expected\\other' },
+        },
+        ompExtensions: {},
+        files: {},
+      },
+    },
+  });
+
+  const result = removeWholeProject(loadConfig(), projectName, { platform: 'win32' });
+  const actionByPath = new Map(result.actions.map(a => [a.path, a.action]));
+  assert.equal(actionByPath.get(danglingDriveLink), 'remove');
+  assert.equal(actionByPath.get(danglingUncLink), 'remove');
+  assert.equal(actionByPath.get(livePrefixedLink), 'remove');
+  assert.equal(actionByPath.get(unmanagedLiveLink), 'protected');
+  assert.equal(actionByPath.get(unmanagedDanglingLink), 'protected');
+
+  assert.equal(lstatSync(danglingDriveLink, { throwIfNoEntry: false }), undefined);
+  assert.equal(lstatSync(danglingUncLink, { throwIfNoEntry: false }), undefined);
+  assert.equal(lstatSync(livePrefixedLink, { throwIfNoEntry: false }), undefined);
+  assert.equal(readFileSync(join(externalTarget, 'keep.txt'), 'utf8'), 'keep me');
+  assert.equal(lstatSync(unmanagedLiveLink).isSymbolicLink(), true);
+  assert.equal(readFileSync(join(otherTarget, 'other.txt'), 'utf8'), 'stay untouched');
+  assert.equal(lstatSync(unmanagedDanglingLink).isSymbolicLink(), true);
 });
