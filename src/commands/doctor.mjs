@@ -398,7 +398,12 @@ function addEnvChecks(addCheck, cfg, opts) {
   }
 
   const boundProjects = cfg.projects ?? {};
-  const lookup = buildEnvLookup({ env: opts.env, secretsFile: opts.secretsFile });
+  const lookup = buildEnvLookup({
+    env: opts.env,
+    secretsFile: opts.secretsFile,
+    stderr: opts.stderr,
+    platform: opts.platform,
+  });
   const applicable = [...profiles.values()].filter(p =>
     p.scope === 'global' || (p.scope.startsWith('project/') && Object.hasOwn(boundProjects, p.scope.slice('project/'.length)))
   );
@@ -634,6 +639,8 @@ export function runDoctor(opts = {}) {
     const onboardingOpts = {
       env: opts.env,
       secretsFile: opts.secretsFile,
+      stderr: opts.stderr,
+      platform: opts.platform,
       checkGhAuth: opts.checkGhAuth,
     };
     let onboarding;

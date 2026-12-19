@@ -95,18 +95,26 @@ export class SecretStore {
  * Local POSIX 0600 file-backed SecretStore (`secrets.env`).
  */
 export class FileSecretStore extends SecretStore {
-  constructor({ filePath = secretsEnvFile(), stderr = process.stderr, warnOnLoad = true } = {}) {
+  constructor({
+    filePath = secretsEnvFile(),
+    stderr = process.stderr,
+    warnOnLoad = true,
+    platform = process.platform,
+    lstat = lstatSync,
+  } = {}) {
     super();
     this.filePath = resolve(filePath);
     this.stderr = stderr;
     this.warnOnLoad = warnOnLoad;
+    this.platform = platform;
+    this.lstat = lstat;
     this._warnedOnce = false;
   }
 
-  inspectPermissions() {
+  inspectPermissions({ platform = this.platform, lstat = this.lstat } = {}) {
     let st;
     try {
-      st = lstatSync(this.filePath);
+      st = lstat(this.filePath);
     } catch (err) {
       if (err?.code === 'ENOENT') {
         return {
@@ -121,13 +129,25 @@ export class FileSecretStore extends SecretStore {
     }
     const mode = st.mode & 0o777;
     if (st.isSymbolicLink()) {
+      const symlinkHint = platform === 'win32'
+        ? 'Replace it with a regular local file.'
+        : 'Replace it with a regular 0600 file.';
       return {
         exists: true,
         filePath: this.filePath,
         mode,
         tooPermissive: true,
         isSymlink: true,
-        warning: `Warning: ${this.filePath} is a symbolic link. Replace it with a regular 0600 file.`,
+        warning: `Warning: ${this.filePath} is a symbolic link. ${symlinkHint}`,
+      };
+    }
+    if (platform === 'win32') {
+      return {
+        exists: true,
+        filePath: this.filePath,
+        mode,
+        tooPermissive: false,
+        warning: null,
       };
     }
     const tooPermissive = (mode & 0o077) !== 0;
@@ -283,5 +303,7 @@ export function createSecretStore(options = {}) {
     filePath: options.secretsFile || secretsEnvFile(),
     stderr: options.stderr ?? process.stderr,
     warnOnLoad: options.warnOnLoad !== undefined ? Boolean(options.warnOnLoad) : true,
+    platform: options.platform ?? process.platform,
+    ...(options.lstat ? { lstat: options.lstat } : {}),
   });
 }

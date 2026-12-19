@@ -188,10 +188,32 @@ export function resolveEditorInvocation(editorRaw, filePath, {
   exists = existsSync,
 } = {}) {
   const rawEditor = String(editorRaw ?? '');
-  if (platform === 'win32' && /[\r\n\0]/u.test(rawEditor)) {
-    throw new TypeError('Editor command cannot contain control characters (CR, LF, or NUL).');
+  const envVars = env ?? {};
+  const pathext = String(envVars.PATHEXT || envVars.Pathext || '.COM;.EXE;.BAT;.CMD')
+    .split(';')
+    .map(entry => entry.trim())
+    .filter(Boolean);
+  let parts;
+  if (platform === 'win32') {
+    assertNoCmdControlChars(rawEditor);
+    const trimmed = rawEditor.trim();
+    let matchedWholePath = false;
+    if (trimmed && !trimmed.includes('"') && /\s/u.test(trimmed)) {
+      if (exists(trimmed)) {
+        matchedWholePath = true;
+      } else if (/[\\/]/u.test(trimmed)) {
+        const base = trimmed.split(/[\\/]/u).pop() || trimmed;
+        if (base.lastIndexOf('.') <= 0) {
+          matchedWholePath = pathext.some(
+            ext => exists(`${trimmed}${ext.toLowerCase()}`) || exists(`${trimmed}${ext}`),
+          );
+        }
+      }
+    }
+    parts = matchedWholePath ? [trimmed] : splitCommandLine(rawEditor, { platform });
+  } else {
+    parts = splitCommandLine(rawEditor, { platform });
   }
-  const parts = splitCommandLine(rawEditor, { platform });
   if (!parts.length) return { command: '', args: [], windowsVerbatimArguments: false };
   if (platform === 'win32') {
     for (const part of parts) assertNoCmdControlChars(part);
@@ -199,15 +221,10 @@ export function resolveEditorInvocation(editorRaw, filePath, {
   if (platform !== 'win32') {
     return { command: parts[0], args: [...parts.slice(1), filePath], windowsVerbatimArguments: false };
   }
-  const envVars = env ?? {};
   const baseName = parts[0].split(/[\\/]/u).pop() || parts[0];
   const dotIndex = baseName.lastIndexOf('.');
   const directExt = dotIndex > 0 ? baseName.slice(dotIndex).toLowerCase() : '';
   const isCmdScript = ext => ext === '.cmd' || ext === '.bat';
-  const pathext = String(envVars.PATHEXT || envVars.Pathext || '.COM;.EXE;.BAT;.CMD')
-    .split(';')
-    .map(entry => entry.trim())
-    .filter(Boolean);
   let resolvedCommand = parts[0];
   let resolvedExt = directExt;
 
@@ -479,9 +496,9 @@ async function resolveGitContentEntry(ctx, entry) {
       },
       {
         value: 'edit',
-        label: '[e] Edit manually',
-        description: 'Open $VISUAL / $EDITOR to hand-merge this hunk.',
-        safetyNote: 'Editor runs outside raw mode; markers and secrets are blocked before staging.',
+        label: '[e] Edit manually (this hunk only)',
+        description: 'Open $VISUAL / $EDITOR with only this conflict hunk (not the full file).',
+        safetyNote: 'Surrounding file lines stay untouched; markers and secrets are blocked before staging.',
       },
     ];
 
@@ -518,7 +535,7 @@ async function resolveGitContentEntry(ctx, entry) {
         title: `Keep Both — Preview Merge (${displayPath(conflict)} · hunk ${hunkIndex + 1}/${total})`,
         willDo: [`Insert local + remote lines for hunk ${hunkIndex + 1} into ${displayPath(conflict)}`],
         willNotTouch: ['File is not staged until every hunk is resolved'],
-        notices: risks.map(warning => `${warning} — cancel and press [e] Edit manually if needed.`),
+        notices: risks.map(warning => `${warning} — cancel and press [e] Edit manually (this hunk only) if needed.`),
         previewText: previewText || '(empty)',
         confirmLabel: 'Keep both',
         cancelLabel: 'Cancel (back to hunk options)',
@@ -584,8 +601,8 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
     },
     ...(parsed.binary ? [] : [{
       value: 'edit',
-      label: '[e] Edit manually',
-      description: 'Open $VISUAL / $EDITOR to edit the merged file content.',
+      label: '[e] Edit manually (full file)',
+      description: 'Open $VISUAL / $EDITOR to edit the full file content.',
       safetyNote: 'Validated for conflict markers and secrets before staging.',
     }]),
   ];
