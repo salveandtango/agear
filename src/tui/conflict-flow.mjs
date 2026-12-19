@@ -108,7 +108,7 @@ export function splitCommandLine(input, { platform = process.platform } = {}) {
       }
       continue;
     }
-    if (ch === '"' || ch === "'") {
+    if (ch === '"' || (!windows && ch === "'")) {
       quote = ch;
       continue;
     }
@@ -130,17 +130,46 @@ export function splitCommandLine(input, { platform = process.platform } = {}) {
   return parts;
 }
 
-function quoteCmdArgument(token) {
-  const value = String(token ?? '');
-  if (!value) return '""';
-  if (!/[\s"&()<>^|]/u.test(value)) return value;
-  return `"${value.replace(/"/gu, '""')}"`;
+function assertNoCmdControlChars(value) {
+  if (/[\r\n\0]/u.test(String(value ?? ''))) {
+    throw new TypeError('Editor command cannot contain control characters (CR, LF, or NUL).');
+  }
 }
 
-function buildCmdInvocation(parts, filePath, env) {
+export function quoteCmdArgument(token) {
+  const value = String(token ?? '');
+  if (!value) return '""';
+  if (!/[\s"&()<>^|;,=%!]/u.test(value)) return value;
+  // Quote for cmd.exe with doubled embedded quotes (MS C runtime backslash rules),
+  // then neutralize %VAR% expansion using an empty %cd% substring.
+  let quoted = '"';
+  let backslashes = 0;
+  for (const char of value) {
+    if (char === '\\') {
+      backslashes += 1;
+      continue;
+    }
+    if (char === '"') {
+      quoted += `${'\\'.repeat(backslashes * 2)}""`;
+    } else {
+      quoted += `${'\\'.repeat(backslashes)}${char}`;
+    }
+    backslashes = 0;
+  }
+  quoted += `${'\\'.repeat(backslashes * 2)}"`;
+  return quoted.replace(/%/gu, '%%cd:~,%');
+}
+
+function buildCmdInvocation(commandParts, filePath, env) {
   const comspec = env.ComSpec || env.COMSPEC || env.comspec || 'cmd.exe';
-  const line = [parts[0], ...parts.slice(1), filePath].map(quoteCmdArgument).join(' ');
-  return { command: comspec, args: ['/d', '/s', '/c', `"${line}"`] };
+  const tokens = [...commandParts, filePath];
+  for (const token of tokens) assertNoCmdControlChars(token);
+  const line = tokens.map(quoteCmdArgument).join(' ');
+  return {
+    command: comspec,
+    args: ['/d', '/v:off', '/s', '/c', `"${line}"`],
+    windowsVerbatimArguments: true,
+  };
 }
 
 function windowsJoin(dir, name) {
@@ -158,10 +187,17 @@ export function resolveEditorInvocation(editorRaw, filePath, {
   env = process.env,
   exists = existsSync,
 } = {}) {
-  const parts = splitCommandLine(String(editorRaw ?? ''), { platform });
-  if (!parts.length) return { command: '', args: [] };
+  const rawEditor = String(editorRaw ?? '');
+  if (platform === 'win32' && /[\r\n\0]/u.test(rawEditor)) {
+    throw new TypeError('Editor command cannot contain control characters (CR, LF, or NUL).');
+  }
+  const parts = splitCommandLine(rawEditor, { platform });
+  if (!parts.length) return { command: '', args: [], windowsVerbatimArguments: false };
+  if (platform === 'win32') {
+    for (const part of parts) assertNoCmdControlChars(part);
+  }
   if (platform !== 'win32') {
-    return { command: parts[0], args: [...parts.slice(1), filePath] };
+    return { command: parts[0], args: [...parts.slice(1), filePath], windowsVerbatimArguments: false };
   }
   const envVars = env ?? {};
   const baseName = parts[0].split(/[\\/]/u).pop() || parts[0];
@@ -178,13 +214,11 @@ export function resolveEditorInvocation(editorRaw, filePath, {
   if (!directExt) {
     const pathVar = envVars.PATH || envVars.Path || envVars.path || '';
     const dirs = String(pathVar).split(';').filter(Boolean);
+    const hasPathSeparator = /[\\/]/u.test(parts[0]);
     let found = null;
-    for (const dir of dirs) {
+    if (hasPathSeparator) {
       for (const ext of pathext) {
-        const candidates = [
-          windowsJoin(dir, `${parts[0]}${ext.toLowerCase()}`),
-          windowsJoin(dir, `${parts[0]}${ext}`),
-        ];
+        const candidates = [`${parts[0]}${ext.toLowerCase()}`, `${parts[0]}${ext}`];
         for (const candidate of candidates) {
           if (exists(candidate)) {
             found = { path: candidate, ext: ext.toLowerCase() };
@@ -193,19 +227,39 @@ export function resolveEditorInvocation(editorRaw, filePath, {
         }
         if (found) break;
       }
-      if (found) break;
+    } else {
+      for (const dir of dirs) {
+        for (const ext of pathext) {
+          const candidates = [
+            windowsJoin(dir, `${parts[0]}${ext.toLowerCase()}`),
+            windowsJoin(dir, `${parts[0]}${ext}`),
+          ];
+          for (const candidate of candidates) {
+            if (exists(candidate)) {
+              found = { path: candidate, ext: ext.toLowerCase() };
+              break;
+            }
+          }
+          if (found) break;
+        }
+        if (found) break;
+      }
     }
     if (found) {
       resolvedCommand = found.path;
       resolvedExt = found.ext;
     } else {
       const pathextHasCmd = pathext.some(ext => isCmdScript(ext.toLowerCase()));
-      if (pathextHasCmd) return buildCmdInvocation(parts, filePath, envVars);
+      if (pathextHasCmd) {
+        return buildCmdInvocation([resolvedCommand, ...parts.slice(1)], filePath, envVars);
+      }
     }
   }
 
-  if (isCmdScript(resolvedExt)) return buildCmdInvocation(parts, filePath, envVars);
-  return { command: resolvedCommand, args: [...parts.slice(1), filePath] };
+  if (isCmdScript(resolvedExt)) {
+    return buildCmdInvocation([resolvedCommand, ...parts.slice(1)], filePath, envVars);
+  }
+  return { command: resolvedCommand, args: [...parts.slice(1), filePath], windowsVerbatimArguments: false };
 }
 
 async function editWithExternalEditor(io, initialText, {
@@ -241,7 +295,11 @@ async function editWithExternalEditor(io, initialText, {
     writeFileSync(editFile, initialText ?? '', 'utf8');
     io.exitRaw();
     exitedRaw = true;
-    result = spawnSync(resolvedInvocation.command, resolvedInvocation.args, { stdio: 'inherit', env: effectiveEnv });
+    result = spawnSync(resolvedInvocation.command, resolvedInvocation.args, {
+      stdio: 'inherit',
+      env: effectiveEnv,
+      windowsVerbatimArguments: Boolean(resolvedInvocation.windowsVerbatimArguments),
+    });
     if (!result?.error && result?.status === 0) {
       fileText = readFileSync(editFile, 'utf8');
       if (validate) validate(fileText);
@@ -335,7 +393,7 @@ function describeEntry(entry) {
     }
     const parsed = parseConflictHunks(conflict.stages?.working ?? '');
     if (parsed.binary) {
-      return 'Binary or non-text conflict. Resolve the whole file with Keep local, Use remote, or Edit manually.';
+      return 'Binary or non-text conflict. Resolve the whole file with Keep local or Use remote.';
     }
     if (parsed.hunks.length > 0) {
       return `Resolve ${parsed.hunks.length} conflict hunk${parsed.hunks.length === 1 ? '' : 's'} in ${displayPath(conflict)} one by one.`;
@@ -858,7 +916,7 @@ async function finishFlow(ctx) {
   const ok = !(res.conflicts?.length) && (res.exitCode ?? 0) === 0;
   const exitCode = res.exitCode ?? (ok ? 0 : 2);
   const viewer = await outputViewer({
-    title: 'Sync Result',
+    title: 'Apply Result',
     content: res.text,
     tone: ok ? 'ok' : 'warn',
     backLabel: viewerBack,
@@ -970,16 +1028,17 @@ export async function runConflictResolver({
       }
 
       let finishItemIndex = -1;
+      const remoteUrl = merging ? getRemoteUrl(cfg.repoPath, remoteName, { env: ctx.envOpts?.env }) : null;
+      const canPush = Boolean(remoteUrl) && !ctx.syncDeps?.noPush;
+      const finishLabel = merging
+        ? (canPush ? `Commit merge & push to ${remoteName}/${branch}` : 'Commit merge (local only)')
+        : 'Apply projections';
       if (allStaged) {
         items.push({ separator: merging ? 'Finish sync' : 'Finish apply' });
         finishItemIndex = items.length;
-        const remoteUrl = merging ? getRemoteUrl(cfg.repoPath, remoteName, { env: ctx.envOpts?.env }) : null;
-        const canPush = Boolean(remoteUrl) && !ctx.syncDeps?.noPush;
         items.push({
           value: '__finish__',
-          label: merging
-            ? (canPush ? `Commit merge & push to ${remoteName}/${branch}` : 'Commit merge (local only)')
-            : 'Apply projections',
+          label: finishLabel,
           recommended: true,
           description: merging
             ? (canPush
@@ -1016,7 +1075,7 @@ export async function runConflictResolver({
         label: backLabel,
         mode: 'read-only',
         description: merging && allStaged
-          ? 'Merge is staged but not committed yet. Commit merge & push before leaving.'
+          ? `Merge is staged but not committed yet. ${finishLabel} before leaving.`
           : 'Leave remaining conflicts unresolved and return.',
         safetyNote: merging && allStaged
           ? 'The merge stays uncommitted until you finish sync.'

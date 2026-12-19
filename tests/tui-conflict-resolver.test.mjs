@@ -584,7 +584,8 @@ test('projection-only conflicts resolve through Keep local / Use repo and finish
   assert.doesNotMatch(text, /✓ staged/);
   assert.doesNotMatch(text, /preview \+ confirm/);
   assert.doesNotMatch(text, /Commit merge & push/);
-  assert.match(text, /✓ Sync Result/);
+  assert.match(text, /✓ Apply Result/);
+  assert.doesNotMatch(text, /Sync Result/);
   assert.match(readFileSync(join(repo, 'skills', 'skill-u', 'SKILL.md'), 'utf8'), /local version/);
 });
 
