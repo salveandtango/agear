@@ -943,6 +943,7 @@ export async function runCliResult(argv, deps = {}) {
         json: flags.json,
         env: deps.env,
         secretsFile: deps.secretsFile,
+        platform: deps.platform,
         checkGhAuth: deps.checkGhAuth,
         cwd: deps.cwd,
         stderr: deps.stderr,

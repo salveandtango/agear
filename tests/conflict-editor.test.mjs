@@ -161,6 +161,104 @@ test('resolveEditorInvocation rejects CR, LF, and NUL in Windows editor commands
   );
 });
 
+test('resolveEditorInvocation accepts unquoted Windows paths containing spaces while preserving quoted/arg splitting', () => {
+  const baseEnv = { ComSpec: 'C:\\Windows\\System32\\cmd.exe', PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+
+  const unquotedCmd = resolveEditorInvocation(
+    'C:\\Program Files\\Microsoft VS Code\\bin\\code.cmd',
+    'C:\\Temp\\merge.md',
+    {
+      platform: 'win32',
+      env: baseEnv,
+      exists: candidate => candidate.toLowerCase() === 'c:\\program files\\microsoft vs code\\bin\\code.cmd',
+    },
+  );
+  assert.equal(unquotedCmd.command, 'C:\\Windows\\System32\\cmd.exe');
+  assert.deepEqual(unquotedCmd.args.slice(0, 4), ['/d', '/v:off', '/s', '/c']);
+  assert.equal(unquotedCmd.windowsVerbatimArguments, true);
+  assert.match(unquotedCmd.args[4], /"C:\\Program Files\\Microsoft VS Code\\bin\\code\.cmd"/);
+  assert.match(unquotedCmd.args[4], /merge\.md/);
+
+  const unquotedExe = resolveEditorInvocation(
+    'C:\\Program Files\\Notepad++\\notepad++.exe',
+    'C:\\Temp\\merge.md',
+    {
+      platform: 'win32',
+      env: baseEnv,
+      exists: candidate => candidate.toLowerCase() === 'c:\\program files\\notepad++\\notepad++.exe',
+    },
+  );
+  assert.equal(unquotedExe.command, 'C:\\Program Files\\Notepad++\\notepad++.exe');
+  assert.deepEqual(unquotedExe.args, ['C:\\Temp\\merge.md']);
+  assert.equal(unquotedExe.windowsVerbatimArguments, false);
+
+  const unquotedExtlessCmd = resolveEditorInvocation(
+    'C:\\Program Files\\Microsoft VS Code\\bin\\code',
+    'C:\\Temp\\merge.md',
+    {
+      platform: 'win32',
+      env: baseEnv,
+      exists: candidate => candidate.toLowerCase() === 'c:\\program files\\microsoft vs code\\bin\\code.cmd',
+    },
+  );
+  assert.equal(unquotedExtlessCmd.command, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(unquotedExtlessCmd.windowsVerbatimArguments, true);
+  assert.match(unquotedExtlessCmd.args[4], /"C:\\Program Files\\Microsoft VS Code\\bin\\code\.cmd"/);
+
+  const unquotedExtlessExe = resolveEditorInvocation(
+    'C:\\Program Files\\Notepad++\\notepad++',
+    'C:\\Temp\\merge.md',
+    {
+      platform: 'win32',
+      env: baseEnv,
+      exists: candidate => candidate.toLowerCase() === 'c:\\program files\\notepad++\\notepad++.exe',
+    },
+  );
+  assert.equal(unquotedExtlessExe.command, 'C:\\Program Files\\Notepad++\\notepad++.exe');
+  assert.deepEqual(unquotedExtlessExe.args, ['C:\\Temp\\merge.md']);
+  assert.equal(unquotedExtlessExe.windowsVerbatimArguments, false);
+
+  // Quoted paths with flags and regular command+arg invocations keep splitting normally.
+  const quotedWithArgs = resolveEditorInvocation(
+    '"C:\\Program Files\\Code\\bin\\code.cmd" --wait',
+    'C:\\Temp\\merge.md',
+    {
+      platform: 'win32',
+      env: baseEnv,
+      exists: () => true,
+    },
+  );
+  assert.equal(quotedWithArgs.command, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(quotedWithArgs.windowsVerbatimArguments, true);
+  assert.match(quotedWithArgs.args[4], /"C:\\Program Files\\Code\\bin\\code\.cmd" --wait/);
+
+  const normalCmd = resolveEditorInvocation(
+    'code --wait',
+    'C:\\Temp\\merge.md',
+    {
+      platform: 'win32',
+      env: { ...baseEnv, PATH: 'C:\\Tools\\bin' },
+      exists: candidate => candidate.toLowerCase() === 'c:\\tools\\bin\\code.cmd',
+    },
+  );
+  assert.equal(normalCmd.command, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(normalCmd.windowsVerbatimArguments, true);
+  assert.match(normalCmd.args[4], /C:\\Tools\\bin\\code\.cmd --wait/);
+
+  const sepWithArgs = resolveEditorInvocation(
+    'C:\\Tools\\myeditor --wait',
+    'C:\\Temp\\merge.md',
+    {
+      platform: 'win32',
+      env: baseEnv,
+      exists: candidate => candidate.toLowerCase() === 'c:\\tools\\myeditor.exe',
+    },
+  );
+  assert.equal(sepWithArgs.command, 'C:\\Tools\\myeditor.exe');
+  assert.deepEqual(sepWithArgs.args, ['--wait', 'C:\\Temp\\merge.md']);
+  assert.equal(sepWithArgs.windowsVerbatimArguments, false);
+});
+
 test('wrapVisible wraps long error lines without dropping paths or line numbers', () => {
   const plain = 'SECRET_DETECTED: 2 potential secret(s) [aws-access-key, generic-secret] at skills/edit-me/SKILL.md:2.';
   const lines = wrapVisible(plain, 60);
