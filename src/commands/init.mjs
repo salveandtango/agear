@@ -4,6 +4,7 @@ import {
   configFile,
   deriveTargetsFromTools,
   knownAiTools,
+  loadApplied,
   loadConfig,
   resolvePathArg,
   saveConfig,
@@ -30,7 +31,7 @@ import {
 } from '../core/git.mjs';
 import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
 import { callout, formatSampleList, icon, kv, style } from '../core/ui.mjs';
-import { auditLocalSkills } from '../hosts/skills.mjs';
+import { auditLocalSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 import { runApply } from './apply.mjs';
 const DEFAULT_GITIGNORE = `# OS & editor noise
 .DS_Store
@@ -175,7 +176,8 @@ export function runInit(opts = {}) {
     });
   }
 
-  const audit = auditLocalSkills(repoPath, saved.skillTargets);
+  const audit = auditLocalSkills(repoPath, saved.skillTargets, { recordedSkills: loadApplied().skills });
+  const uniqueUntracked = uniqueUntrackedSkills(audit.untrackedSkills);
   const onboarding = inspectOnboarding(saved, repoPath, {
     env: opts.env,
     secretsFile: opts.secretsFile,
@@ -191,15 +193,15 @@ export function runInit(opts = {}) {
   if (applyResult?.text) {
     lines.push('', applyResult.text);
   }
-  if (audit.untrackedSkills.length || audit.invalidEntries.length) {
+  if (uniqueUntracked.length || audit.invalidEntries.length) {
     const auditLines = [];
-    if (audit.untrackedSkills.length) {
-      const sample = formatSampleList(audit.untrackedSkills, 5, s => style.bold(s.id), {
+    if (uniqueUntracked.length) {
+      const sample = formatSampleList(uniqueUntracked, 5, s => style.bold(s.id), {
         separator: style.dim(', '),
         dimMore: true,
       });
       auditLines.push(
-        `${style.yellow(`Found ${audit.untrackedSkills.length} local skill(s) not yet in the sync repo:`)} ${sample}`,
+        `${style.yellow(`Found ${uniqueUntracked.length} local skill(s) not yet in the sync repo:`)} ${sample}`,
         `  ${style.dim('The next')} ${style.cmd('agear sync')} ${style.dim('adopts them automatically (copies into the repo and links them back).')}`,
         `  ${style.dim('Keep any of them local-only with')} ${style.cmd('agear ignore <id>')} ${style.dim('first.')}`
       );

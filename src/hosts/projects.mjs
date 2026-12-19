@@ -6,13 +6,14 @@ import { formatDirectoryDiff, formatUnifiedDiff } from '../core/diff.mjs';
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import { assertDirectoryHasNoSecrets, deriveProjectName, createSecretBlockError, directoryHash, IGNORED_DIR_NAMES, isBinaryBuffer, isValidId, isValidProjectName, loadAllowSecretRules, scanMappedFilesForSecrets } from '../core/safety.mjs';
 import { copyTreeDereference, safeLstat, safeRealpath } from './common.mjs';
+import { removeEntrySync } from './links.mjs';
 
 function fileHash(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
 
 function copyTreeClean(srcDir, dstDir) {
-  rmSync(dstDir, { recursive: true, force: true });
+  removeEntrySync(dstDir);
   mkdirSync(dstDir, { recursive: true, mode: 0o755 });
   for (const name of readdirSync(srcDir).sort()) {
     if (IGNORED_DIR_NAMES.has(name)) continue;
@@ -31,7 +32,7 @@ function copyTreeClean(srcDir, dstDir) {
 
 function copyFileClean(srcFile, dstFile) {
   mkdirSync(dirname(dstFile), { recursive: true, mode: 0o755 });
-  rmSync(dstFile, { force: true });
+  removeEntrySync(dstFile);
   copyFileSync(srcFile, dstFile);
   const st = lstatSync(srcFile);
   if (st.mode & 0o100) chmodSync(dstFile, 0o755);
@@ -1136,7 +1137,7 @@ export function applyProjects(repoDir, config, ledger, { dryRun = false, adopt =
         }
         actions.push({ project: name, id: relTarget, action: 'convert-dir-symlink', hint: `detached from ${readlinkSync(targetBase)}` });
         if (!dryRun) {
-          rmSync(targetBase, { force: true });
+          removeEntrySync(targetBase);
           mkdirSync(targetBase, { recursive: true, mode: 0o755 });
         }
       }
@@ -1180,7 +1181,7 @@ export function applyProjects(repoDir, config, ledger, { dryRun = false, adopt =
           if (prune) {
             actions.push({ project: name, id: `skill/${id}`, action: 'remove', path: destPath });
             if (!dryRun) {
-              rmSync(destPath, { recursive: true, force: true });
+              removeEntrySync(destPath);
               delete nextRec.skills[key];
             }
           }
@@ -1229,7 +1230,7 @@ export function applyProjects(repoDir, config, ledger, { dryRun = false, adopt =
         if (prune) {
           actions.push({ project: name, id: `omp-ext/${extName}`, action: 'remove', path: destPath });
           if (!dryRun) {
-            rmSync(destPath, { recursive: true, force: true });
+            removeEntrySync(destPath);
             delete nextRec.ompExtensions[extName];
           }
         }
@@ -1274,7 +1275,7 @@ export function applyProjects(repoDir, config, ledger, { dryRun = false, adopt =
         if (prune) {
           actions.push({ project: name, id: `file/${rel}`, action: 'remove', path: destPath });
           if (!dryRun) {
-            rmSync(destPath, { force: true });
+            removeEntrySync(destPath);
             delete nextRec.files[rel];
           }
         }
