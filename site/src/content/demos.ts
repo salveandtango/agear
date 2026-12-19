@@ -280,7 +280,7 @@ export const SECRETS_DEMO_COPY: Record<'en' | 'zh', SecretsDemoCopy> = {
       newMacTitle: 'New Machine · Mac Studio',
       newMacSub: 'key names only',
       newMacMissing: 'missing locally',
-      newMacHint: (skill) => `On a new machine, ${skill} reports missing keys—run env setup once.`,
+      newMacHint: (skill) => `On a new machine, ${skill} flags missing keys—run env setup once.`,
       termTitle: 'MacBook Pro · Terminal',
       termSub: 'zsh',
       vaultTitle: 'Local Vault · secrets.env',
