@@ -5,10 +5,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runApply } from '../src/commands/apply.mjs';
 import { runCli } from '../src/cli.mjs';
+import { runDoctor } from '../src/commands/doctor.mjs';
 import { runEnv } from '../src/commands/env.mjs';
 import { runStatus } from '../src/commands/status.mjs';
 import { runSync } from '../src/commands/sync.mjs';
+import { runUpdateSkills } from '../src/commands/update.mjs';
 import { inspectDanglingProfileSkills, rankSkillCandidates } from '../src/core/env.mjs';
 import { runGit } from '../src/core/git.mjs';
 import { formatDanglingProfileNotices } from '../src/core/onboarding.mjs';
@@ -29,7 +32,9 @@ import {
   wrapVisible,
 } from '../src/core/ui.mjs';
 import { refreshUpstreamUpdateCache, upstreamCheckCacheFile } from '../src/core/upstream.mjs';
+import { runConflictResolver } from '../src/tui/conflict-flow.mjs';
 import { buildDashboardState, renderDashboardHeader } from '../src/tui/dashboard.mjs';
+import { canUseSyncWorker, executeSyncWithProgress, prepareSyncPreviewTask } from '../src/tui/sync-worker-client.mjs';
 import { createScriptedTuiIO, outputViewer } from '../src/tui/terminal.mjs';
 import { panel } from '../src/tui/theme.mjs';
 
@@ -1059,4 +1064,354 @@ test('outputViewer aligns title, dividers, body lines, and callouts to a 2-space
     assert.ok(lines.some(l => l.startsWith('  │ Ask AI:')));
     assert.ok(lines.filter(l => l.startsWith('  │')).length >= 4);
   }
+});
+
+function withStdoutTty(t, isTTY) {
+  const prev = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+  Object.defineProperty(process.stdout, 'isTTY', { value: isTTY, configurable: true });
+  t.after(() => {
+    if (prev) Object.defineProperty(process.stdout, 'isTTY', prev);
+    else delete process.stdout.isTTY;
+  });
+}
+
+test('TUI Sync Complete and Confirm Sync Preview retain 4-color ANSI codes through sync-worker on a TTY without FORCE_COLOR, and stay plain in non-TTY / NO_COLOR / -j', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-tui-sync-colors-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  const projDir = join(root, 'FWDProject');
+  const targetDir = join(home, '.agents', 'skills');
+  const remoteBare = join(root, 'origin.git');
+  const upstreamBare = join(root, 'upstream.git');
+  const upstreamWork = join(root, 'upstream-work');
+
+  mkdirSync(join(home, '.config', 'agear'), { recursive: true });
+  mkdirSync(join(repo, 'skills', 'browser-skill'), { recursive: true });
+  mkdirSync(join(repo, 'projects', 'FWDProject'), { recursive: true });
+  mkdirSync(projDir, { recursive: true });
+  mkdirSync(targetDir, { recursive: true });
+  mkdirSync(upstreamWork, { recursive: true });
+
+  // Local upstream repo with two commits so `withUpdates: true` detects a newer commit and skips the customized local skill.
+  runGit(['init', '--bare', '-b', 'main', upstreamBare]);
+  runGit(['init', '-b', 'main'], { cwd: upstreamWork });
+  runGit(['config', 'user.name', 'upstream'], { cwd: upstreamWork });
+  runGit(['config', 'user.email', 'upstream@local'], { cwd: upstreamWork });
+  writeFileSync(join(upstreamWork, 'SKILL.md'), '---\nname: browser-skill\n---\n# Upstream v1\n');
+  runGit(['add', '-A'], { cwd: upstreamWork });
+  runGit(['commit', '-m', 'v1'], { cwd: upstreamWork });
+  const v1Commit = runGit(['rev-parse', 'HEAD'], { cwd: upstreamWork }).stdout.trim();
+  const v1Hash = directoryHash(upstreamWork);
+  runGit(['remote', 'add', 'origin', upstreamBare], { cwd: upstreamWork });
+  runGit(['push', '-u', 'origin', 'main'], { cwd: upstreamWork });
+
+  writeFileSync(join(upstreamWork, 'SKILL.md'), '---\nname: browser-skill\n---\n# Upstream v2\n');
+  runGit(['add', '-A'], { cwd: upstreamWork });
+  runGit(['commit', '-m', 'v2'], { cwd: upstreamWork });
+  const v2Commit = runGit(['rev-parse', 'HEAD'], { cwd: upstreamWork }).stdout.trim();
+  runGit(['push', 'origin', 'main'], { cwd: upstreamWork });
+
+  // Initial sync repo with clean v1 browser-skill + missing env profile `263-imap`.
+  writeFileSync(join(repo, 'skills', 'browser-skill', 'SKILL.md'), '---\nname: browser-skill\n---\n# Upstream v1\n');
+  writeFileSync(join(repo, 'projects', 'FWDProject', 'notes.md'), 'v1\n');
+  writeFileSync(join(repo, 'env-profiles.json'), JSON.stringify({
+    version: 1,
+    profiles: {
+      '263-imap': { skills: ['browser-skill'], keys: ['IMAP_USER', 'IMAP_PASS'] },
+    },
+  }));
+  writeFileSync(join(repo, 'upstreams.json'), JSON.stringify({
+    version: 1,
+    skills: {
+      'browser-skill': {
+        source: 'local/browser-skill',
+        url: upstreamBare,
+        subpath: '.',
+        commit: v1Commit,
+        treeHash: v1Hash,
+        exclude: [],
+      },
+    },
+    extensions: {},
+  }));
+  symlinkSync(join(repo, 'skills', 'browser-skill'), join(targetDir, 'browser-skill'));
+
+  runGit(['init', '--bare', '-b', 'main', remoteBare]);
+  runGit(['init', '-b', 'main'], { cwd: repo });
+  runGit(['config', 'user.name', 'test'], { cwd: repo });
+  runGit(['config', 'user.email', 'test@local'], { cwd: repo });
+  runGit(['remote', 'add', 'origin', remoteBare], { cwd: repo });
+  runGit(['add', '-A'], { cwd: repo });
+  runGit(['commit', '-m', 'init'], { cwd: repo });
+  runGit(['push', '-u', 'origin', 'main'], { cwd: repo });
+
+  writeFileSync(join(home, '.config', 'agear', 'v2-config.json'), JSON.stringify({
+    version: 2,
+    repoPath: repo,
+    remote: 'origin',
+    branch: 'main',
+    skillTargets: [targetDir],
+    hosts: 'auto',
+    projects: { FWDProject: projDir },
+  }));
+  writeFileSync(join(home, '.local', 'state', 'agear', 'v2-applied.json'), JSON.stringify({
+    version: 1,
+    skills: {
+      [targetDir]: {
+        'browser-skill': {
+          target: join(repo, 'skills', 'browser-skill'),
+          treeHash: v1Hash,
+        },
+      },
+    },
+    extensions: {},
+    projects: {},
+  }));
+  writeFileSync(join(home, '.local', 'state', 'agear', 'upstream-check.json'), JSON.stringify({
+    version: 1,
+    repoDir: repo,
+    checkedAt: new Date().toISOString(),
+    available: [{
+      id: 'browser-skill',
+      source: 'local/browser-skill',
+      from: v1Commit.slice(0, 8),
+      to: v2Commit.slice(0, 8),
+      toCommit: v2Commit,
+    }],
+  }));
+
+  // Customize browser-skill and edit FWDProject so sync skips protected upstream skill, commits, and pushes.
+  writeFileSync(join(repo, 'skills', 'browser-skill', 'SKILL.md'), '---\nname: browser-skill\n---\n# Local custom\n');
+  writeFileSync(join(repo, 'projects', 'FWDProject', 'notes.md'), 'v2\n');
+
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+    TERM: 'xterm-256color',
+    FORCE_COLOR: undefined,
+    NO_COLOR: undefined,
+  });
+  withStdoutTty(t, true);
+
+  // Confirm worker path is active (structured-cloneable options only).
+  assert.equal(canUseSyncWorker({ offlineUpstreamCheck: true }), true);
+
+  const tuiIO = createScriptedTuiIO(['enter', 'enter', 'enter', 'escape'], { columns: 116, rows: 24 });
+  await runCli(['tui'], { tuiIO, offlineUpstreamCheck: true });
+
+  const previewFrame = tuiIO.frames.find(f => /Confirm Sync — Preview/.test(stripAnsi(f)));
+  assert.ok(previewFrame, 'expected Confirm Sync — Preview frame');
+  assertOnlyFourColorSgr(previewFrame, 'Confirm Sync — Preview');
+  assert.match(previewFrame, /\x1b\[(?:31|32|33|37)m/, 'Confirm Sync — Preview diff must keep ANSI colors via worker');
+
+  const syncFrame = tuiIO.frames.find(f => /Sync Complete/.test(stripAnsi(f)));
+  assert.ok(syncFrame, 'expected Sync Complete frame');
+  assertOnlyFourColorSgr(syncFrame, 'TUI Sync Complete');
+
+  const syncRawLines = syncFrame.split('\n');
+  const syncPlainLines = syncRawLines.map(stripAnsi);
+  assert.ok(syncPlainLines.length <= 23, `expected Sync Complete frame <= 23 lines at rows=24, got ${syncPlainLines.length}`);
+  assert.ok(syncPlainLines.some(l => /✓ Sync Complete/.test(l)), 'expected unclipped ✓ Sync Complete title');
+  assert.ok(syncPlainLines.some(l => /Enter \/ Esc Back to dashboard/.test(l)), 'expected unclipped footer at rows=24');
+
+  const divIndices = syncPlainLines
+    .map((l, idx) => (/^  ─+$/.test(l) ? idx : -1))
+    .filter(idx => idx >= 0);
+  assert.equal(divIndices.length, 2, 'expected two horizontal dividers in Sync Complete frame');
+  const bodyRaw = syncRawLines.slice(divIndices[0] + 1, divIndices[1]).join('\n');
+  const bodyPlain = stripAnsi(bodyRaw);
+  const bodySgr = assertOnlyFourColorSgr(bodyRaw, 'TUI Sync Complete body');
+
+  // Verify exact expected semantic colors in body (green, yellow, dim, white) and zero bold in body.
+  assert.ok(bodySgr.has('32'), `expected green (32) in Sync Complete body, got: ${[...bodySgr].join(', ')}`);
+  assert.ok(bodySgr.has('33'), `expected yellow (33) in Sync Complete body, got: ${[...bodySgr].join(', ')}`);
+  assert.ok(bodySgr.has('2'), `expected dim (2) in Sync Complete body, got: ${[...bodySgr].join(', ')}`);
+  assert.ok(bodySgr.has('37'), `expected white (37) in Sync Complete body, got: ${[...bodySgr].join(', ')}`);
+  assert.ok(!bodySgr.has('1'), `expected zero bold (1) in Sync Complete body, got: ${[...bodySgr].join(', ')}`);
+
+  assert.match(bodyRaw, /\x1b\[32m✓\x1b\[0m \x1b\[32mCommitted local changes:\x1b\[0m/);
+  assert.match(bodyRaw, /\x1b\[32m✓\x1b\[0m \x1b\[32mPushed main to origin\.\x1b\[0m/);
+  assert.match(bodyRaw, /\x1b\[33m!\x1b\[0m \x1b\[33mSkipped 1 customized upstream skill\(s\) \(protected\):\x1b\[0m/);
+  assert.match(bodyRaw, /\x1b\[33m│\x1b\[0m \x1b\[33mTips & Next steps\x1b\[0m/);
+  assert.match(bodyRaw, /\x1b\[33mEnv profile\(s\) missing required local variables\x1b\[0m/);
+  assert.match(bodyRaw, /\x1b\[33m\(missing 2\/2 required\)\x1b\[0m/);
+  assert.match(bodyRaw, /\x1b\[2m•\x1b\[0m/);
+  assert.match(bodyRaw, /\x1b\[2mManual:\x1b\[0m/);
+  assert.match(bodyRaw, /\x1b\[2mAsk AI:\x1b\[0m/);
+  assert.match(bodyRaw, /\x1b\[37mskill\/browser-skill\x1b\[0m: \x1b\[33mupdated\x1b\[0m/);
+  assert.match(bodyRaw, /\x1b\[37mbrowser-skill\x1b\[0m/);
+  assert.match(bodyRaw, /\x1b\[37m263-imap\x1b\[0m/);
+  assert.match(bodyPlain, /Tips & Next steps/);
+
+  // Verify outputViewer keeps header, scroll note, and footer unclipped at rows=18.
+  const bodyLines = bodyRaw.split('\n').filter((l, i, arr) => !(i === arr.length - 1 && l === ''));
+  const unindentedBody = bodyLines.map(l => l.replace(/^  /, '')).join('\n');
+  const shortIO = createScriptedTuiIO(['enter'], { columns: 116, rows: 18 });
+  await outputViewer({ title: 'Sync Complete', content: unindentedBody, tone: 'ok', io: shortIO });
+  const shortLines = stripAnsi(shortIO.frames[0]).split('\n');
+  assert.ok(shortLines.length <= 17, `expected outputViewer <= 17 lines at rows=18, got ${shortLines.length}`);
+  assert.ok(shortLines.some(l => /✓ Sync Complete/.test(l)));
+  assert.ok(shortLines.some(l => /Lines 1-\d+ of \d+/.test(l)));
+  assert.ok(shortLines.some(l => /↑\/↓ Scroll · Enter \/ Esc Back to dashboard/.test(l)));
+
+  // JSON output stays strictly plain even when stdout is a TTY.
+  const jsonSync = await runSync({ json: true, noApply: true });
+  assert.doesNotMatch(jsonSync.text, /\x1b\[/, 'JSON sync output must contain zero ANSI codes');
+  assert.equal(JSON.parse(jsonSync.text).ok, true);
+
+  // NO_COLOR=1 keeps worker preview and run completely plain even on a TTY.
+  process.env.NO_COLOR = '1';
+  const plainPreview = await prepareSyncPreviewTask({ offlineUpstreamCheck: true });
+  const plainRun = await executeSyncWithProgress({ columns: 116 });
+  assert.doesNotMatch(plainPreview.diffPreviewText, /\x1b\[/, 'NO_COLOR worker preview must stay plain');
+  assert.doesNotMatch(plainRun.text, /\x1b\[/, 'NO_COLOR worker sync must stay plain');
+
+  // Non-TTY stdout keeps worker sync completely plain when NO_COLOR/FORCE_COLOR are unset.
+  delete process.env.NO_COLOR;
+  Object.defineProperty(process.stdout, 'isTTY', { value: false, configurable: true });
+  const nonTtyRun = await executeSyncWithProgress({ columns: 116 });
+  assert.doesNotMatch(nonTtyRun.text, /\x1b\[/, 'non-TTY worker sync must stay plain');
+});
+
+test('Other TUI result viewers (conflict-flow Sync Result & Preview Merged Diff, apply, update, doctor, sync --abort) preserve 4-color ANSI on TTY and stay plain under NO_COLOR', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-tui-viewers-color-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const remote = join(root, 'remote.git');
+  runGit(['init', '--bare', '-b', 'main', remote]);
+
+  const makeMachine = name => {
+    const home = join(root, name);
+    const repo = join(home, '.local', 'state', 'agear', 'repo');
+    const skillsDir = join(home, '.agents', 'skills');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(skillsDir, { recursive: true });
+    return { home, repo, skillsDir };
+  };
+  const mA = makeMachine('machine-a');
+  const mB = makeMachine('machine-b');
+
+  const keys = [
+    'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME',
+    'AGEAR_REPO', 'AGEAR_SKILLS_DIR', 'AGEAR_SECRETS_FILE',
+    'AGEAR_GH_BIN', 'GH_BIN', 'AGEAR_GIT_BIN',
+    'OMP_BIN', 'PI_BIN', 'DSH_BIN', 'CODEX_BIN', 'OPENCODE_BIN',
+    'FORCE_COLOR', 'NO_COLOR', 'TERM',
+  ];
+  const prev = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+  t.after(() => {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  const setMachineEnv = m => {
+    process.env.HOME = m.home;
+    process.env.XDG_CONFIG_HOME = join(m.home, '.config');
+    process.env.XDG_STATE_HOME = join(m.home, '.local', 'state');
+    delete process.env.AGEAR_REPO;
+    delete process.env.AGEAR_SKILLS_DIR;
+    delete process.env.AGEAR_SECRETS_FILE;
+    process.env.OMP_BIN = '/nonexistent/omp';
+    process.env.PI_BIN = '/nonexistent/pi';
+    process.env.DSH_BIN = '/nonexistent/dsh';
+    process.env.CODEX_BIN = '/nonexistent/codex';
+    process.env.OPENCODE_BIN = '/nonexistent/opencode';
+    process.env.TERM = 'xterm-256color';
+    delete process.env.FORCE_COLOR;
+    delete process.env.NO_COLOR;
+  };
+  withStdoutTty(t, true);
+
+  // Seed conflict across machine A and machine B.
+  setMachineEnv(mA);
+  await runCli(['init', remote]);
+  mkdirSync(join(mA.repo, 'skills', 'dual'), { recursive: true });
+  writeFileSync(join(mA.repo, 'skills', 'dual', 'SKILL.md'), '---\nname: dual\n---\nline-1\nline-2\nline-3\n');
+  await runCli(['sync']);
+
+  setMachineEnv(mB);
+  await runCli(['init', remote]);
+  await runCli(['apply']);
+
+  setMachineEnv(mA);
+  writeFileSync(join(mA.repo, 'skills', 'dual', 'SKILL.md'), '---\nname: dual\n---\nline-1\nremote-2\nline-3\n');
+  await runCli(['sync']);
+
+  setMachineEnv(mB);
+  writeFileSync(join(mB.repo, 'skills', 'dual', 'SKILL.md'), '---\nname: dual\n---\nline-1\nlocal-2\nline-3\n');
+  const paused = await runSync({ json: true });
+  assert.equal(paused.status, 'conflicts');
+
+  // Empty tracked upstreams, apply --dry-run, doctor --no-fetch preserve 4-color ANSI on TTY.
+  const emptyUpdateColored = await runUpdateSkills([]);
+  assertOnlyFourColorSgr(emptyUpdateColored.text, 'runUpdateSkills([])');
+  assert.match(emptyUpdateColored.text, /\x1b\[2m/, 'empty runUpdateSkills should use dim styling');
+  assert.match(emptyUpdateColored.text, /\x1b\[37m/, 'empty runUpdateSkills should use white styling');
+  assert.doesNotMatch(stripAnsi(emptyUpdateColored.text), /^\s*-\s+/m, 'empty runUpdateSkills must not use legacy "- " bullets');
+
+  const applyColored = await runApply({ dryRun: true, columns: 100 });
+  const doctorColored = runDoctor({ noFetch: true, noExitCode: true, columns: 100 });
+  assertOnlyFourColorSgr(applyColored.text, 'runApply(--dry-run)');
+  assert.match(applyColored.text, /\x1b\[33m/, 'runApply(--dry-run) should emit yellow styling');
+  assertOnlyFourColorSgr(doctorColored.text, 'runDoctor(--no-fetch)');
+  assert.match(doctorColored.text, /\x1b\[(?:32|33|31)m/, 'runDoctor should emit status colors');
+
+  // Run conflict resolver -> open Preview Merged Diff -> Commit merge & push (worker) -> Sync Result.
+  const flowIO = createScriptedTuiIO([
+    'enter', // open skills/dual/SKILL.md
+    '2',     // hunk 1: Use remote
+    'down',  // Finish sync -> Preview merged diff
+    'enter', // open Preview Merged Diff viewer
+    'enter', // close preview viewer
+    'up',    // back to Commit merge & push
+    'enter', // finish via worker -> Sync Result viewer
+    'enter', // close Sync Result viewer
+  ], { columns: 100, rows: 30 });
+  const flowRes = await runConflictResolver({ io: flowIO, backLabel: 'Back to dashboard' });
+  assert.equal(flowRes.action, 'finished');
+  assert.equal(flowRes.exitCode, 0);
+
+  const previewFrame = flowIO.frames.find(f => /Preview Merged Diff/.test(stripAnsi(f)));
+  assert.ok(previewFrame, 'expected Preview Merged Diff viewer frame');
+  const previewBody = previewFrame.split('\n').slice(2, -3).join('\n');
+  assertOnlyFourColorSgr(previewBody, 'Preview Merged Diff body');
+  assert.match(previewBody, /\x1b\[1m\x1b\[37mResolved in this session:\x1b\[0m/);
+  assert.match(previewBody, /\x1b\[32m✓\x1b\[0m/);
+  assert.match(previewBody, /\x1b\[32mstaged \(remote\)\x1b\[0m/);
+
+  const syncResultFrame = flowIO.frames.find(f => /Sync Result/.test(stripAnsi(f)));
+  assert.ok(syncResultFrame, 'expected Sync Result viewer frame');
+  const syncResultBody = syncResultFrame.split('\n').slice(2, -3).join('\n');
+  assertOnlyFourColorSgr(syncResultBody, 'conflict-flow Sync Result body');
+  assert.match(syncResultBody, /\x1b\[32m✓\x1b\[0m \x1b\[32mCompleted merge commit\.\x1b\[0m/);
+  assert.match(syncResultBody, /\x1b\[32m✓\x1b\[0m \x1b\[32mPushed main to origin\.\x1b\[0m/);
+
+  // Create another merge conflict to verify `sync --abort` colored output and NO_COLOR parity.
+  setMachineEnv(mA);
+  writeFileSync(join(mA.repo, 'skills', 'dual', 'SKILL.md'), '---\nname: dual\n---\nline-1\nremote-3\nline-3\n');
+  await runCli(['sync']);
+  setMachineEnv(mB);
+  writeFileSync(join(mB.repo, 'skills', 'dual', 'SKILL.md'), '---\nname: dual\n---\nline-1\nlocal-3\nline-3\n');
+  const paused2 = await runSync({ json: true });
+  assert.equal(paused2.status, 'conflicts');
+
+  const abortColored = await runSync({ abort: true });
+  assertOnlyFourColorSgr(abortColored.text, 'runSync(--abort)');
+  assert.match(abortColored.text, /\x1b\[33m!\x1b\[0m \x1b\[33mAborted in-progress merge\. Local working tree restored\.\x1b\[0m/);
+
+  // NO_COLOR parity for all checked viewers.
+  process.env.NO_COLOR = '1';
+  assert.doesNotMatch((await runUpdateSkills([])).text, /\x1b\[/);
+  assert.doesNotMatch((await runApply({ dryRun: true, columns: 100 })).text, /\x1b\[/);
+  assert.doesNotMatch(runDoctor({ noFetch: true, noExitCode: true, columns: 100 }).text, /\x1b\[/);
+  assert.doesNotMatch((await runSync({ abort: true })).text, /\x1b\[/);
 });

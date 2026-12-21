@@ -265,7 +265,7 @@ export async function runApply(opts = {}) {
   }
 
   if (tips.length) {
-    lines.push('', callout('Tips & Next steps', tips, totalConflicts ? 'warn' : 'info', { width }));
+    lines.push('', callout('Tips & Next steps', tips, 'warn', { width }));
   }
 
   const projectionConflicts = totalConflicts > 0

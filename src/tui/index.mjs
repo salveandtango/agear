@@ -201,6 +201,7 @@ export async function runTui(opts = {}) {
           });
           if (ok) {
             const syncOpts = {
+              columns: viewerCols,
               ...envOpts,
               ...opts.syncDeps,
               ...(plan.includeUpstreamUpdates ? { withUpdates: true } : {}),
@@ -449,8 +450,8 @@ export async function runTui(opts = {}) {
               const v = await outputViewer({
                 title: 'Remove Skill or Extension',
                 content: statusBanner
-                  ? `${statusBanner}\n\nNo remaining managed skills or extensions in the sync repo.`
-                  : 'No managed skills or extensions found in the sync repo.',
+                  ? `${statusBanner}\n\n${t.muted('No remaining managed skills or extensions in the sync repo.')}`
+                  : t.muted('No managed skills or extensions found in the sync repo.'),
                 io,
               });
               if (v.action === 'quit') return { text: '' };
@@ -630,8 +631,8 @@ export async function runTui(opts = {}) {
               const v = await outputViewer({
                 title: 'Local Secrets & Env Profiles',
                 content: statusBanner
-                  ? `${statusBanner}\n\nNo env profiles declared in ${state.cfg.repoPath} (env-profiles.json / projects/*/env-profiles.json).`
-                  : `No env profiles declared in ${state.cfg.repoPath} (env-profiles.json / projects/*/env-profiles.json).`,
+                  ? `${statusBanner}\n\n${t.muted(`No env profiles declared in ${state.cfg.repoPath} (env-profiles.json / projects/*/env-profiles.json).`)}`
+                  : t.muted(`No env profiles declared in ${state.cfg.repoPath} (env-profiles.json / projects/*/env-profiles.json).`),
                 backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
                 io,
               });

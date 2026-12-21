@@ -12,6 +12,12 @@ const ANSI = {
   white: '\x1b[37m',
 };
 
+let stdoutColorOverride = null;
+
+export function setStdoutColorOverride(enabled) {
+  stdoutColorOverride = enabled === null || enabled === undefined ? null : Boolean(enabled);
+}
+
 export function isColorEnabled(stream = process.stdout) {
   const force = process.env.FORCE_COLOR;
   if (force !== undefined && force !== '') {
@@ -19,6 +25,9 @@ export function isColorEnabled(stream = process.stdout) {
   }
   if (process.env.NO_COLOR !== undefined) return false;
   if (process.env.TERM === 'dumb') return false;
+  if (stream === process.stdout && stdoutColorOverride !== null) {
+    return stdoutColorOverride;
+  }
   return Boolean(stream?.isTTY);
 }
 

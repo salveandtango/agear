@@ -249,12 +249,14 @@ async function finalizeAddedSkills({ cfg, upstreams, added, sourceLabel, version
       env: opts.env,
       secretsFile: opts.secretsFile,
       checkGhAuth: opts.checkGhAuth,
+      columns: opts.columns,
     });
     lines.push('', applied.text);
   }
+  const width = getTerminalWidth({ columns: opts.columns });
   lines.push('', callout('Next steps', [
     `Run ${style.cmd('agear sync')} to push to your personal repo and share with other machines.`,
-  ], 'info'));
+  ], 'info', { width }));
   return { text: lines.join('\n'), added, findings, ...(applied ? { exitCode: applied.exitCode } : {}) };
 }
 
@@ -539,12 +541,15 @@ export async function runUpdateSkills(args, opts = {}) {
   const upstreams = loadUpstreams(cfg.repoPath);
   const allEntries = Object.entries(upstreams.skills);
   if (!allEntries.length) {
+    const width = getTerminalWidth({ columns: opts.columns });
     return {
       text: [
-        'No upstream GitHub skills are tracked yet in upstreams.json.',
-        'Next:',
-        '  - Import existing GitHub sources from ~/.agents/.skill-lock.json: `agear upstream import-lock`',
-        '  - Or add a GitHub skill directly: `agear add <owner/repo>`',
+        `${icon.info()} ${style.dim('No upstream GitHub skills are tracked yet in upstreams.json.')}`,
+        '',
+        callout('Next steps', [
+          `${icon.bullet()} ${style.dim('Import existing GitHub sources from ~/.agents/.skill-lock.json:')} ${style.cmd('agear upstream import-lock')}`,
+          `${icon.bullet()} ${style.dim('Or add a GitHub skill directly:')} ${style.cmd('agear add <owner/repo>')}`,
+        ], 'info', { width }),
       ].join('\n'),
       updated: [],
       upToDate: [],
@@ -838,7 +843,7 @@ export async function runUpdateSkills(args, opts = {}) {
       } else {
         lines.push('', callout('Next steps', [
           `Review changes with ${style.cmd('agear diff')}, then run ${style.cmd('agear sync')} to push to all your machines.`,
-        ], 'info'));
+        ], 'info', { width }));
       }
 
       const hasSkippedModifiedEarly = !opts.check && skippedModified.length > 0;

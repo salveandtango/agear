@@ -307,14 +307,14 @@ export async function runSync(opts = {}) {
       if (!mergeInProgress(repoDir)) {
         const text = opts.json
           ? JSON.stringify(jsonEnvelope({ status: 'noop' }), null, 2)
-          : 'No merge is currently in progress.';
+          : `${icon.info()} ${style.dim('No merge is currently in progress.')}`;
         return { text, status: 'noop', exitCode: EXIT_CODES.OK };
       }
       progress.update('Aborting in-progress merge...');
       mergeAbort(repoDir);
       const text = opts.json
         ? JSON.stringify(jsonEnvelope({ status: 'aborted' }), null, 2)
-        : 'Aborted in-progress merge. Local working tree restored.';
+        : `${icon.warn()} ${style.yellow('Aborted in-progress merge. Local working tree restored.')}`;
       return { text, status: 'aborted', exitCode: EXIT_CODES.OK };
     }
 
@@ -341,7 +341,7 @@ export async function runSync(opts = {}) {
     } else if (opts.continueMerge) {
       const text = opts.json
         ? JSON.stringify(jsonEnvelope({ status: 'noop' }), null, 2)
-        : 'No merge is currently in progress. Run `agear sync` normally.';
+        : `${icon.info()} ${style.dim('No merge is currently in progress. Run')} ${style.cmd('agear sync')} ${style.dim('normally.')}`;
       return { text, status: 'noop', exitCode: EXIT_CODES.OK };
     } else {
       let currentCfg = cfg;
