@@ -40,10 +40,10 @@ function formatCheckLine(check, titleWidth) {
       : icon.err();
   const paddedTitle = check.title.padEnd(titleWidth);
   const titleStyled = check.status === 'fail'
-    ? style.boldRed(paddedTitle)
+    ? style.red(paddedTitle)
     : check.status === 'warn'
-      ? style.boldYellow(paddedTitle)
-      : style.bold(paddedTitle);
+      ? style.yellow(paddedTitle)
+      : style.white(paddedTitle);
   const detailStyled = check.status === 'fail'
     ? style.red(check.detail)
     : check.status === 'warn'
@@ -66,7 +66,7 @@ function formatDoctorText(checks, summary) {
   const summaryParts = [
     style.ok(`${summary.pass} passed`),
     summary.warn ? style.yellow(`${summary.warn} warning(s)`) : style.dim('0 warnings'),
-    summary.fail ? style.boldRed(`${summary.fail} failed`) : style.dim('0 failed'),
+    summary.fail ? style.red(`${summary.fail} failed`) : style.dim('0 failed'),
   ].join(style.dim(' · '));
 
   const titleWidth = Math.max(20, ...checks.map(c => c.title.length));
@@ -79,12 +79,12 @@ function formatDoctorText(checks, summary) {
   const actionItems = checks.filter(c => c.status !== 'pass' && c.fix);
   if (actionItems.length > 0) {
     const remediationLines = actionItems.map(c => {
-      const label = c.status === 'fail' ? style.boldRed(c.title) : style.yellow(c.title);
+      const label = c.status === 'fail' ? style.red(c.title) : style.yellow(c.title);
       return `${icon.bullet()} ${label}: ${style.cmd(c.fix)}`;
     });
     lines.push('', callout('Remediation', remediationLines, summary.fail > 0 ? 'err' : 'warn'));
   } else {
-    lines.push('', `${icon.ok()} ${style.boldGreen(`All ${summary.total} diagnostic checks passed.`)}`);
+    lines.push('', `${icon.ok()} ${style.green(`All ${summary.total} diagnostic checks passed.`)}`);
   }
 
   return lines.join('\n');
@@ -520,7 +520,7 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts) {
       id: 'workspace.remote',
       title: 'Git remote',
       status: 'pass',
-      detail: `${remoteName} -> ${safeRemoteUrl} (offline check, --no-fetch)`,
+      detail: `${remoteName} → ${safeRemoteUrl} (offline check, --no-fetch)`,
     });
   } else {
     try {
@@ -536,7 +536,7 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts) {
         id: 'workspace.remote',
         title: 'Git remote',
         status: 'pass',
-        detail: `${remoteName} -> ${safeRemoteUrl} (reachable)`,
+        detail: `${remoteName} → ${safeRemoteUrl} (reachable)`,
       });
     } catch (error) {
       const authErr = isGitAuthError(error.message, remoteUrl);

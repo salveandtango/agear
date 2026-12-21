@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { delimiter, join, sep } from 'node:path';
 import { directoryHash, IGNORED_DIR_NAMES, isValidExtensionId, isValidId } from '../core/safety.mjs';
 
 export function resolveHostBin(host) {
@@ -21,13 +21,35 @@ export function resolveHostBin(host) {
   return envMap[host] || defaultMap[host];
 }
 
+function isExecutableFile(candidate, platform = process.platform) {
+  try {
+    if (!statSync(candidate).isFile()) return false;
+    if (platform === 'win32') return true;
+    accessSync(candidate, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isHostCliAvailable(host) {
   const bin = resolveHostBin(host);
-  if (bin.includes('/')) {
+  if (bin.includes('/') || (process.platform === 'win32' && bin.includes('\\'))) {
     return existsSync(bin);
   }
-  const res = spawnSync('which', [bin], { encoding: 'utf8' });
-  return res.status === 0 && Boolean(res.stdout.trim());
+  const pathEnv = process.env.PATH || '';
+  if (!pathEnv) return false;
+  const exts = process.platform === 'win32'
+    ? (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
+    : [''];
+  for (const dir of pathEnv.split(delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = join(dir, ext && !bin.toLowerCase().endsWith(ext.toLowerCase()) ? `${bin}${ext}` : bin);
+      if (isExecutableFile(candidate)) return true;
+    }
+  }
+  return false;
 }
 
 export function execHostCli(host, args, { env = process.env, timeout = 30_000 } = {}) {

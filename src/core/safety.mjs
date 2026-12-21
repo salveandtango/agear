@@ -316,7 +316,15 @@ export function createSecretBlockError(findings, { repoDir } = {}) {
 /**
  * Compute a deterministic SHA-256 digest of a directory's files (ignoring .git, node_modules, .DS_Store).
  */
-export function directoryHash(dirPath, { ignore = IGNORED_DIR_NAMES, ignoreRelPaths = new Set() } = {}) {
+export function directoryHash(dirPath, { ignore = IGNORED_DIR_NAMES, ignoreRelPaths = new Set(), cache = null } = {}) {
+  const canUseCache = cache instanceof Map && ignore === IGNORED_DIR_NAMES;
+  const cacheKey = canUseCache
+    ? `${dirPath}\0${ignoreRelPaths.size ? [...ignoreRelPaths].sort().join('\0') : ''}`
+    : null;
+  if (canUseCache && cache.has(cacheKey)) {
+    return cache.get(cacheKey);
+  }
+
   const hash = createHash('sha256');
   const entries = [];
 
@@ -345,5 +353,7 @@ export function directoryHash(dirPath, { ignore = IGNORED_DIR_NAMES, ignoreRelPa
   for (const entry of entries) {
     hash.update(entry + '\n');
   }
-  return hash.digest('hex');
+  const digest = hash.digest('hex');
+  if (canUseCache) cache.set(cacheKey, digest);
+  return digest;
 }

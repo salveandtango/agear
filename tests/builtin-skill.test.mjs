@@ -174,7 +174,7 @@ test('agear update --check and agear update agear detect and restore bundled ski
   // Refresh offline
   const updateOut = await runCli(['update', 'agear']);
   assert.match(updateOut, /Updated \(1\)/);
-  assert.match(updateOut, /skill\/agear \(builtin:agear/);
+  assert.match(updateOut, /skill\/agear\s+\(builtin:agear/);
   assert.equal(readFileSync(repoSkillMd, 'utf8'), readFileSync(join(ROOT, 'skills', 'agear', 'SKILL.md'), 'utf8'));
 });
 

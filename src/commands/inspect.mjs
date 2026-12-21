@@ -26,8 +26,8 @@ function indentBlock(text, spaces = 4) {
 
 function formatEmptyDiff(oldLabel, newLabel, note) {
   return [
-    style.bold(`--- ${oldLabel}`),
-    style.bold(`+++ ${newLabel}`),
+    style.white(`--- ${oldLabel}`),
+    style.white(`+++ ${newLabel}`),
     style.dim(note),
   ].join('\n');
 }
@@ -50,7 +50,7 @@ function readWorkingTreeEntry(fullPath) {
 
 function formatWorkspaceFileDiff(rel, oldBuf, workEntry) {
   if (workEntry.kind === 'symlink') {
-    return style.dim(`[symlink -> ${workEntry.symlinkTarget}]`);
+    return style.dim(`[symlink → ${workEntry.symlinkTarget}]`);
   }
   if (workEntry.kind === 'other') {
     return style.dim('[non-regular file]');
@@ -80,7 +80,7 @@ function formatWorkspaceFileDiff(rel, oldBuf, workEntry) {
     return formatUnifiedDiff(oldBuf.toString('utf8'), '', { oldLabel: `a/${rel}`, newLabel: '/dev/null' });
   }
   if (isBinaryBuffer(oldBuf) || isBinaryBuffer(newBuf)) {
-    return `${style.yellow('[binary file changed]')} ${style.dim(`${rel} (${oldBuf.length} B -> ${newBuf.length} B)`)}`;
+    return `${style.yellow('[binary file changed]')} ${style.dim(`${rel} (${oldBuf.length} B → ${newBuf.length} B)`)}`;
   }
   if (oldBuf.equals(newBuf)) {
     return style.dim('[file mode or index metadata changed]');
@@ -141,12 +141,12 @@ function formatProjectItemDiff(projectName, item) {
   const resolved = st?.isSymbolicLink() ? safeRealpath(item.destPath) : item.destPath;
   const targetStat = resolved ? safeLstat(resolved) : null;
   const symlinkPrefix = st?.isSymbolicLink()
-    ? `    ${style.dim(`symlink -> ${readlinkSync(item.destPath)}`)}\n`
+    ? `    ${style.dim(`symlink → ${readlinkSync(item.destPath)}`)}\n`
     : '';
 
   if (!targetStat) {
     return st?.isSymbolicLink()
-      ? `    ${style.yellow(`broken symlink -> ${readlinkSync(item.destPath)}`)}`
+      ? `    ${style.yellow(`broken symlink → ${readlinkSync(item.destPath)}`)}`
       : `    ${style.dim('[missing local path]')}`;
   }
 
@@ -235,13 +235,13 @@ function collectProjectEntries(repoDir, cfg, ledger) {
 function formatWorkspaceTag(changeKind) {
   if (changeKind === 'untracked' || changeKind === 'added') return style.green(changeKind);
   if (changeKind === 'deleted') return style.red(changeKind);
-  if (changeKind === 'unmerged') return style.boldRed(changeKind);
+  if (changeKind === 'unmerged') return style.red(changeKind);
   return style.yellow(changeKind);
 }
 
 function formatProjectStatus(status) {
   return status === 'unmanaged-conflict'
-    ? style.boldRed(`(${status})`)
+    ? style.red(`(${status})`)
     : style.yellow(`(${status})`);
 }
 
@@ -330,7 +330,7 @@ export function runDiff(args = [], opts = {}) {
       ? `No changes matching "${filter}" (workspace and bound projects are clean).`
       : 'No uncommitted workspace or bound-project changes.';
     return {
-      text: `${icon.ok()} ${style.boldGreen(msg)}`,
+      text: `${icon.ok()} ${style.green(msg)}`,
       repoFiles: [],
       projectItems: [],
     };
@@ -354,11 +354,11 @@ export function runDiff(args = [], opts = {}) {
 
   if (matchedRepo.length) {
     const countLabel = filter ? `${matchedRepo.length}/${allRepoEntries.length}` : `${matchedRepo.length}`;
-    lines.push(`${section(`Sync workspace (${countLabel} file(s))`)} ${style.dim(`· ${cfg.repoPath}`)}`);
+    lines.push(`${section(`Sync workspace (${countLabel} file(s)):`)} ${style.dim(`· ${cfg.repoPath}`)}`);
     for (const entry of matchedRepo) {
       const unitNote = entry.unit !== entry.rel ? `${entry.unit}, ` : '';
       lines.push(
-        `  ${icon.bullet()} ${style.bold(entry.rel)} ${style.dim(`(${unitNote}`)}${formatWorkspaceTag(entry.changeKind)}${style.dim(')')}`,
+        `  ${icon.bullet()} ${style.white(entry.rel)} ${style.dim(`(${unitNote}`)}${formatWorkspaceTag(entry.changeKind)}${style.dim(')')}`,
         entry.diffBody,
       );
     }
@@ -370,7 +370,7 @@ export function runDiff(args = [], opts = {}) {
     lines.push(section(`Bound projects (${countLabel} item(s)):`));
     for (const item of matchedProject) {
       lines.push(
-        `  ${icon.bullet()} ${style.bold(item.unit)} ${formatProjectStatus(item.status)} ${style.dim(`· ${item.localRel}`)}`,
+        `  ${icon.bullet()} ${style.white(item.unit)} ${formatProjectStatus(item.status)} ${style.dim(`· ${item.localRel}`)}`,
         item.diffBody,
       );
     }

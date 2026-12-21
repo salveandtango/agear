@@ -122,7 +122,7 @@ test('add, update --check, update (with exclude preservation), and upstream impo
   const updateOut = await runCli(['update', '--sync']);
   assert.match(updateOut, /Updated \(1\)/);
   assert.match(updateOut, /skill\/alpha/);
-  assert.match(updateOut, /Unchanged \/ up to date \(1\): beta/);
+  assert.match(updateOut, /Unchanged \/ up to date \(1\):[\s\S]*• beta/);
   assert.match(updateOut, /Pushed main to origin/);
   assert.match(readFileSync(join(repo, 'skills', 'alpha', 'SKILL.md'), 'utf8'), /Alpha v2 from author!/);
   assert.equal(existsSync(join(repo, 'skills', 'alpha', 'assets')), false);

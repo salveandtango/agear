@@ -838,7 +838,7 @@ test('TUI sync with a configured remote keeps remote fetch/merge reachable from 
   const text = io.frames.join('\n');
   assert.match(text, /Confirm Sync — Preview/);
   assert.match(text, /Fetch\/merge from origin, push any new commits, and apply to your AI tools/);
-  assert.match(text, /No local code changes detected — sync will still check origin for updates from other machines\./);
+  assert.match(text, /No local code changes detected — sync will still check origin for updates from other\s+machines\./);
   assert.doesNotMatch(text, /No changes to sync\./);
 });
 
@@ -1015,7 +1015,7 @@ test('Local Secrets matches Remove Skill flow (/, a, u, Space, two Enters) and c
   // Verify secret values NEVER leaked in any TUI frame
   assert.doesNotMatch(frames, /secret-a-never-echo|secret-b-never-echo|secret-shared-keep|secret-active-never-echo|secret-fm-never-echo/);
   assert.match(frames, /Confirm Removal \(2 env profiles\)/);
-  assert.match(frames, /Unset 2 exclusive key\(s\).*STALE_A_KEY, STALE_B_KEY/);
+  assert.match(frames, /Unset 2 exclusive key\(s\)[\s\S]*STALE_A_KEY,\s*STALE_B_KEY/);
   assert.match(frames, /Shared keys still needed by active profile\(s\): SHARED_KEY/);
 
   // Verify env-profiles.json and secrets.env state

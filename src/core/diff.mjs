@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { IGNORED_DIR_NAMES, isBinaryBuffer } from './safety.mjs';
-import { isColorEnabled, stripControlChars } from './ui.mjs';
+import { formatInlineOrBulletList, isColorEnabled, stripControlChars } from './ui.mjs';
 
 /**
  * Pure-JS unified diff generator for readable previews of AI merge proposals and local edits.
@@ -96,8 +96,8 @@ export function formatUnifiedDiff(oldText, newText, { oldLabel = 'before', newLa
   hunks.push([start, end]);
 
   const out = [
-    colorize(`--- ${safeOldLabel}`, '1'),
-    colorize(`+++ ${safeNewLabel}`, '1'),
+    colorize(`--- ${safeOldLabel}`, '37'),
+    colorize(`+++ ${safeNewLabel}`, '37'),
   ];
 
   for (const [hStart, hEnd] of hunks) {
@@ -106,7 +106,7 @@ export function formatUnifiedDiff(oldText, newText, { oldLabel = 'before', newLa
     const bStart = slice[0].bLine ?? 1;
     const aCount = slice.filter(o => o.type !== '+').length;
     const bCount = slice.filter(o => o.type !== '-').length;
-    out.push(colorize(`@@ -${aStart},${aCount} +${bStart},${bCount} @@`, '36'));
+    out.push(colorize(`@@ -${aStart},${aCount} +${bStart},${bCount} @@`, '33'));
     for (const op of slice) {
       const text = `${op.type}${op.line}`;
       if (op.type === '+') out.push(colorize(text, '32'));
@@ -164,10 +164,32 @@ export function formatDirectoryDiff(localDir, repoDir, { localLabel = 'local', r
   }
 
   const lines = [];
-  if (onlyLocal.length) lines.push(`    only in ${localLabel}: ${onlyLocal.slice(0, 6).join(', ')}${onlyLocal.length > 6 ? ` (+${onlyLocal.length - 6} more)` : ''}`);
-  if (onlyRepo.length) lines.push(`    only in ${repoLabel}: ${onlyRepo.slice(0, 6).join(', ')}${onlyRepo.length > 6 ? ` (+${onlyRepo.length - 6} more)` : ''}`);
+  if (onlyLocal.length) {
+    lines.push(...formatInlineOrBulletList(`only in ${localLabel}:`, onlyLocal, {
+      width: null,
+      indent: '    ',
+      limit: 6,
+      inlineMax: 1,
+      formatItem: rel => stripControlChars(rel),
+    }));
+  }
+  if (onlyRepo.length) {
+    lines.push(...formatInlineOrBulletList(`only in ${repoLabel}:`, onlyRepo, {
+      width: null,
+      indent: '    ',
+      limit: 6,
+      inlineMax: 1,
+      formatItem: rel => stripControlChars(rel),
+    }));
+  }
   if (modified.length) {
-    lines.push(`    modified (${modified.length}): ${modified.slice(0, 6).map(m => m.rel).join(', ')}${modified.length > 6 ? ` (+${modified.length - 6} more)` : ''}`);
+    lines.push(...formatInlineOrBulletList(`modified (${modified.length}):`, modified, {
+      width: null,
+      indent: '    ',
+      limit: 6,
+      inlineMax: 1,
+      formatItem: m => stripControlChars(m.rel),
+    }));
     let budget = maxDiffLines;
     for (const item of modified) {
       if (budget <= 0) break;

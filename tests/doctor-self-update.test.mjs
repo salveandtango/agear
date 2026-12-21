@@ -559,7 +559,7 @@ test('agear self-update (npm mode) compares semver, handles --check, upgrades vi
       return { status: 0, stdout: '2.0.10\n', stderr: '' };
     },
   });
-  assert.match(checkOut, /v2\.0\.2 -> v2\.0\.10/);
+  assert.match(checkOut, /v2\.0\.2 → v2\.0\.10/);
   assert.match(checkOut, /agear self-update/);
   assert.equal(checkCalls.length, 1);
 
@@ -580,7 +580,7 @@ test('agear self-update (npm mode) compares semver, handles --check, upgrades vi
       throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`);
     },
   });
-  assert.match(upgradeOut, /Updated agear: v2\.0\.2 -> v2\.0\.10/);
+  assert.match(upgradeOut, /Updated agear: v2\.0\.2 → v2\.0\.10/);
   assert.deepEqual(upgradeCalls, [
     { cmd: 'npm', args: ['view', 'agear', 'version'] },
     { cmd: 'npm', args: ['install', '-g', 'agear@latest'] },
@@ -662,7 +662,7 @@ test('agear self-update (git checkout mode) checks commits behind, guards dirty 
     runner: hybridRunner,
   });
   assert.match(checkOut, /1 commit\(s\) behind/);
-  assert.match(checkOut, new RegExp(`${oldSha}.*->.*${newSha}`));
+  assert.match(checkOut, new RegExp(`${oldSha}.*→.*${newSha}`));
   assert.match(checkOut, /agear self-update/);
   assert.equal(JSON.parse(readFileSync(join(checkout, 'package.json'), 'utf8')).version, '2.0.0');
   assert.equal(npmCalls.length, 0);
@@ -682,8 +682,8 @@ test('agear self-update (git checkout mode) checks commits behind, guards dirty 
     onProgress: msg => progressSteps.push(msg),
     runner: hybridRunner,
   });
-  assert.match(updateOut, /v2\.0\.0 -> v2\.1\.0/);
-  assert.match(updateOut, new RegExp(`${oldSha} -> ${newSha}`));
+  assert.match(updateOut, /v2\.0\.0 → v2\.1\.0/);
+  assert.match(updateOut, new RegExp(`${oldSha} → ${newSha}`));
   assert.equal(JSON.parse(readFileSync(join(checkout, 'package.json'), 'utf8')).version, '2.1.0');
   assert.deepEqual(npmCalls, [{ cmd: 'npm', args: ['install', '-g', checkout] }]);
   assert.ok(progressSteps.length >= 2);

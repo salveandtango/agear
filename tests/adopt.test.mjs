@@ -85,7 +85,7 @@ test('sync auto-adopts new skills from every global skillTarget, links them back
   // Preview via status (human + JSON)
   const statusText = await runCli(['status', '--no-fetch']);
   assert.match(statusText, /Next sync will adopt/);
-  assert.match(statusText, /2 new skill\(s\): ai-made, npx-skill/);
+  assert.match(statusText, /2 new skill\(s\):[\s\S]*• ai-made[\s\S]*• npx-skill/);
   assert.match(statusText, /It will also adopt 2 new skill\(s\)/);
   const statusJson = JSON.parse(await runCli(['status', '--no-fetch', '-j']));
   assert.deepEqual(statusJson.will_adopt.map(w => w.id).sort(), ['ai-made', 'npx-skill']);
@@ -399,7 +399,7 @@ test('project add infers the project from one path: root, ".", .claude/skills, c
 
   // h) rename keeps binding, skill dirs, and repo folder in sync
   const renamed = await runCli(['project', 'rename', 'mono', 'monorepo']);
-  assert.match(renamed, /Renamed project "mono" -> "monorepo"/);
+  assert.match(renamed, /Renamed project "mono" → "monorepo"/);
   const cfg = loadConfig();
   assert.equal(cfg.projects.monorepo, mono);
   assert.equal(cfg.projects.mono, undefined);

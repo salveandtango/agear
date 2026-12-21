@@ -6,8 +6,8 @@ import { directoryHash } from './safety.mjs';
 import { loadUpstreams, saveUpstreams } from './upstream.mjs';
 import { safeLstat, safeRealpath } from '../hosts/common.mjs';
 import { linkMatchesTarget, removeEntrySync, removeLinkSync } from '../hosts/links.mjs';
-import { discoverRepoProjects, ensureRepoProjectSkillsDir, resolveProjectSkillTargets } from '../hosts/projects.mjs';
-import { discoverRepoSkills, normalizeSkillLedger } from '../hosts/skills.mjs';
+import { discoverRepoProjectSkillEntries, ensureRepoProjectSkillsDir, resolveProjectSkillTargets } from '../hosts/projects.mjs';
+import { discoverRepoSkillEntries, normalizeSkillLedger } from '../hosts/skills.mjs';
 
 function realOrResolved(p) {
   return safeRealpath(p) ?? resolve(p);
@@ -23,12 +23,12 @@ function realOrResolved(p) {
  *
  * Read-only: never modifies the repo, local files, or ledger.
  */
-export function planLocalDeletions(repoDir, cfg, ledger) {
+export function planLocalDeletions(repoDir, cfg, ledger, { repoSkillEntries = null, repoProjectSkills = null } = {}) {
   const global = [];
   const projects = [];
 
   // 1. Global skills
-  const repoSkills = discoverRepoSkills(repoDir);
+  const repoSkills = repoSkillEntries ?? discoverRepoSkillEntries(repoDir);
   const byTarget = normalizeSkillLedger(ledger?.skills, cfg?.skillTargets?.[0]);
   const rawTargets = Array.isArray(cfg?.skillTargets) && cfg.skillTargets.length
     ? cfg.skillTargets
@@ -72,18 +72,18 @@ export function planLocalDeletions(repoDir, cfg, ledger) {
   }
 
   // 2. Bound project skills
-  const repoProjects = new Map(discoverRepoProjects(repoDir).map(p => [p.name, p]));
+  const projectSkillsMap = repoProjectSkills ?? discoverRepoProjectSkillEntries(repoDir);
   const bindings = cfg?.projects ?? {};
   for (const [projectName, localDir] of Object.entries(bindings)) {
-    const project = repoProjects.get(projectName);
-    if (!project || !existsSync(localDir)) continue;
+    const skills = projectSkillsMap.get(projectName);
+    if (!skills || !existsSync(localDir)) continue;
     const rec = ledger?.projects?.[projectName] ?? { skills: {} };
     const targetBases = resolveProjectSkillTargets(
       localDir,
       cfg?.skillTargets,
       cfg?.projectSkillTargets?.[projectName],
     );
-    for (const skill of project.skills) {
+    for (const skill of skills) {
       const deletedFrom = [];
       const stillPresentIn = [];
       for (const targetBase of targetBases) {

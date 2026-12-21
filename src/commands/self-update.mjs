@@ -170,7 +170,7 @@ async function selfUpdateNpm({ pkgName, currentVersion, check, json, invoke, env
 
   const cmp = compareSemver(latestVersion, currentVersion);
   if (cmp <= 0) {
-    const text = `${icon.ok()} ${style.boldGreen(`${pkgName} v${currentVersion} is already up to date.`)} ${style.dim(`(npm latest: v${latestVersion})`)}`;
+    const text = `${icon.ok()} ${style.green(`${pkgName} v${currentVersion} is already up to date.`)} ${style.dim(`(npm latest: v${latestVersion})`)}`;
     return finishResult({
       mode: 'npm',
       status: 'up-to-date',
@@ -184,7 +184,7 @@ async function selfUpdateNpm({ pkgName, currentVersion, check, json, invoke, env
 
   if (check) {
     const text = [
-      `${icon.info()} ${style.bold(`Update available for ${pkgName}:`)} ${style.yellow(`v${currentVersion} -> v${latestVersion}`)} ${style.dim('(npm package)')}`,
+      `${icon.info()} ${style.white(`Update available for ${pkgName}:`)} ${style.yellow(`v${currentVersion} → v${latestVersion}`)} ${style.dim('(npm package)')}`,
       '',
       callout('Next step', [
         `Run ${style.cmd('agear self-update')} to install v${latestVersion}.`,
@@ -201,7 +201,7 @@ async function selfUpdateNpm({ pkgName, currentVersion, check, json, invoke, env
     }, json);
   }
 
-  progress.update(`Installing ${pkgName}@latest (v${currentVersion} -> v${latestVersion})...`);
+  progress.update(`Installing ${pkgName}@latest (v${currentVersion} → v${latestVersion})...`);
   const installRes = await invoke('npm', ['install', '-g', `${pkgName}@latest`], { env });
   if (installRes.status !== 0) {
     const detail = formatCmdDetail(installRes);
@@ -211,7 +211,7 @@ async function selfUpdateNpm({ pkgName, currentVersion, check, json, invoke, env
     throw new Error(`\`npm install -g ${pkgName}@latest\` failed (exit ${installRes.status}): ${detail}${permHint}`);
   }
 
-  const text = `${icon.ok()} ${style.boldGreen(`Updated ${pkgName}: v${currentVersion} -> v${latestVersion}`)}`;
+  const text = `${icon.ok()} ${style.green(`Updated ${pkgName}: v${currentVersion} → v${latestVersion}`)}`;
   return finishResult({
     mode: 'npm',
     status: 'updated',
@@ -278,7 +278,7 @@ async function selfUpdateGit({ installRoot, pkgName, currentVersion, check, json
 
   if (behind === 0) {
     const aheadNote = ahead > 0 ? `, ${ahead} ahead` : '';
-    const text = `${icon.ok()} ${style.boldGreen(`${pkgName} v${currentVersion} (git checkout) is already up to date.`)} ${style.dim(`(${oldSha ?? 'HEAD'} matches ${upstream}${aheadNote})`)}`;
+    const text = `${icon.ok()} ${style.green(`${pkgName} v${currentVersion} (git checkout) is already up to date.`)} ${style.dim(`(${oldSha ?? 'HEAD'} matches ${upstream}${aheadNote})`)}`;
     return finishResult({
       mode: 'git',
       status: 'up-to-date',
@@ -298,7 +298,7 @@ async function selfUpdateGit({ installRoot, pkgName, currentVersion, check, json
   if (check) {
     const aheadPart = ahead > 0 ? `, ${ahead} ahead` : '';
     const text = [
-      `${icon.info()} ${style.bold(`Update available for ${pkgName} (git checkout):`)} ${style.yellow(`${behind} commit(s) behind ${upstream}${aheadPart}`)} ${style.dim(`(${oldSha} -> ${remoteSha})`)}`,
+      `${icon.info()} ${style.white(`Update available for ${pkgName} (git checkout):`)} ${style.yellow(`${behind} commit(s) behind ${upstream}${aheadPart}`)} ${style.dim(`(${oldSha} → ${remoteSha})`)}`,
       '',
       callout('Next step', [
         `Run ${style.cmd('agear self-update')} to pull fast-forward and reinstall.`,
@@ -353,10 +353,10 @@ async function selfUpdateGit({ installRoot, pkgName, currentVersion, check, json
   progress.update(`Reinstalling global ${pkgName} from ${installRoot}...`);
   const npmRes = await invoke('npm', ['install', '-g', installRoot], { cwd: installRoot, env });
   if (npmRes.status !== 0) {
-    throw new Error(`Pulled ${oldSha} -> ${newSha}, but \`npm install -g ${installRoot}\` failed: ${formatCmdDetail(npmRes)}`);
+    throw new Error(`Pulled ${oldSha} → ${newSha}, but \`npm install -g ${installRoot}\` failed: ${formatCmdDetail(npmRes)}`);
   }
 
-  const text = `${icon.ok()} ${style.boldGreen(`Updated ${pkgName} (git checkout): v${currentVersion} -> v${newVersion}`)} ${style.dim(`(${oldSha} -> ${newSha} from ${upstream})`)}`;
+  const text = `${icon.ok()} ${style.green(`Updated ${pkgName} (git checkout): v${currentVersion} → v${newVersion}`)} ${style.dim(`(${oldSha} → ${newSha} from ${upstream})`)}`;
   return finishResult({
     mode: 'git',
     status: 'updated',

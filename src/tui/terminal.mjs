@@ -6,6 +6,7 @@ import {
   stripAnsi,
   truncateVisible as clipVisible,
   visibleLength,
+  wrapIndented,
   wrapVisible,
   style,
 } from '../core/ui.mjs';
@@ -272,8 +273,55 @@ export async function runTuiTask({
   }
 }
 
-export function divider(width = 72) {
-  return style.dim('─'.repeat(Math.max(4, Math.min(Number.isFinite(width) ? width : 72, 84))));
+export function divider(width = 72, { max = 140 } = {}) {
+  return style.dim('─'.repeat(Math.max(4, Math.min(Number.isFinite(width) ? width : 72, max))));
+}
+
+/**
+ * Indent and wrap raw CLI output uniformly for TUI viewers so titles, dividers,
+ * body lines, bullets, and `│` callouts share the exact same left margin and width.
+ */
+export function formatOutputViewerLines(content, contentWidth, { margin = '  ' } = {}) {
+  const width = Math.max(16, Math.floor(Number(contentWidth) || 76));
+  const out = [];
+  for (const raw of String(content || '(no output)').split(/\r?\n/u)) {
+    if (!raw) {
+      out.push('');
+      continue;
+    }
+    const calloutMatch = /^((?:\x1b\[[0-9;]*m)*│(?:\x1b\[[0-9;]*m)*)( ?)(.*)$/u.exec(raw);
+    if (calloutMatch) {
+      const [, barStyled, , rest] = calloutMatch;
+      if (!rest) {
+        out.push(`${margin}${barStyled}`);
+        continue;
+      }
+      const innerWidth = Math.max(12, width - 2);
+      const plainRest = stripAnsi(rest);
+      let hangingIndent = 0;
+      const labelMatch = /^(\s*(?:Manual|Ask AI):\s+)/u.exec(plainRest)
+        ?? /^(\s*(?:[•!×✓→\-]\s+|\d+\.\s+))/u.exec(plainRest)
+        ?? /^(\s+)/u.exec(plainRest);
+      if (labelMatch && innerWidth - labelMatch[1].length >= 20) {
+        hangingIndent = labelMatch[1].length;
+      }
+      for (const wrapped of wrapVisible(rest, innerWidth, { hangingIndent })) {
+        out.push(`${margin}${barStyled} ${wrapped}`);
+      }
+      continue;
+    }
+    const plain = stripAnsi(raw);
+    let hangingIndent = 0;
+    const prefixMatch = /^(\s*(?:[•!×✓→\-]\s+|\d+\.\s+))/u.exec(plain)
+      ?? /^(\s+)/u.exec(plain);
+    if (prefixMatch && width - prefixMatch[1].length >= 20) {
+      hangingIndent = prefixMatch[1].length;
+    }
+    for (const wrapped of wrapVisible(raw, width, { hangingIndent })) {
+      out.push(`${margin}${wrapped}`);
+    }
+  }
+  return out;
 }
 
 function nextSelectableIndex(items, from, delta) {
@@ -895,37 +943,45 @@ export async function confirmAction({
   io,
 }) {
   let choice = defaultConfirm ? 1 : 0;
-  const previewLines = previewText
-    ? previewText.split('\n').slice(0, Math.max(3, io.rows - 16))
+  const contentWidth = Math.max(24, Math.min((io?.columns || 80) - 4, 140));
+  const previewWrapped = previewText
+    ? formatOutputViewerLines(previewText, Math.max(20, contentWidth - 2), { margin: '    ' })
     : [];
-  const totalPreview = previewText ? previewText.split('\n').length : 0;
+  const previewLines = previewWrapped.slice(0, Math.max(3, io.rows - 16));
+  const totalPreview = previewWrapped.length;
 
   while (true) {
     const lines = [
-      `  ${dangerous ? t.err('!') : t.accent('›')} ${t.heading(title)}`,
+      `  ${dangerous ? icon.err() : icon.info()} ${t.heading(title)}`,
       '',
     ];
 
     if (willDo.length) {
       lines.push(`  ${t.muted('What will happen')}`);
-      for (const l of willDo) lines.push(`    ${t.muted('•')} ${l}`);
+      for (const l of willDo) {
+        lines.push(...wrapIndented(`    ${icon.bullet()} `, l, { width: contentWidth + 2, continuationIndent: '      ' }));
+      }
       lines.push('');
     }
     if (willNotTouch.length) {
       lines.push(`  ${t.muted('What will NOT be touched')}`);
-      for (const l of willNotTouch) lines.push(`    ${t.ok('✓')} ${l}`);
+      for (const l of willNotTouch) {
+        lines.push(...wrapIndented(`    ${icon.ok()} `, l, { width: contentWidth + 2, continuationIndent: '      ' }));
+      }
       lines.push('');
     }
     if (notices.length) {
       lines.push(`  ${t.muted('Notes')}`);
-      for (const l of notices) lines.push(`    ${t.warn('!')} ${l}`);
+      for (const l of notices) {
+        lines.push(...wrapIndented(`    ${icon.warn()} `, l, { width: contentWidth + 2, continuationIndent: '      ' }));
+      }
       lines.push('');
     }
     if (previewLines.length) {
       lines.push(`  ${t.muted('Preview')}`);
-      for (const pl of previewLines) lines.push(`    ${pl}`);
+      for (const pl of previewLines) lines.push(pl);
       if (totalPreview > previewLines.length) {
-        lines.push(t.muted(`    ... (${totalPreview - previewLines.length} more line(s))`));
+        lines.push(t.muted(`    … (${totalPreview - previewLines.length} more line(s))`));
       }
       lines.push('');
     }
@@ -936,7 +992,7 @@ export async function confirmAction({
       : `  ${t.muted(confirmLabel)}`;
 
     lines.push(
-      `  ${divider(Math.max(4, io.columns - 4))}`,
+      `  ${divider(contentWidth)}`,
       `  ${okBtn}`,
       `  ${cancelBtn}`,
       '',
@@ -969,7 +1025,8 @@ export async function outputViewer({
   backLabel = 'Back to dashboard',
   io,
 }) {
-  const allLines = String(content || '(no output)').split('\n');
+  const contentWidth = Math.max(24, Math.min((io?.columns || 80) - 4, 140));
+  const allLines = formatOutputViewerLines(content, contentWidth, { margin: '  ' });
   let offset = 0;
 
   while (true) {
@@ -999,10 +1056,10 @@ export async function outputViewer({
     const screen = [
       header,
       ...(scrollNote ? [scrollNote] : []),
-      `  ${divider(Math.max(4, io.columns - 4))}`,
+      `  ${divider(contentWidth)}`,
       ...slice,
       '',
-      `  ${divider(Math.max(4, io.columns - 4))}`,
+      `  ${divider(contentWidth)}`,
       `  ${t.muted(footerParts.join(' · '))}`,
     ].join('\n');
 

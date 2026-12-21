@@ -4,12 +4,21 @@ import { collectConflicts } from '../core/conflicts.mjs';
 import { AgearError, EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
 import { isGitRepo } from '../core/git.mjs';
 import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
-import { aiPromptLine, callout, createProgress, formatActionTag, formatSampleList, icon, style } from '../core/ui.mjs';
+import {
+  aiPromptLine,
+  callout,
+  createProgress,
+  formatActionTag,
+  formatInlineOrBulletList,
+  getTerminalWidth,
+  icon,
+  style,
+} from '../core/ui.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
-import { applyProjects, auditBoundProjects } from '../hosts/projects.mjs';
-import { applySkills, auditLocalSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
+import { applyProjects, auditBoundProjects, discoverRepoProjectSkillEntries } from '../hosts/projects.mjs';
+import { applySkillsAsync, auditLocalSkills, discoverRepoSkillsAsync, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 
-export function runApply(opts = {}) {
+export async function runApply(opts = {}) {
   const cfg = loadConfig();
   if (!isGitRepo(cfg.repoPath)) {
     throw new AgearError(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`, {
@@ -24,9 +33,11 @@ export function runApply(opts = {}) {
   const ledger = loadApplied();
   const ownsProgress = !opts.progress;
   const progress = opts.progress ?? createProgress({
+    stream: opts.stderr ?? process.stderr,
     onUpdate: opts.onProgress,
-    enabled: opts.json ? false : undefined,
+    enabled: opts.json ? false : opts.progressEnabled,
   });
+  const width = getTerminalWidth({ columns: opts.columns });
 
   let skillResult;
   let hosts;
@@ -39,13 +50,31 @@ export function runApply(opts = {}) {
   let onboarding;
 
   try {
+    const hashCache = new Map();
+    progress.update('Scanning repository skills...');
+    const repoSkills = await discoverRepoSkillsAsync(cfg.repoPath, {
+      hashCache,
+      onProgress: (done, total) => {
+        if (total > 0 && (done === total || done % 10 === 0)) {
+          progress.update(`Scanning skills... ${done}/${total}`);
+        }
+      },
+    });
+    const repoSkillIds = new Set(repoSkills.map(s => s.id));
     progress.update(`Projecting skills across ${cfg.skillTargets.length} target dir(s)...`);
-    skillResult = applySkills(cfg.repoPath, ledger, {
+    skillResult = await applySkillsAsync(cfg.repoPath, ledger, {
       dryRun,
       migrateLegacy,
       adopt,
       prune,
       targets: cfg.skillTargets,
+      repoSkills,
+      hashCache,
+      onProgress: (done, total) => {
+        if (total > 0 && (done === total || done % 10 === 0)) {
+          progress.update(`Projecting skills... ${done}/${total}`);
+        }
+      },
       ...(opts.platform ? { platform: opts.platform } : {}),
       ...(opts.linkOps ? { linkOps: opts.linkOps } : {}),
     });
@@ -84,10 +113,16 @@ export function runApply(opts = {}) {
     }
 
     progress.update('Auditing local skills directories...');
-    audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, { ignoredSkills: cfg.ignoredSkills, recordedSkills: ledger.skills });
+    audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, {
+      ignoredSkills: cfg.ignoredSkills,
+      recordedSkills: ledger.skills,
+      repoSkillIds,
+      hashCache,
+    });
+    const repoProjectSkills = opts.host ? null : discoverRepoProjectSkillEntries(cfg.repoPath);
     projectAudit = opts.host
       ? { byProject: {}, untrackedSkills: [], invalidEntries: [] }
-      : auditBoundProjects(cfg.repoPath, cfg);
+      : auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache });
     onboarding = inspectOnboarding(cfg, cfg.repoPath, {
       env: opts.env,
       secretsFile: opts.secretsFile,
@@ -99,13 +134,13 @@ export function runApply(opts = {}) {
 
   const lines = [
     dryRun
-      ? `${icon.info()} ${style.boldYellow('Dry run — no local host changes applied:')}`
-      : `${icon.ok()} ${style.bold('Applied workspace projection:')}`,
+      ? `${icon.info()} ${style.yellow('Dry run — no local host changes applied:')}`
+      : `${icon.ok()} ${style.white('Applied workspace projection:')}`,
   ];
   const formatAction = (prefix, a) => {
     const tag = formatActionTag(a.action);
     const hint = a.hint ? ` ${style.dim(`(${a.hint})`)}` : '';
-    const head = `  ${style.bold(prefix)}: ${tag}${hint}`;
+    const head = `  ${icon.bullet()} ${style.white(prefix)}: ${tag}${hint}`;
     return a.diff ? `${head}\n${a.diff}` : head;
   };
   const allActions = [
@@ -121,7 +156,7 @@ export function runApply(opts = {}) {
   }
 
   if (reloadHints.length && !dryRun) {
-    lines.push('', callout('Reload required', reloadHints.map(h => `${icon.bullet()} ${h}`), 'warn'));
+    lines.push('', callout('Reload required', reloadHints.map(h => `${icon.bullet()} ${h}`), 'warn', { width }));
   }
 
   const tips = [];
@@ -143,84 +178,94 @@ export function runApply(opts = {}) {
   }
   if (copyFallbacks.length) {
     tips.push(
-      `${style.yellow(`Projected ${copyFallbacks.length} item(s) as managed copies because Windows junction creation is unavailable:`)} ${formatSampleList(copyFallbacks, 4, a => style.bold(
-        a.kind === 'skill' ? `skill/${a.id}` : a.host ? `extension/${a.host}/${a.id}` : a.project ? `project/${a.project}/${a.id}` : a.id
-      ))}`,
+      ...formatInlineOrBulletList(
+        style.yellow(`Projected ${copyFallbacks.length} item(s) as managed copies because Windows junction creation is unavailable:`),
+        copyFallbacks,
+        {
+          width: null,
+          limit: 6,
+          inlineMax: 1,
+          formatItem: a => style.white(a.kind === 'skill' ? `skill/${a.id}` : a.host ? `extension/${a.host}/${a.id}` : a.project ? `project/${a.project}/${a.id}` : a.id),
+        },
+      ),
       `  ${style.dim('Managed copies stay in sync with the repo; local edits are protected and reported as conflicts.')}`
     );
   }
   if (projectLocalModified.length) {
-    const modifiedNames = projectLocalModified.map(m => style.bold(`project/${m.project}/${m.id}`)).join(', ');
     tips.push(
-      `${style.yellow(`${projectLocalModified.length} bound project edit(s) pending harvest (not overwritten):`)} ${modifiedNames}`,
-      `  ${style.dim('• Harvest & push local project edits:')} run ${style.cmd('agear sync')}`
+      ...formatInlineOrBulletList(
+        style.yellow(`${projectLocalModified.length} bound project edit(s) pending harvest (not overwritten):`),
+        projectLocalModified,
+        { width: null, limit: 6, inlineMax: 1, formatItem: m => style.white(`project/${m.project}/${m.id}`) },
+      ),
+      `  ${icon.bullet()} ${style.dim('Harvest & push local project edits:')} run ${style.cmd('agear sync')}`
     );
   }
   if (totalConflicts > 0) {
     const conflictNames = [
       ...skillConflicts.map(c => `skill/${c.id}`),
       ...projectConflicts.map(c => `project/${c.project}/${c.id}`),
-    ].map(n => style.bold(n)).join(', ');
+    ];
     tips.push(
-      `${style.boldRed(`${totalConflicts} conflict(s) protected (not overwritten):`)} ${conflictNames}`,
-      `  ${style.dim('•')} ${style.bold('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('or')} ${style.cmd('agear resolve <id> local | repo | <file>')} ${style.dim('(preview:')} ${style.cmd('agear apply --dry-run')}${style.dim(')')}`,
-      `  ${style.dim('•')} ${aiPromptLine('Run agear resolve -j, merge the conflicting local and repo items, then run agear apply -j.')}`,
+      ...formatInlineOrBulletList(
+        style.red(`${totalConflicts} conflict(s) protected (not overwritten):`),
+        conflictNames,
+        { width: null, limit: 6, inlineMax: 1, bullet: icon.err() },
+      ),
+      `  ${icon.bullet()} ${style.dim('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('or')} ${style.cmd('agear resolve <id> local | repo | <file>')} ${style.dim('(preview:')} ${style.cmd('agear apply --dry-run')}${style.dim(')')}`,
+      `  ${icon.bullet()} ${aiPromptLine('Run agear resolve -j, merge the conflicting local and repo items, then run agear apply -j.')}`,
     );
   }
 
   const uniqueUntracked = uniqueUntrackedSkills(audit.untrackedSkills);
   if (uniqueUntracked.length) {
-    const sample = formatSampleList(uniqueUntracked, 4, s => style.bold(s.id), {
-      separator: style.dim(', '),
-      dimMore: true,
-    });
     tips.push(
-      `${style.yellow(`${uniqueUntracked.length} untracked local skill(s) found:`)} ${sample}`,
+      ...formatInlineOrBulletList(
+        style.yellow(`${uniqueUntracked.length} untracked local skill(s) found:`),
+        uniqueUntracked,
+        { width: null, limit: 6, inlineMax: 1, formatItem: s => style.white(s.id) },
+      ),
       `  ${style.dim('Adopt them:')} ${style.cmd('agear sync')}  ${style.dim('|  Keep one out:')} ${style.cmd('agear ignore <id>')}`
     );
   }
   if (audit.invalidEntries.length) {
-    const sample = formatSampleList(
-      audit.invalidEntries,
-      4,
-      e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`,
-      { dimMore: true },
-    );
     tips.push(
-      `${style.yellow(`${audit.invalidEntries.length} non-skill / messy local entry(s) ignored:`)} ${sample}`,
+      ...formatInlineOrBulletList(
+        style.yellow(`${audit.invalidEntries.length} non-skill / messy local entry(s) ignored:`),
+        audit.invalidEntries,
+        { width: null, limit: 6, inlineMax: 1, formatItem: e => `${style.white(e.name)} ${style.dim(`(${e.reason})`)}` },
+      ),
       `  ${style.dim('Valid skills must be directories containing SKILL.md inside')} ${style.path(join(cfg.repoPath, 'skills'))}`
     );
   }
   if (projectAudit.untrackedSkills.length) {
     const firstProj = projectAudit.untrackedSkills[0].project;
-    const sample = formatSampleList(projectAudit.untrackedSkills, 4, s => style.bold(`${s.project}/${s.id}`), {
-      separator: style.dim(', '),
-      dimMore: true,
-    });
     tips.push(
-      `${style.yellow(`${projectAudit.untrackedSkills.length} untracked local project skill(s) found:`)} ${sample}`,
+      ...formatInlineOrBulletList(
+        style.yellow(`${projectAudit.untrackedSkills.length} untracked local project skill(s) found:`),
+        projectAudit.untrackedSkills,
+        { width: null, limit: 6, inlineMax: 1, formatItem: s => style.white(`${s.project}/${s.id}`) },
+      ),
       `  ${style.dim('Adopt them:')} ${style.cmd('agear sync')}  ${style.dim('|  Keep one out:')} ${style.cmd(`agear ignore project/${firstProj}/<id>`)}`
     );
   }
   if (projectAudit.invalidEntries.length) {
-    const sample = formatSampleList(
-      projectAudit.invalidEntries,
-      4,
-      e => `${style.bold(`${e.project}/${e.name}`)} ${style.dim(`(${e.reason})`)}`,
-      { dimMore: true },
-    );
     tips.push(
-      `${style.yellow(`${projectAudit.invalidEntries.length} messy entry(s) in project skill dirs:`)} ${sample}`
+      ...formatInlineOrBulletList(
+        style.yellow(`${projectAudit.invalidEntries.length} messy entry(s) in project skill dirs:`),
+        projectAudit.invalidEntries,
+        { width: null, limit: 6, inlineMax: 1, formatItem: e => `${style.white(`${e.project}/${e.name}`)} ${style.dim(`(${e.reason})`)}` },
+      ),
     );
   }
 
-  const onboardingLines = formatOnboardingNotices(onboarding);
+  const onboardingLines = formatOnboardingNotices(onboarding, { width: Math.max(20, width - 2) });
   if (onboardingLines.length) {
     tips.push(...onboardingLines);
   }
 
   if (tips.length) {
-    lines.push('', callout('Tips & Next steps', tips, totalConflicts ? 'warn' : 'info'));
+    lines.push('', callout('Tips & Next steps', tips, totalConflicts ? 'warn' : 'info', { width }));
   }
 
   const projectionConflicts = totalConflicts > 0

@@ -12,7 +12,7 @@ import {
   scanDirectoryTreeForSecrets,
   scanFilesForSecrets,
 } from '../core/safety.mjs';
-import { callout, icon, style } from '../core/ui.mjs';
+import { callout, formatInlineOrBulletList, getTerminalWidth, icon, style } from '../core/ui.mjs';
 import { applyProjects, importProjectSkills } from '../hosts/projects.mjs';
 import { applySkills, importSkills } from '../hosts/skills.mjs';
 import { inheritUpstreamsFromLock } from '../core/upstream.mjs';
@@ -62,29 +62,40 @@ export function runImport(args, opts = {}) {
         },
       );
       const lines = [
-        `${icon.ok()} ${style.bold(`Imported ${imported.length} project skill(s)`)} ${style.dim('into')} ${style.path(repoSkillsDir)}.`,
+        `${icon.ok()} ${style.white(`Imported ${imported.length} project skill(s)`)} ${style.dim('into')} ${style.path(repoSkillsDir)}.`,
       ];
+      const width = getTerminalWidth({ columns: opts.columns });
       if (skipped.length) {
-        lines.push(`  ${style.dim(`Skipped ${skipped.length} skill(s):`)} ${skipped.slice(0, 5).map(s => `${s.id} (${s.reason})`).join(', ')}${skipped.length > 5 ? ', ...' : ''}`);
+        lines.push(...formatInlineOrBulletList(
+          style.dim(`Skipped ${skipped.length} skill(s):`),
+          skipped,
+          { width, indent: '  ', limit: 6, inlineMax: 1, formatItem: s => `${style.white(s.id)} ${style.dim(`(${s.reason})`)}` },
+        ));
       }
       if (conflicts.length) {
         lines.push(
           '',
           callout(`Skipped ${conflicts.length} conflicting project skill(s)`, [
-            conflicts.slice(0, 5).map(c => `${style.bold(c.id)} ${style.dim(`(${c.relDirs.join(' vs ')})`)}`).join(', '),
+            ...formatInlineOrBulletList(
+              style.yellow('Conflicting skills:'),
+              conflicts,
+              { width: null, limit: 6, inlineMax: 1, formatItem: c => `${style.white(c.id)} ${style.dim(`(${c.relDirs.join(' vs ')})`)}` },
+            ),
             style.dim('Local copies across project skill directories differ. Reconcile them before importing.'),
-          ], 'warn'),
+          ], 'warn', { width }),
         );
       }
       if (ignored.length) {
-        const sample = ignored.slice(0, 5).map(i => `${style.bold(i.name)} ${style.dim(`(${i.reason})`)}`).join(', ');
-        const more = ignored.length > 5 ? style.dim(` (+${ignored.length - 5} more)`) : '';
         lines.push(
           '',
           callout(`Ignored ${ignored.length} non-skill / messy entry(s)`, [
-            sample + more,
+            ...formatInlineOrBulletList(
+              style.yellow('Ignored entries:'),
+              ignored,
+              { width: null, limit: 6, inlineMax: 1, formatItem: i => `${style.white(i.name)} ${style.dim(`(${i.reason})`)}` },
+            ),
             style.dim(`Only valid skill directories containing SKILL.md are imported into ${repoSkillsDir}/<skill-name>/SKILL.md.`),
-          ], 'warn'),
+          ], 'warn', { width }),
         );
       }
       const findings = [];
@@ -92,7 +103,7 @@ export function runImport(args, opts = {}) {
         findings.push(...scanDirectoryTreeForSecrets(imp.to, `projects/${projectName}/skills/${imp.id}`, cfg.repoPath));
       }
       if (findings.length) {
-        lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`)}`);
+        lines.push('', `${icon.warn()} ${style.yellow(`Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`)}`);
         lines.push(formatSecretFindings(findings, { repoDir: cfg.repoPath }));
       }
       if (opts.link && boundDir && existsSync(boundDir)) {
@@ -121,23 +132,34 @@ export function runImport(args, opts = {}) {
     const repoSkillsDir = join(cfg.repoPath, 'skills');
     const upstreams = inheritUpstreamsFromLock(cfg.repoPath, imported.map(i => i.id), opts.skillLockFile);
     const lines = [
-      `${icon.ok()} ${style.bold(`Imported ${imported.length} skill(s)`)} ${style.dim('from')} ${style.path(sourceDir)} ${style.dim('into')} ${style.path(repoSkillsDir)}.`,
+      `${icon.ok()} ${style.white(`Imported ${imported.length} skill(s)`)} ${style.dim('from')} ${style.path(sourceDir)} ${style.dim('into')} ${style.path(repoSkillsDir)}.`,
     ];
+    const width = getTerminalWidth({ columns: opts.columns });
     if (upstreams.length) {
-      lines.push(`  ${style.dim('Tracked upstream from ~/.agents/.skill-lock.json:')} ${upstreams.map(u => `${u.id} (${u.source})`).join(', ')}`);
+      lines.push(...formatInlineOrBulletList(
+        style.dim('Tracked upstream from ~/.agents/.skill-lock.json:'),
+        upstreams,
+        { width, indent: '  ', limit: 6, inlineMax: 1, formatItem: u => `${style.white(u.id)} ${style.dim(`(${u.source})`)}` },
+      ));
     }
     if (skipped.length) {
-      lines.push(`  ${style.dim(`Skipped ${skipped.length} skill(s):`)} ${skipped.slice(0, 5).map(s => `${s.id} (${s.reason})`).join(', ')}${skipped.length > 5 ? ', ...' : ''}`);
+      lines.push(...formatInlineOrBulletList(
+        style.dim(`Skipped ${skipped.length} skill(s):`),
+        skipped,
+        { width, indent: '  ', limit: 6, inlineMax: 1, formatItem: s => `${style.white(s.id)} ${style.dim(`(${s.reason})`)}` },
+      ));
     }
     if (ignored.length) {
-      const sample = ignored.slice(0, 5).map(i => `${style.bold(i.name)} ${style.dim(`(${i.reason})`)}`).join(', ');
-      const more = ignored.length > 5 ? style.dim(` (+${ignored.length - 5} more)`) : '';
       lines.push(
         '',
         callout(`Ignored ${ignored.length} non-skill / messy entry(s)`, [
-          sample + more,
+          ...formatInlineOrBulletList(
+            style.yellow('Ignored entries:'),
+            ignored,
+            { width: null, limit: 6, inlineMax: 1, formatItem: i => `${style.white(i.name)} ${style.dim(`(${i.reason})`)}` },
+          ),
           style.dim(`Only valid skill directories containing SKILL.md are imported. To include any of these, organize them into ${repoSkillsDir}/<skill-name>/SKILL.md.`),
-        ], 'warn')
+        ], 'warn', { width })
       );
     }
     // Scan imported skill directories physically so .gitignore never hides .env or key files.
@@ -146,7 +168,7 @@ export function runImport(args, opts = {}) {
       findings.push(...scanDirectoryTreeForSecrets(imp.to, `skills/${imp.id}`, cfg.repoPath));
     }
     if (findings.length) {
-      lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`)}`);
+      lines.push('', `${icon.warn()} ${style.yellow(`Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`)}`);
       lines.push(formatSecretFindings(findings, { repoDir: cfg.repoPath }));
     }
     if (opts.link) {

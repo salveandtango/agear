@@ -628,7 +628,7 @@ test('status, apply, and doctor continuously detect untracked local project skil
   const statusOut = await runCli(['status', '--no-fetch']);
   assert.match(statusOut, /Untracked local skills \(1\): brand-new-skill/);
   assert.match(statusOut, /Messy project entries \(1\): scratch-dir \(missing-SKILL\.md\)/);
-  assert.match(statusOut, /adopted by agear sync/);
+  assert.match(statusOut, /Adopted by agear sync/i);
   assert.match(statusOut, /Next sync will adopt/);
   assert.match(statusOut, /project\/CoreSvc\/brand-new-skill/);
   assert.match(statusOut, /Sync to adopt 2 new skill\(s\)/);

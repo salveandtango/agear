@@ -12,7 +12,7 @@ import {
 } from '../core/config.mjs';
 import { isGitRepo } from '../core/git.mjs';
 import { isValidProjectName } from '../core/safety.mjs';
-import { formatSampleList, icon } from '../core/ui.mjs';
+import { formatInlineOrBulletList, formatSampleList, icon } from '../core/ui.mjs';
 import {
   applyProjects,
   auditBoundProjects,
@@ -127,18 +127,34 @@ function buildImportPreviewLines({ resolvedDir, projectName, rels, scanAll, repo
     `Local root:   ${resolvedDir}`,
     `Skill dirs:   ${rels.join(', ')}`,
     '',
-    toImport.length
-      ? `Skills to import (${toImport.length}): ${toImport.map(s => `${s.id} [${s.relDirs.join(', ')}]`).join(', ')}`
-      : 'Skills to import: none (future skills placed here will be detected automatically)',
+    ...(toImport.length
+      ? formatInlineOrBulletList(
+          `Skills to import (${toImport.length}):`,
+          toImport,
+          { width: null, limit: 8, inlineMax: 1, formatItem: s => `${s.id} [${s.relDirs.join(', ')}]` },
+        )
+      : ['Skills to import: none (future skills placed here will be detected automatically)']),
   ];
   if (alreadyTracked.length) {
-    lines.push(`Already in repo (${alreadyTracked.length}): ${alreadyTracked.map(s => s.id).join(', ')}`);
+    lines.push(...formatInlineOrBulletList(
+      `Already in repo (${alreadyTracked.length}):`,
+      alreadyTracked,
+      { width: null, limit: 8, inlineMax: 1, formatItem: s => s.id },
+    ));
   }
   if (conflicting.length) {
-    lines.push(`Conflicting across local dirs (skipped, ${conflicting.length}): ${conflicting.map(c => `${c.id} (${c.relDirs.join(' vs ')})`).join(', ')}`);
+    lines.push(...formatInlineOrBulletList(
+      `Conflicting across local dirs (skipped, ${conflicting.length}):`,
+      conflicting,
+      { width: null, limit: 8, inlineMax: 1, formatItem: c => `${c.id} (${c.relDirs.join(' vs ')})` },
+    ));
   }
   if (scanAll.invalidEntries.length) {
-    lines.push(`Ignored messy entries (${scanAll.invalidEntries.length}): ${scanAll.invalidEntries.map(e => `${e.name} (${e.reason})`).join(', ')}`);
+    lines.push(...formatInlineOrBulletList(
+      `Ignored messy entries (${scanAll.invalidEntries.length}):`,
+      scanAll.invalidEntries,
+      { width: null, limit: 8, inlineMax: 1, formatItem: e => `${e.name} (${e.reason})` },
+    ));
   }
   return { lines, toImport, conflicting };
 }
@@ -196,7 +212,7 @@ export async function runAddProjectFlow({ io }) {
   const ok = await confirmAction({
     title: inferred.boundName ? `Update Project "${projectName}"` : `Add Project "${projectName}"`,
     willDo: [
-      inferred.boundName ? `Keep binding "${projectName}" -> ${resolvedDir}` : `Bind "${projectName}" -> ${resolvedDir} in local config`,
+      inferred.boundName ? `Keep binding "${projectName}" → ${resolvedDir}` : `Bind "${projectName}" → ${resolvedDir} in local config`,
       `Skill dirs: ${inferred.rels.join(', ')}`,
       toImport.length > 0
         ? `Import ${toImport.length} skill(s) into <repo>/projects/${projectName}/skills/ and mirror copies`
@@ -321,8 +337,18 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
     if (pick.value === 'import-untracked') {
       const previewText = [
         `Project: ${name} (${localDir})`,
-        `Skills to import (${untracked.length}): ${untracked.map(s => `${s.id} [${s.relDirs.join(', ')}]`).join(', ')}`,
-        ...(invalid.length ? [`Messy entries ignored (${invalid.length}): ${invalid.map(e => `${e.name} (${e.reason})`).join(', ')}`] : []),
+        ...formatInlineOrBulletList(
+          `Skills to import (${untracked.length}):`,
+          untracked,
+          { width: null, limit: 8, inlineMax: 1, formatItem: s => `${s.id} [${s.relDirs.join(', ')}]` },
+        ),
+        ...(invalid.length
+          ? formatInlineOrBulletList(
+              `Messy entries ignored (${invalid.length}):`,
+              invalid,
+              { width: null, limit: 8, inlineMax: 1, formatItem: e => `${e.name} (${e.reason})` },
+            )
+          : []),
       ].join('\n');
       const ok = await confirmAction({
         title: `Import ${untracked.length} Skill(s) into Project "${name}"`,
@@ -363,7 +389,11 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         `Current dirs: ${effective.rels.join(', ')}`,
         `New dirs:     ${dirPick.rels.join(', ')}`,
         ...(scanAfter.untrackedSkills.length
-          ? [`Detected untracked skills in selected dirs (${scanAfter.untrackedSkills.length}): ${scanAfter.untrackedSkills.map(s => s.id).join(', ')}`]
+          ? formatInlineOrBulletList(
+              `Detected untracked skills in selected dirs (${scanAfter.untrackedSkills.length}):`,
+              scanAfter.untrackedSkills,
+              { width: null, limit: 8, inlineMax: 1, formatItem: s => s.id },
+            )
           : []),
       ];
       const ok = await confirmAction({
@@ -414,7 +444,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
       });
       if (namePrompt.cancelled || namePrompt.value === name) continue;
       const okRename = await confirmAction({
-        title: `Rename "${name}" -> "${namePrompt.value}"`,
+        title: `Rename "${name}" → "${namePrompt.value}"`,
         willDo: [
           `Move <repo>/projects/${name} to <repo>/projects/${namePrompt.value}`,
           'Update the local binding, skill dirs, ignore entries, and projection ledger',
@@ -427,7 +457,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         runProject(['rename', name, namePrompt.value]);
         return {
           quit: false,
-          statusBanner: `${icon.ok()} ${t.ok(`Renamed project "${name}" -> "${namePrompt.value}"`)}`,
+          statusBanner: `${icon.ok()} ${t.ok(`Renamed project "${name}" → "${namePrompt.value}"`)}`,
         };
       }
     } else if (pick.value === 'rebind-dir') {
@@ -452,7 +482,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
       const ok = await confirmAction({
         title: `Confirm Directory Update for "${name}"`,
         willDo: [
-          `Update binding "${name}": ${localDir} -> ${newDir}`,
+          `Update binding "${name}": ${localDir} → ${newDir}`,
           'Run `agear apply --adopt` to project managed files and skills',
         ],
         willNotTouch: ['Files in the previous directory', 'Differing local files (protected as conflicts)'],
@@ -461,7 +491,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
       });
       if (ok) {
         const bindOut = runProject(['bind', name, newDir]);
-        const appOut = runApply({ adopt: true, ...envOpts });
+        const appOut = await runApply({ adopt: true, ...envOpts });
         const v = await outputViewer({
           title: `Updated Project Directory: ${name}`,
           content: `${bindOut.text}\n\n${appOut.text}`,
@@ -677,17 +707,21 @@ export async function runProjectsManager({ io, envOpts = {} }) {
     );
     const importable = localScan.untrackedSkills.filter(s => !s.conflictingSources);
     const previewLines = [
-      `Project: ${projName} -> ${resolvedDir}`,
+      `Project: ${projName} → ${resolvedDir}`,
       `Skill dirs: ${dirPick.rels.join(', ')}`,
       ...(importable.length
-        ? [`Untracked local skills to import (${importable.length}): ${importable.map(s => s.id).join(', ')}`]
+        ? formatInlineOrBulletList(
+            `Untracked local skills to import (${importable.length}):`,
+            importable,
+            { width: null, limit: 8, inlineMax: 1, formatItem: s => s.id },
+          )
         : []),
     ];
 
     const okBind = await confirmAction({
       title: `Confirm Binding "${projName}"`,
       willDo: [
-        `Bind "${projName}" -> ${resolvedDir}`,
+        `Bind "${projName}" → ${resolvedDir}`,
         `Configure skill subdirectories: ${dirPick.rels.join(', ')}`,
         ...(importable.length ? [`Import ${importable.length} local skill(s) into sync repo`] : []),
         'Run `agear apply --adopt` to project managed files & skills',
@@ -702,7 +736,7 @@ export async function runProjectsManager({ io, envOpts = {} }) {
         skillDirs: dirPick.rels.join(','),
         import: importable.length > 0,
       });
-      const appOut = runApply({ adopt: true, ...envOpts });
+      const appOut = await runApply({ adopt: true, ...envOpts });
       const v = await outputViewer({
         title: `Project Bound: ${projName}`,
         content: `${bindOut.text}\n\n${appOut.text}`,

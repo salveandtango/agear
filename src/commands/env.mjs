@@ -14,7 +14,8 @@ import {
   upsertSkillEnvProfile,
 } from '../core/env.mjs';
 import { AgearError, EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
-import { callout, icon, kv, section, stripControlChars, style } from '../core/ui.mjs';
+import { formatDanglingProfileNotices } from '../core/onboarding.mjs';
+import { callout, getTerminalWidth, icon, kv, section, stripControlChars, style } from '../core/ui.mjs';
 
 export async function defaultPromptSecret(promptText, { stream = process.stderr } = {}) {
   if (!process.stdin.isTTY) {
@@ -88,25 +89,18 @@ function readStdinValue(overrideStdin) {
   return readFileSync(0, 'utf8').replace(/\r?\n$/, '');
 }
 
-function formatDanglingLines(dangling) {
+function formatDanglingLines(dangling, width) {
   if (!dangling?.length) return [];
-  const lines = ['', section(`Dangling skill references (${dangling.length})`)];
-  for (const d of dangling) {
-    const cand = d.candidates?.length
-      ? ` ${style.dim('-> did you mean:')} ${style.cyan(d.candidates.map(c => stripControlChars(c)).join(', '))}`
-      : '';
-    lines.push(`  ${icon.warn()} ${style.bold(stripControlChars(d.profile))} ${style.dim(`[${stripControlChars(d.scope)}]`)} references missing skill ${style.yellow(stripControlChars(d.skill_id))}${cand}`);
-  }
-  return lines;
+  return ['', ...formatDanglingProfileNotices(dangling, { width })];
 }
 
-function formatCheckText(report, { keyWidth: minKeyWidth = 30, statusWidth: minStatusWidth = 26 } = {}) {
+function formatCheckText(report, { keyWidth: minKeyWidth = 30, statusWidth: minStatusWidth = 26, width } = {}) {
   const statusBadge = report.ready
-    ? style.boldGreen('READY')
-    : style.boldRed('MISSING REQUIRED VARIABLES');
+    ? style.green('READY')
+    : style.red('MISSING REQUIRED VARIABLES');
   const lines = [
-    kv('Env profile:', `${style.bold(stripControlChars(report.profile))} ${style.dim(`(${stripControlChars(report.scope)})`)}`),
-    ...(report.skills?.length ? [kv('Skills:', style.cyan(report.skills.map(s => stripControlChars(s)).join(', ')))] : []),
+    kv('Env profile:', `${style.white(stripControlChars(report.profile))} ${style.dim(`(${stripControlChars(report.scope)})`)}`),
+    ...(report.skills?.length ? [kv('Skills:', style.white(report.skills.map(s => stripControlChars(s)).join(', ')))] : []),
     ...(report.description ? [kv('Description:', style.dim(stripControlChars(report.description)))] : []),
     kv('Status:', `${statusBadge} ${style.dim(`(${report.presentRequiredCount}/${report.requiredCount} required)`)}`),
     kv('Local store:', style.path(report.secretsFile)),
@@ -125,8 +119,8 @@ function formatCheckText(report, { keyWidth: minKeyWidth = 30, statusWidth: minS
     const plainStatus = (item.present ? `present (${item.source})` : 'MISSING').padEnd(statusWidth);
     const statusStyled = item.present
       ? style.ok(plainStatus)
-      : (item.required ? style.boldRed(plainStatus) : style.yellow(plainStatus));
-    lines.push(`  ${style.bold(plainKey)} ${statusStyled} ${style.dim(`[${reqTag}]`)}`);
+      : (item.required ? style.red(plainStatus) : style.yellow(plainStatus));
+    lines.push(`  ${style.white(plainKey)} ${statusStyled} ${style.dim(`[${reqTag}]`)}`);
     if (!item.present && item.hint) {
       lines.push(`    ${icon.info()} ${style.dim(`Hint: ${stripControlChars(item.hint)}`)}`);
     }
@@ -136,7 +130,7 @@ function formatCheckText(report, { keyWidth: minKeyWidth = 30, statusWidth: minS
       `${style.dim('Human owner terminal setup:')} ${report.missingRequired.map(k => style.cmd(`agear env set ${k}`)).join(style.dim(' && '))}`,
       `${style.dim('Or setup whole profile:')}     ${style.cmd(report.setupCommand)}`,
     ];
-    lines.push('', callout('Next step (human owner interactive terminal — never committed to Git)', nextLines, 'warn'));
+    lines.push('', callout('Next step (human owner interactive terminal — never committed to Git)', nextLines, 'warn', { width }));
   }
   return lines.join('\n');
 }
@@ -155,6 +149,7 @@ export async function runEnv(args = [], options = {}) {
     ...(profiles.warnings ?? []),
   ];
   const preferredScope = options.project ? `project/${options.project}` : null;
+  const width = getTerminalWidth({ columns: options.columns });
 
   const knownSubs = new Set(['list', 'ls', 'check', 'setup', 'set', 'unset', 'rm', 'remove', 'add']);
   let sub = args[0];
@@ -203,7 +198,7 @@ export async function runEnv(args = [], options = {}) {
     const keyNames = saved.keys.map(k => (typeof k === 'string' ? k : `${k.name}${k.required === false ? '?' : ''}`));
     return {
       text: [
-        `${icon.ok()} ${style.green(`Declared env for ${saved.profile}`)} ${style.dim(`[${saved.scope}]`)}: ${style.bold(keyNames.join(', '))}`,
+        `${icon.ok()} ${style.green(`Declared env for ${saved.profile}`)} ${style.dim(`[${saved.scope}]`)}: ${style.white(keyNames.join(', '))}`,
         `  ${kv('File:', style.path(saved.filePath))}`,
         '',
         callout('Next steps', [
@@ -261,20 +256,20 @@ export async function runEnv(args = [], options = {}) {
     for (const r of reports) {
       const plainProfile = r.profile.padEnd(profileWidth);
       const plainBadge = badgeText(r).padEnd(badgeWidth);
-      const badgeStyled = r.ready ? style.ok(plainBadge) : style.boldYellow(plainBadge);
+      const badgeStyled = r.ready ? style.ok(plainBadge) : style.yellow(plainBadge);
       const removedSkills = danglingByProfile.get(`${r.scope}:${r.profile}`) ?? [];
       const removedTag = removedSkills.length
-        ? ` ${style.boldRed(`[skill removed: ${removedSkills.map(s => stripControlChars(s)).join(', ')}]`)}`
+        ? ` ${style.red(`[skill removed: ${removedSkills.map(s => stripControlChars(s)).join(', ')}]`)}`
         : '';
       const skillsTag = r.skills?.length ? style.dim(` · skills: ${r.skills.map(s => stripControlChars(s)).join(', ')}`) : '';
       const desc = r.description ? style.dim(` · ${stripControlChars(r.description)}`) : '';
-      lines.push(`  ${style.bold(plainProfile)} ${badgeStyled} ${style.cyan(`[${r.scope}]`)}${removedTag}${skillsTag}${desc}`);
+      lines.push(`  ${style.white(plainProfile)} ${badgeStyled} ${style.dim(`[${r.scope}]`)}${removedTag}${skillsTag}${desc}`);
     }
-    lines.push(...formatDanglingLines(dangling));
+    lines.push(...formatDanglingLines(dangling, width));
     lines.push('', callout('Next steps', [
       `${style.dim('Inspect one profile:')} ${style.cmd('agear env check <profile> [-j]')}`,
       `${style.dim('Configure missing:')}   ${style.cmd('agear env setup <profile>')}`,
-    ], 'info'));
+    ], 'info', { width }));
     return { text: lines.join('\n'), data: reports, exitCode: EXIT_CODES.OK };
   }
 
@@ -319,9 +314,9 @@ export async function runEnv(args = [], options = {}) {
       }
       const textParts = [
         ...(lookup.permissions?.warning ? [`${icon.warn()} ${style.yellow(lookup.permissions.warning)}`, ''] : []),
-        formatCheckText(report),
+        formatCheckText(report, { width }),
         ...(retryPrefix ? ['', kv('Run prefix:', style.cmd(retryPrefix))] : []),
-        ...formatDanglingLines(dangling),
+        ...formatDanglingLines(dangling, width),
       ];
       return { text: textParts.join('\n'), data: report, exitCode };
     }
@@ -359,8 +354,8 @@ export async function runEnv(args = [], options = {}) {
       const divider = `\n\n${style.dim('---')}\n\n`;
       const body = [
         ...(lookup.permissions?.warning ? [`${icon.warn()} ${style.yellow(lookup.permissions.warning)}`, ''] : []),
-        reports.map(r => formatCheckText(r, { keyWidth, statusWidth })).join(divider),
-        ...formatDanglingLines(dangling),
+        reports.map(r => formatCheckText(r, { keyWidth, statusWidth, width })).join(divider),
+        ...formatDanglingLines(dangling, width),
       ].join('\n');
       return { text: body, data: reports, exitCode };
     }
@@ -385,8 +380,8 @@ export async function runEnv(args = [], options = {}) {
     }
     const textParts = [
       ...(lookup.permissions?.warning ? [`${icon.warn()} ${style.yellow(lookup.permissions.warning)}`, ''] : []),
-      formatCheckText(report),
-      ...formatDanglingLines(profileDangling),
+      formatCheckText(report, { width }),
+      ...formatDanglingLines(profileDangling, width),
     ];
     return { text: textParts.join('\n'), data: report, exitCode };
   }
@@ -456,7 +451,7 @@ export async function runEnv(args = [], options = {}) {
         exitCode: EXIT_CODES.OK,
       };
     }
-    const savedList = saved.length ? style.bold(saved.join(', ')) : style.dim('(none)');
+    const savedList = saved.length ? style.white(saved.join(', ')) : style.dim('(none)');
     const lines = [
       `${icon.ok()} ${style.green(`Saved ${saved.length} variable(s)`)} ${style.dim('to')} ${style.path(store.filePath)} ${style.dim(`${storageTag}:`)} ${savedList}`,
       ...(skipped.length ? [`${icon.warn()} ${style.yellow(`Skipped: ${skipped.join(', ')}`)}`] : []),
@@ -538,10 +533,10 @@ export async function runEnv(args = [], options = {}) {
       }
       return {
         text: [
-          `${icon.info()} ${style.boldYellow('Dry run — would clean env profile(s):')}`,
+          `${icon.info()} ${style.yellow('Dry run — would clean env profile(s):')}`,
           plan.previewText,
           ...(plan.keysToUnset.length
-            ? [`  ${style.bold('secrets.env')}: unset ${plan.keysToUnset.join(', ')}`]
+            ? [`  ${icon.bullet()} ${style.white('secrets.env')}: unset ${plan.keysToUnset.join(', ')}`]
             : []),
           ...(plan.sharedKeysKept.length
             ? [`  ${style.dim('shared keys kept:')} ${plan.sharedKeysKept.join(', ')}`]
@@ -567,9 +562,9 @@ export async function runEnv(args = [], options = {}) {
       return { text: JSON.stringify(jsonEnvelope(data), null, 2), data, exitCode: EXIT_CODES.OK };
     }
     const lines = [
-      `${icon.ok()} ${style.bold(res.summary)}`,
+      `${icon.ok()} ${style.green(res.summary)}`,
       ...(res.unsetKeys.length
-        ? [`  ${style.bold('secrets.env')}: ${style.dim('unset')} ${res.unsetKeys.join(', ')} ${style.dim(`(${res.secretsFile})`)}`]
+        ? [`  ${icon.bullet()} ${style.white('secrets.env')}: ${style.dim('unset')} ${res.unsetKeys.join(', ')} ${style.dim(`(${res.secretsFile})`)}`]
         : []),
       ...(res.sharedKeysKept.length
         ? [`  ${style.dim('shared keys kept:')} ${res.sharedKeysKept.join(', ')}`]

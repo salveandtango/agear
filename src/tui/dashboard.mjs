@@ -13,11 +13,11 @@ import { planAdoption } from '../core/adopt.mjs';
 import { planLocalDeletions } from '../core/deletions.mjs';
 import { inspectDanglingProfileSkills, loadAllEnvProfiles } from '../core/env.mjs';
 import { inspectOnboarding } from '../core/onboarding.mjs';
-import { renderAsciiBrandLines } from '../core/ui.mjs';
+import { icon, renderAsciiBrandLines } from '../core/ui.mjs';
 import { getKnownUpstreamUpdates } from '../core/upstream.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { auditBoundProjects, discoverRepoProjects, inspectProjects } from '../hosts/projects.mjs';
-import { auditLocalSkills, inspectSkills } from '../hosts/skills.mjs';
+import { auditLocalSkills, discoverRepoSkills, inspectSkills } from '../hosts/skills.mjs';
 import { groupPathsByUnit } from '../commands/status.mjs';
 import { t } from './theme.mjs';
 
@@ -28,7 +28,9 @@ export function buildDashboardState(opts = {}) {
   const cfg = loadConfig();
   const initialized = isGitRepo(cfg.repoPath);
   const envOpts = { env: opts.env, secretsFile: opts.secretsFile, checkGhAuth: opts.checkGhAuth };
-  const onboarding = inspectOnboarding(cfg, cfg.repoPath, envOpts);
+  const hashCache = new Map();
+  const envProfiles = loadAllEnvProfiles(cfg.repoPath);
+  const onboarding = inspectOnboarding(cfg, cfg.repoPath, { ...envOpts, envProfiles });
 
   if (!initialized) {
     return {
@@ -82,12 +84,21 @@ export function buildDashboardState(opts = {}) {
   const localUnits = groupPathsByUnit(localDirty);
 
   const ledger = loadApplied();
-  const skills = inspectSkills(cfg.repoPath, ledger, cfg.skillTargets);
+  const repoSkills = discoverRepoSkills(cfg.repoPath, { hashCache });
+  const repoSkillIds = new Set(repoSkills.map(s => s.id));
+  const repoProjects = discoverRepoProjects(cfg.repoPath, { hashCache });
+  const repoProjectSkills = new Map(repoProjects.map(p => [p.name, p.skills]));
+  const skills = inspectSkills(cfg.repoPath, ledger, cfg.skillTargets, { repoSkills, hashCache });
   const activeSkills = skills.filter(s => s.status !== 'ledger-orphan');
-  const audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, { ignoredSkills: cfg.ignoredSkills, recordedSkills: ledger.skills });
-  const adoptPlan = planAdoption(cfg.repoPath, cfg, { ledger });
-  const deletionPlan = planLocalDeletions(cfg.repoPath, cfg, ledger);
-  const upstreamUpdates = getKnownUpstreamUpdates(cfg.repoPath);
+  const audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, {
+    ignoredSkills: cfg.ignoredSkills,
+    recordedSkills: ledger.skills,
+    repoSkillIds,
+    hashCache,
+  });
+  const adoptPlan = planAdoption(cfg.repoPath, cfg, { ledger, repoSkillIds, repoProjectSkills, hashCache });
+  const deletionPlan = planLocalDeletions(cfg.repoPath, cfg, ledger, { repoSkillEntries: repoSkills, repoProjectSkills });
+  const upstreamUpdates = getKnownUpstreamUpdates(cfg.repoPath, { hashCache });
   const hosts = activeHosts(cfg);
   const hostReports = {};
   let hostPending = 0;
@@ -101,9 +112,9 @@ export function buildDashboardState(opts = {}) {
     }
   }
 
-  const projectReports = inspectProjects(cfg.repoPath, cfg, ledger);
-  const projectAudit = auditBoundProjects(cfg.repoPath, cfg);
-  const totalProjectSkills = discoverRepoProjects(cfg.repoPath).reduce((n, p) => n + p.skills.length, 0);
+  const projectReports = inspectProjects(cfg.repoPath, cfg, ledger, { repoProjects, hashCache });
+  const projectAudit = auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache });
+  const totalProjectSkills = repoProjects.reduce((n, p) => n + p.skills.length, 0);
   let projectPending = 0;
   let projectAdoptable = 0;
   let projectLocalModified = 0;
@@ -138,7 +149,7 @@ export function buildDashboardState(opts = {}) {
     else pendingSkills += 1;
   }
 
-  const danglingEnvList = inspectDanglingProfileSkills(cfg.repoPath, loadAllEnvProfiles(cfg.repoPath));
+  const danglingEnvList = inspectDanglingProfileSkills(cfg.repoPath, envProfiles);
   const danglingEnvProfiles = new Set(danglingEnvList.map(d => `${d.scope}:${d.profile}`)).size;
   const counts = {
     totalSkills: skillsById.size,
@@ -478,9 +489,9 @@ export function renderDashboardHeader(state, version, opts = {}) {
 
   let statusValue;
   if (issues.length === 0) {
-    statusValue = `${t.ok('✓')} Everything synced and healthy`;
+    statusValue = `${icon.ok()} Everything synced and healthy`;
   } else {
-    const mark = severity === 'err' ? t.err('!') : t.warn('•');
+    const mark = severity === 'err' ? icon.err() : icon.warn();
     const shown = issues.slice(0, 2);
     if (issues.length > 2) {
       shown.push(t.muted(`+${issues.length - 2} more below`));

@@ -97,7 +97,7 @@ function formatProjectConflictDiff(projectName, item) {
   const resolved = st?.isSymbolicLink() ? safeRealpath(item.destPath) : item.destPath;
   const targetStat = resolved ? safeLstat(resolved) : null;
   if (!targetStat) {
-    return st?.isSymbolicLink() ? `    broken symlink -> ${readlinkSync(item.destPath)}` : '    [missing local path]';
+    return st?.isSymbolicLink() ? `    broken symlink → ${readlinkSync(item.destPath)}` : '    [missing local path]';
   }
   if (item.entryKind === 'dir' && targetStat.isDirectory()) {
     return formatDirectoryDiff(resolved, item.sourcePath, {

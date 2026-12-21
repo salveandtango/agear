@@ -13,7 +13,7 @@ import {
 } from '../core/config.mjs';
 import { dirtyPaths } from '../core/git.mjs';
 import { formatSecretFindings, isValidProjectName, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
-import { callout, formatSampleList, icon, kv, section, style } from '../core/ui.mjs';
+import { callout, formatInlineOrBulletList, getTerminalWidth, icon, kv, section, style } from '../core/ui.mjs';
 import { loadUpstreams, saveUpstreams } from '../core/upstream.mjs';
 import {
   applyProjects,
@@ -27,41 +27,55 @@ import {
 } from '../hosts/projects.mjs';
 import { removeWholeProject } from './remove.mjs';
 
-function formatProjectImportSummary(projectName, result, cfg) {
+function formatProjectImportSummary(projectName, result, cfg, opts = {}) {
+  const width = getTerminalWidth({ columns: opts.columns });
   const lines = [
-    `${icon.ok()} ${style.bold(`Imported ${result.imported.length} skill(s)`)} ${style.dim('into')} ${style.path(result.repoSkillsDir)}.`,
+    `${icon.ok()} ${style.white(`Imported ${result.imported.length} skill(s)`)} ${style.dim('into')} ${style.path(result.repoSkillsDir)}.`,
   ];
   if (result.imported.length) {
-    lines.push(`  ${style.dim('Imported:')} ${formatSampleList(result.imported, 6, s => style.bold(s.id))}`);
+    lines.push(...formatInlineOrBulletList(
+      style.dim('Imported:'),
+      result.imported,
+      { width, indent: '  ', limit: 6, inlineMax: 1, formatItem: s => style.white(s.id) },
+    ));
   }
   if (result.skipped.length) {
-    lines.push(`  ${style.dim(`Skipped ${result.skipped.length} skill(s):`)} ${result.skipped.slice(0, 5).map(s => `${s.id} (${s.reason})`).join(', ')}${result.skipped.length > 5 ? ', ...' : ''}`);
+    lines.push(...formatInlineOrBulletList(
+      style.dim(`Skipped ${result.skipped.length} skill(s):`),
+      result.skipped,
+      { width, indent: '  ', limit: 6, inlineMax: 1, formatItem: s => `${style.white(s.id)} ${style.dim(`(${s.reason})`)}` },
+    ));
   }
   if (result.conflicts.length) {
-    const sample = result.conflicts.slice(0, 5).map(c => `${style.bold(c.id)} ${style.dim(`(${c.relDirs.join(' vs ')})`)}`).join(', ');
     lines.push(
       '',
       callout(`Skipped ${result.conflicts.length} conflicting project skill(s)`, [
-        sample,
+        ...formatInlineOrBulletList(
+          style.yellow('Conflicting skills:'),
+          result.conflicts,
+          { width: null, limit: 6, inlineMax: 1, formatItem: c => `${style.white(c.id)} ${style.dim(`(${c.relDirs.join(' vs ')})`)}` },
+        ),
         style.dim('Local copies in multiple project skill directories differ. Reconcile them before re-running import.'),
-      ], 'warn'),
+      ], 'warn', { width }),
     );
   }
   if (result.ignored.length) {
-    const sample = result.ignored.slice(0, 5).map(i => `${style.bold(i.name)} ${style.dim(`(${i.reason})`)}`).join(', ');
-    const more = result.ignored.length > 5 ? style.dim(` (+${result.ignored.length - 5} more)`) : '';
     lines.push(
       '',
       callout(`Ignored ${result.ignored.length} non-skill / messy entry(s)`, [
-        sample + more,
+        ...formatInlineOrBulletList(
+          style.yellow('Ignored entries:'),
+          result.ignored,
+          { width: null, limit: 6, inlineMax: 1, formatItem: i => `${style.white(i.name)} ${style.dim(`(${i.reason})`)}` },
+        ),
         style.dim(`Only valid skill directories containing SKILL.md are imported into projects/${projectName}/skills/.`),
-      ], 'warn'),
+      ], 'warn', { width }),
     );
   }
   const dirty = dirtyPaths(cfg.repoPath).filter(p => p.startsWith(`projects/${projectName}/skills/`));
   const findings = scanFilesForSecrets(cfg.repoPath, dirty, loadAllowSecretRules(cfg.repoPath));
   if (findings.length) {
-    lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`)}`);
+    lines.push('', `${icon.warn()} ${style.yellow(`Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`)}`);
     lines.push(formatSecretFindings(findings, { repoDir: cfg.repoPath }));
   }
   return { lines, findings };
@@ -80,14 +94,14 @@ function formatTargetsGuide(name, cfg, boundDir) {
   const relWidth = Math.max(18, ...presets.map(p => p.rel.length));
   const rows = presets.map((p, idx) => {
     const tags = [
-      p.hasSkills ? style.cyan('has-skills') : p.detected ? style.ok('detected') : style.dim('not found'),
+      p.hasSkills ? style.green('has-skills') : p.detected ? style.ok('detected') : style.dim('not found'),
       activeSet.has(p.rel) ? style.green('active') : null,
     ].filter(Boolean).join(style.dim(', '));
-    return `  ${style.dim(`[${idx + 1}]`)} ${style.bold(p.alias.padEnd(aliasWidth))} ${style.path(p.rel.padEnd(relWidth))} ${style.dim(`(${p.tools})`)} ${style.dim('[')}${tags}${style.dim(']')}`;
+    return `  ${style.dim(`[${idx + 1}]`)} ${style.white(p.alias.padEnd(aliasWidth))} ${style.path(p.rel.padEnd(relWidth))} ${style.dim(`(${p.tools})`)} ${style.dim('[')}${tags}${style.dim(']')}`;
   });
   const customRels = effective.rels.filter(r => !presets.some(p => p.rel === r));
   const lines = [
-    kv(`Project "${name}" skill dirs:`, `${style.bold(effective.rels.join(', '))} ${style.dim(`(${effective.mode})`)}`),
+    kv(`Project "${name}" skill dirs:`, `${style.white(effective.rels.join(', '))} ${style.dim(`(${effective.mode})`)}`),
     ...(boundDir ? [kv('Local directory:', style.path(boundDir))] : [style.yellow('Note: project is not bound locally on this machine yet.')]),
     '',
     section('Preset project skill subdirectories:'),
@@ -143,10 +157,10 @@ export function runProject(args, opts = {}) {
         ? style.dim(`(${p.skills.length} skills, ${p.ompExtensions.length} omp-ext, ${p.files.length} files)`)
         : style.yellow('(missing in repo)');
       const customDirs = cfg.projectSkillTargets?.[n];
-      const dirBadge = customDirs?.length ? ` ${style.cyan(`[dirs: ${customDirs.join(', ')}]`)}` : '';
+      const dirBadge = customDirs?.length ? ` ${style.dim(`[dirs: ${customDirs.join(', ')}]`)}` : '';
       const untrackedCount = audit.byProject[n]?.untrackedSkills?.length ?? 0;
       const untrackedBadge = untrackedCount > 0 ? ` ${style.yellow(`(+${untrackedCount} untracked)`)}` : '';
-      lines.push(`  ${icon.bullet()} ${style.bold(paddedName)}  ${bindingPart}  ${counts}${dirBadge}${untrackedBadge}`);
+      lines.push(`  ${icon.bullet()} ${style.white(paddedName)}  ${bindingPart}  ${counts}${dirBadge}${untrackedBadge}`);
     }
     lines.push('', callout('Next steps', [
       `Run ${style.cmd('agear project add <local-dir>')} to add a new project folder, or ${style.cmd('agear project bind <name> <local-dir>')} then ${style.cmd('agear apply --adopt')}.`,
@@ -212,12 +226,12 @@ export function runProject(args, opts = {}) {
       ...(inferred.kind !== 'root'
         ? [`  ${kv('Inferred root:', `${style.path(localDir)} ${style.dim(`(from ${inferred.kind === 'skill' ? 'skill' : 'skill dir'} ${inferred.inputPath})`)}`)}`]
         : []),
-      `  ${kv('Skill dirs:', `${style.bold(effectiveAfter.rels.join(', '))} ${style.dim(`(${effectiveAfter.mode})`)}`)}`,
+      `  ${kv('Skill dirs:', `${style.white(effectiveAfter.rels.join(', '))} ${style.dim(`(${effectiveAfter.mode})`)}`)}`,
     ];
 
     let findings = [];
     if (!opts.noImport) {
-      const imp = formatProjectImportSummary(projectName, importResult, cfg);
+      const imp = formatProjectImportSummary(projectName, importResult, cfg, opts);
       lines.push(...imp.lines);
       findings = imp.findings;
     }
@@ -307,7 +321,7 @@ export function runProject(args, opts = {}) {
     }
     const lines = [
       `${icon.ok()} ${style.green(`Bound project "${name}"`)} ${icon.arrow()} ${style.path(localDir)}${style.dim('.')}`,
-      ...(opts.skillDirs ? [`  ${kv('Skill dirs:', `${style.bold(effective.rels.join(', '))} ${style.dim(`(${effective.mode})`)}`)}`] : []),
+      ...(opts.skillDirs ? [`  ${kv('Skill dirs:', `${style.white(effective.rels.join(', '))} ${style.dim(`(${effective.mode})`)}`)}`] : []),
     ];
     if (!existsInRepo && !opts.import) {
       lines.push(`${icon.warn()} ${style.yellow(`Note: projects/${name}/ does not exist in the repo yet.`)}`);
@@ -322,7 +336,7 @@ export function runProject(args, opts = {}) {
         overwrite: Boolean(opts.overwrite),
       });
       ensureRepoProjectSkillsDir(cfg.repoPath, name);
-      const imp = formatProjectImportSummary(name, importResult, cfg);
+      const imp = formatProjectImportSummary(name, importResult, cfg, opts);
       lines.push(...imp.lines);
       findings = imp.findings;
       if (!opts.noApply) {
@@ -404,7 +418,7 @@ export function runProject(args, opts = {}) {
     }
     return {
       text: [
-        `${icon.ok()} ${style.green(`Updated skill dirs for project "${name}"`)} ${style.dim('=')} ${style.bold(after.rels.join(', '))} ${style.dim(`(${after.mode})`)}`,
+        `${icon.ok()} ${style.green(`Updated skill dirs for project "${name}"`)} ${style.dim('=')} ${style.white(after.rels.join(', '))} ${style.dim(`(${after.mode})`)}`,
         '',
         callout('Next steps', [
           `Run ${style.cmd('agear apply')} to project skills into the updated directories, or ${style.cmd(`agear project import ${name}`)} to import existing local skills from them.`,
@@ -434,7 +448,7 @@ export function runProject(args, opts = {}) {
       configuredRels: cfg.projectSkillTargets?.[name] ?? null,
       overwrite: Boolean(opts.overwrite),
     });
-    const imp = formatProjectImportSummary(name, result, cfg);
+    const imp = formatProjectImportSummary(name, result, cfg, opts);
     const lines = [...imp.lines];
 
     if (!opts.noApply && boundDir && existsSync(boundDir)) {
@@ -531,7 +545,7 @@ export function runProject(args, opts = {}) {
     }
     return {
       text: [
-        `${icon.ok()} ${style.green(`Renamed project "${oldName}" -> "${newName}"`)}${isBound ? ` ${style.dim(`(still bound to ${projects[newName]})`)}` : ''}`,
+        `${icon.ok()} ${style.green(`Renamed project "${oldName}" → "${newName}"`)}${isBound ? ` ${style.dim(`(still bound to ${projects[newName]})`)}` : ''}`,
         '',
         callout('Next steps', [
           `Run ${style.cmd('agear sync')} to commit the rename. Other machines bound to "${oldName}" need ${style.cmd(`agear project bind ${newName} <local-dir>`)}.`,

@@ -66,9 +66,9 @@ function summarizeSkillStatus(statuses) {
 
 function formatListStatus(paddedStatus, rawStatus) {
   if (rawStatus === 'synced') return style.ok(paddedStatus);
-  if (rawStatus.includes('unmanaged-conflict')) return style.boldRed(paddedStatus);
+  if (rawStatus.includes('unmanaged-conflict')) return style.red(paddedStatus);
   if (['needs-link', 'needs-install', 'needs-relink', 'needs-copy', 'needs-copy-update', 'needs-update', 'updated', 'code-updated'].some(s => rawStatus.includes(s))) {
-    return style.cyan(paddedStatus);
+    return style.yellow(paddedStatus);
   }
   return style.yellow(paddedStatus);
 }
@@ -375,9 +375,9 @@ export function runList(args = [], opts = {}) {
         const paddedName = s.id.padEnd(nameWidth);
         const paddedStatus = s.status.padEnd(statusWidth);
         const srcTag = s.upstream ? `[${s.upstream}]` : '[local]';
-        const srcStyled = s.upstream ? style.cyan(srcTag) : style.dim(srcTag);
+        const srcStyled = s.upstream ? style.white(srcTag) : style.dim(srcTag);
         const desc = s.description ? style.dim(` · ${s.description}`) : '';
-        lines.push(`  ${style.bold(paddedName)}  ${formatListStatus(paddedStatus, s.status)}  ${srcStyled}${desc}`);
+        lines.push(`  ${style.white(paddedName)}  ${formatListStatus(paddedStatus, s.status)}  ${srcStyled}${desc}`);
       }
     }
   }
@@ -410,8 +410,8 @@ export function runList(args = [], opts = {}) {
         const paddedVer = `v${e.version}`.padEnd(verWidth);
         const paddedStatus = e.status.padEnd(statusWidth);
         const srcTag = e.upstream ? `[${e.upstream}]` : '[local]';
-        const srcStyled = e.upstream ? style.cyan(srcTag) : style.dim(srcTag);
-        lines.push(`  ${style.cyan(paddedHost)}  ${style.bold(paddedId)}  ${style.dim(paddedVer)}  ${formatListStatus(paddedStatus, e.status)}  ${srcStyled}`);
+        const srcStyled = e.upstream ? style.white(srcTag) : style.dim(srcTag);
+        lines.push(`  ${style.white(paddedHost)}  ${style.white(paddedId)}  ${style.dim(paddedVer)}  ${formatListStatus(paddedStatus, e.status)}  ${srcStyled}`);
       }
     }
   }
@@ -441,9 +441,9 @@ export function runList(args = [], opts = {}) {
         const paddedId = ps.id.padEnd(idWidth);
         const paddedStatus = ps.status.padEnd(statusWidth);
         const srcTag = ps.upstream ? `[${ps.upstream}]` : '[local]';
-        const srcStyled = ps.upstream ? style.cyan(srcTag) : style.dim(srcTag);
+        const srcStyled = ps.upstream ? style.white(srcTag) : style.dim(srcTag);
         const desc = ps.description ? style.dim(` · ${ps.description}`) : '';
-        lines.push(`  ${style.cyan(paddedProj)}  ${style.bold(paddedId)}  ${formatListStatus(paddedStatus, ps.status)}  ${srcStyled}${desc}`);
+        lines.push(`  ${style.white(paddedProj)}  ${style.white(paddedId)}  ${formatListStatus(paddedStatus, ps.status)}  ${srcStyled}${desc}`);
       }
     }
   }

@@ -176,7 +176,7 @@ export function buildSyncPreviewPlan(preview, context = {}) {
 
   const actionable = willDo.length > 0;
   const noChangesText = [
-    `${icon.ok()} ${style.boldGreen('No changes to sync.')}`,
+    `${icon.ok()} ${style.green('No changes to sync.')}`,
     '',
     'Workspace and bound-project files are clean: no new skills to adopt, no locally deleted skills, no unpushed commits, and no pending projections.',
   ].join('\n');

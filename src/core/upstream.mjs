@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { getBuiltinAgearSkill, isBuiltinSkillMeta } from './builtin-skill.mjs';
 import { stateDir, userHome, writeJsonAtomic } from './config.mjs';
-import { redactGitCredentials, runGit, runGitAsync, stripUrlCredentials, validateGitRefName, validateGitRemoteUrl } from './git.mjs';
+import { createMemoizedGhAuthCheck, redactGitCredentials, runGit, runGitAsync, stripUrlCredentials, validateGitRefName, validateGitRemoteUrl } from './git.mjs';
 import { directoryHash, IGNORED_DIR_NAMES, isValidId } from './safety.mjs';
 export function upstreamsFile(repoDir) {
   return join(repoDir, 'upstreams.json');
@@ -72,7 +72,8 @@ export function saveUpstreamUpdateCache(repoDir, available = []) {
 const DEFAULT_UPSTREAM_CHECK_TTL_MS = 5 * 60_000;
 
 /**
- * Refresh the local upstream-check cache for tracked GitHub skills via fast parallel `git ls-remote`.
+ * Refresh the local upstream-check cache for tracked GitHub skills via fast bounded-concurrency
+ * `git ls-remote`, deduplicated by unique `(url, ref)` and sharing a single memoized `gh auth status` check.
  * Non-fatal: network failures or timeouts are ignored so `status` and TUI remain resilient offline.
  */
 export async function refreshUpstreamUpdateCache(repoDir, opts = {}) {
@@ -86,7 +87,7 @@ export async function refreshUpstreamUpdateCache(repoDir, opts = {}) {
   const gitEntries = Object.entries(upstreams.skills ?? {})
     .filter(([, meta]) => meta && !isBuiltinSkillMeta(meta) && meta.url);
   if (!gitEntries.length) {
-    return getKnownUpstreamUpdates(repoDir);
+    return getKnownUpstreamUpdates(repoDir, { hashCache: opts.hashCache });
   }
 
   const maxAgeMs = opts.maxAgeMs ?? DEFAULT_UPSTREAM_CHECK_TTL_MS;
@@ -97,7 +98,7 @@ export async function refreshUpstreamUpdateCache(repoDir, opts = {}) {
         const cached = JSON.parse(readFileSync(cacheFile, 'utf8'));
         const ageMs = Date.now() - Date.parse(cached?.checkedAt ?? '');
         if (cached?.repoDir === repoDir && Number.isFinite(ageMs) && ageMs >= 0 && ageMs < maxAgeMs) {
-          return getKnownUpstreamUpdates(repoDir);
+          return getKnownUpstreamUpdates(repoDir, { hashCache: opts.hashCache });
         }
       } catch {
         // ignore malformed cache
@@ -108,40 +109,59 @@ export async function refreshUpstreamUpdateCache(repoDir, opts = {}) {
   const repoGroups = new Map();
   for (const [id, meta] of gitEntries) {
     const key = `${meta.url}\0${meta.ref || ''}`;
-    if (!repoGroups.has(key)) repoGroups.set(key, { url: meta.url, ref: meta.ref || null, items: [] });
+    if (!repoGroups.has(key)) repoGroups.set(key, { url: meta.url, ref: meta.ref || null, source: meta.source || meta.url, items: [] });
     repoGroups.get(key).items.push([id, meta]);
   }
 
+  const groups = [...repoGroups.values()];
+  const parsedConc = Number(opts.concurrency);
+  const concurrency = Math.max(1, Math.min(groups.length, Number.isFinite(parsedConc) ? Math.floor(parsedConc) : 6));
+  const checkGhAuth = createMemoizedGhAuthCheck({ checkGhAuth: opts.checkGhAuth, env: opts.env });
   const timeout = opts.timeout ?? 5000;
   const available = [];
   let anySucceeded = false;
-  await Promise.all([...repoGroups.values()].map(async group => {
-    try {
-      const latestCommit = await resolveRemoteHeadAsync(group.url, group.ref, {
-        env: opts.env,
-        timeout,
-      });
-      anySucceeded = true;
-      for (const [id, meta] of group.items) {
-        if (!meta.commit || meta.commit !== latestCommit) {
-          available.push({
-            id,
-            source: meta.source,
-            from: meta.commit ? meta.commit.slice(0, 8) : 'untracked',
-            to: latestCommit.slice(0, 8),
-            toCommit: latestCommit,
-          });
+  let nextIndex = 0;
+  let completed = 0;
+
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (nextIndex < groups.length) {
+      const idx = nextIndex;
+      nextIndex += 1;
+      const group = groups[idx];
+      try {
+        const latestCommit = await resolveRemoteHeadAsync(group.url, group.ref, {
+          env: opts.env,
+          checkGhAuth,
+          timeout,
+        });
+        anySucceeded = true;
+        for (const [id, meta] of group.items) {
+          if (!meta.commit || meta.commit !== latestCommit) {
+            available.push({
+              id,
+              source: meta.source,
+              from: meta.commit ? meta.commit.slice(0, 8) : 'untracked',
+              to: latestCommit.slice(0, 8),
+              toCommit: latestCommit,
+            });
+          }
+        }
+      } catch {
+        // non-fatal offline / timeout
+      } finally {
+        completed += 1;
+        if (opts.onProgress) {
+          opts.onProgress({ completed, total: groups.length, source: group.source });
         }
       }
-    } catch {
-      // non-fatal offline / timeout
     }
-  }));
+  });
+  await Promise.all(workers);
 
   if (anySucceeded) {
     saveUpstreamUpdateCache(repoDir, available);
   }
-  return getKnownUpstreamUpdates(repoDir);
+  return getKnownUpstreamUpdates(repoDir, { hashCache: opts.hashCache });
 }
 
 /**
@@ -149,7 +169,7 @@ export async function refreshUpstreamUpdateCache(repoDir, opts = {}) {
  *   1. Instant offline check of bundled `builtin:agear` skill(s)
  *   2. Cached GitHub upstream updates from the most recent `agear update --check` (filtered against current upstreams.json)
  */
-export function getKnownUpstreamUpdates(repoDir) {
+export function getKnownUpstreamUpdates(repoDir, { hashCache = null } = {}) {
   if (!repoDir || !existsSync(repoDir)) return [];
   let upstreams;
   try {
@@ -168,11 +188,11 @@ export function getKnownUpstreamUpdates(repoDir) {
       const builtin = getBuiltinAgearSkill();
       const destDir = join(repoDir, 'skills', id);
       const exclude = meta.exclude ?? [];
-      const beforeHash = existsSync(destDir) ? directoryHash(destDir) : null;
+      const beforeHash = existsSync(destDir) ? directoryHash(destDir, { cache: hashCache }) : null;
       const ignoreRelPaths = new Set(exclude);
       const expectedHash = ignoreRelPaths.size
-        ? directoryHash(builtin.dir, { ignoreRelPaths })
-        : directoryHash(builtin.dir);
+        ? directoryHash(builtin.dir, { ignoreRelPaths, cache: hashCache })
+        : directoryHash(builtin.dir, { cache: hashCache });
       if (beforeHash !== expectedHash) {
         seen.add(id);
         result.push({

@@ -30,7 +30,7 @@ import {
   validateGitRemoteUrl,
 } from '../core/git.mjs';
 import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
-import { callout, formatSampleList, icon, kv, style } from '../core/ui.mjs';
+import { callout, formatInlineOrBulletList, getTerminalWidth, icon, kv, style } from '../core/ui.mjs';
 import { auditLocalSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 import { runApply } from './apply.mjs';
 const DEFAULT_GITIGNORE = `# OS & editor noise
@@ -79,7 +79,7 @@ export function scaffoldWorkspace(repoDir) {
   }
 }
 
-export function runInit(opts = {}) {
+export async function runInit(opts = {}) {
   const isFreshConfig = !existsSync(configFile());
   const cfg = loadConfig();
   const repoPath = opts.path ? resolvePathArg(opts.path) : cfg.repoPath;
@@ -169,7 +169,7 @@ export function runInit(opts = {}) {
 
   let applyResult = null;
   if (action === 'cloned' && !opts.noApply) {
-    applyResult = runApply({
+    applyResult = await runApply({
       env: opts.env,
       secretsFile: opts.secretsFile,
       checkGhAuth: opts.checkGhAuth,
@@ -183,44 +183,43 @@ export function runInit(opts = {}) {
     secretsFile: opts.secretsFile,
     checkGhAuth: opts.checkGhAuth,
   });
-  const onboardingLines = formatOnboardingNotices(onboarding);
+  const onboardingLines = formatOnboardingNotices(onboarding, { width: Math.max(20, getTerminalWidth({ columns: opts.columns }) - 2) });
   const repoSkillsDir = join(saved.repoPath, 'skills');
 
   const lines = [
-    `${icon.ok()} ${style.bold(`Workspace ${action}:`)} ${style.path(saved.repoPath)}`,
-    `  ${kv('Branch:', style.bold(saved.branch))}  ${style.dim('·')}  ${kv(`Remote (${saved.remote}):`, safeEffectiveRemote ? style.cyan(safeEffectiveRemote) : style.yellow('(not set)'))}`,
+    `${icon.ok()} ${style.white(`Workspace ${action}:`)} ${style.path(saved.repoPath)}`,
+    `  ${kv('Branch:', style.white(saved.branch))}  ${style.dim('·')}  ${kv(`Remote (${saved.remote}):`, safeEffectiveRemote ? style.white(safeEffectiveRemote) : style.yellow('(not set)'))}`,
   ];
   if (applyResult?.text) {
     lines.push('', applyResult.text);
   }
   if (uniqueUntracked.length || audit.invalidEntries.length) {
+    const width = getTerminalWidth({ columns: opts.columns });
     const auditLines = [];
     if (uniqueUntracked.length) {
-      const sample = formatSampleList(uniqueUntracked, 5, s => style.bold(s.id), {
-        separator: style.dim(', '),
-        dimMore: true,
-      });
       auditLines.push(
-        `${style.yellow(`Found ${uniqueUntracked.length} local skill(s) not yet in the sync repo:`)} ${sample}`,
+        ...formatInlineOrBulletList(
+          style.yellow(`Found ${uniqueUntracked.length} local skill(s) not yet in the sync repo:`),
+          uniqueUntracked,
+          { width: null, limit: 6, inlineMax: 1, formatItem: s => style.white(s.id) },
+        ),
         `  ${style.dim('The next')} ${style.cmd('agear sync')} ${style.dim('adopts them automatically (copies into the repo and links them back).')}`,
         `  ${style.dim('Keep any of them local-only with')} ${style.cmd('agear ignore <id>')} ${style.dim('first.')}`
       );
     }
     if (audit.invalidEntries.length) {
       if (auditLines.length) auditLines.push('');
-      const sample = formatSampleList(
-        audit.invalidEntries,
-        5,
-        e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`,
-        { dimMore: true },
-      );
       auditLines.push(
-        `${style.yellow(`Found ${audit.invalidEntries.length} non-skill / messy entry(s) in local skills dir:`)} ${sample}`,
+        ...formatInlineOrBulletList(
+          style.yellow(`Found ${audit.invalidEntries.length} non-skill / messy entry(s) in local skills dir:`),
+          audit.invalidEntries,
+          { width: null, limit: 6, inlineMax: 1, formatItem: e => `${style.white(e.name)} ${style.dim(`(${e.reason})`)}` },
+        ),
         `${style.dim('agear skips entries without SKILL.md, broken symlinks, or invalid folder names.')}`,
         `${style.dim('Clean them up or move valid skills into')} ${style.path(repoSkillsDir)} ${style.dim('so they stay organized.')}`
       );
     }
-    lines.push('', callout('Local skills directory notice', auditLines, 'warn'));
+    lines.push('', callout('Local skills directory notice', auditLines, 'warn', { width }));
   }
 
   if (onboardingLines.length) {
@@ -230,19 +229,19 @@ export function runInit(opts = {}) {
   const nextLines = [];
   if (action === 'cloned') {
     if (opts.noApply) {
-      nextLines.push(`${style.bold('1.')} Link skills & register host extensions: ${style.cmd('agear sync')}`);
-      nextLines.push(`${style.bold('2.')} Check workspace & AI tools health:     ${style.cmd('agear status')}`);
+      nextLines.push(`${style.dim('1.')} Link skills & register host extensions: ${style.cmd('agear sync')}`);
+      nextLines.push(`${style.dim('2.')} Check workspace & AI tools health:     ${style.cmd('agear status')}`);
     } else {
-      nextLines.push(`${style.bold('1.')} Check workspace & AI tools health: ${style.cmd('agear status')}`);
-      nextLines.push(`${style.bold('2.')} Daily workflow — edit or add skills, then run ${style.cmd('agear sync')}`);
+      nextLines.push(`${style.dim('1.')} Check workspace & AI tools health: ${style.cmd('agear status')}`);
+      nextLines.push(`${style.dim('2.')} Daily workflow — edit or add skills, then run ${style.cmd('agear sync')}`);
     }
   } else {
-    nextLines.push(`${style.bold('1.')} Your skills are adopted on sync: ${style.cmd('agear status')} ${style.dim('previews what')} ${style.cmd('agear sync')} ${style.dim(`will adopt (or place folders in ${repoSkillsDir})`)}`);
+    nextLines.push(`${style.dim('1.')} Your skills are adopted on sync: ${style.cmd('agear status')} ${style.dim('previews what')} ${style.cmd('agear sync')} ${style.dim(`will adopt (or place folders in ${repoSkillsDir})`)}`);
     if (!effectiveRemote) {
-      nextLines.push(`${style.bold('2.')} Connect a Git remote: ${style.cmd('agear config set remote <git-url>')}`);
-      nextLines.push(`${style.bold('3.')} Sync & apply locally: ${style.cmd('agear sync')}`);
+      nextLines.push(`${style.dim('2.')} Connect a Git remote: ${style.cmd('agear config set remote <git-url>')}`);
+      nextLines.push(`${style.dim('3.')} Sync & apply locally: ${style.cmd('agear sync')}`);
     } else {
-      nextLines.push(`${style.bold('2.')} Sync & apply locally: ${style.cmd('agear sync')}`);
+      nextLines.push(`${style.dim('2.')} Sync & apply locally: ${style.cmd('agear sync')}`);
     }
   }
   lines.push('', callout('Next steps', nextLines, 'info'));

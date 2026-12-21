@@ -755,9 +755,30 @@ export function dirtyPaths(dir) {
   ])].sort();
 }
 
+/**
+ * Memoize `gh auth status` checks for the lifetime of a single CLI command pass.
+ * Preserves explicit caller-supplied `checkGhAuth` functions or `false` verbatim.
+ */
+export function createMemoizedGhAuthCheck({ checkGhAuth, env } = {}) {
+  if (checkGhAuth !== undefined) return checkGhAuth;
+  const cache = new Map();
+  return async ({ ghBin, env: callEnv }) => {
+    const bin = ghBin || resolveGhBin(callEnv ?? env);
+    if (!cache.has(bin)) {
+      cache.set(bin, isGhAuthenticatedAsync({ ghBin: bin, env: callEnv ?? env }));
+    }
+    return cache.get(bin);
+  };
+}
+
 export function fetchRemote(dir, remote = 'origin', opts = {}) {
   const validRemote = validateGitRemoteName(remote);
   return runGit(['fetch', '--prune', validRemote], { cwd: dir, timeout: 120_000, ...opts });
+}
+
+export async function fetchRemoteAsync(dir, remote = 'origin', opts = {}) {
+  const validRemote = validateGitRemoteName(remote);
+  return runGitAsync(['fetch', '--prune', validRemote], { cwd: dir, timeout: 120_000, ...opts });
 }
 
 export function remoteRefExists(dir, remote, branch) {
@@ -765,10 +786,13 @@ export function remoteRefExists(dir, remote, branch) {
 }
 
 export function aheadBehind(dir, remote = 'origin', branch = 'main') {
-  if (!hasHead(dir) || !remoteRefExists(dir, remote, branch)) {
+  const res = runGit(['rev-list', '--left-right', '--count', `HEAD...refs/remotes/${remote}/${branch}`], {
+    cwd: dir,
+    allowFailure: true,
+  });
+  if (res.status !== 0) {
     return { ahead: 0, behind: 0, hasRemoteBranch: false };
   }
-  const res = runGit(['rev-list', '--left-right', '--count', `HEAD...${remote}/${branch}`], { cwd: dir });
   const [ahead, behind] = res.stdout.trim().split(/\s+/u).map(Number);
   return { ahead: ahead || 0, behind: behind || 0, hasRemoteBranch: true };
 }
@@ -825,6 +849,23 @@ export function mergeRef(dir, ref) {
   throw new Error(`git merge ${validRef} failed: ${redactGitCredentials(output)}`);
 }
 
+export async function mergeRefAsync(dir, ref, opts = {}) {
+  const validRef = validateGitRefName(ref, 'Git ref');
+  ensureGitIdentity(dir);
+  const res = await runGitAsync(['merge', '--no-edit', validRef], { cwd: dir, allowFailure: true, ...opts });
+  const output = `${res.stdout}\n${res.stderr}`.trim();
+  if (res.status === 0) {
+    const upToDate = /Already up to date/i.test(output);
+    const fastForward = /Fast-forward/i.test(output);
+    return { ok: true, upToDate, fastForward, conflicts: [], output };
+  }
+  const conflicts = conflictFiles(dir);
+  if (conflicts.length > 0) {
+    return { ok: false, upToDate: false, fastForward: false, conflicts, output };
+  }
+  throw new Error(`git merge ${validRef} failed: ${redactGitCredentials(output)}`);
+}
+
 export function mergeAbort(dir) {
   runGit(['merge', '--abort'], { cwd: dir });
 }
@@ -855,6 +896,12 @@ export function pushBranch(dir, remote = 'origin', branch = 'main', opts = {}) {
   const validRemote = validateGitRemoteName(remote);
   const validBranch = validateGitRefName(branch, 'Git branch');
   runGit(['push', '-u', validRemote, validBranch], { cwd: dir, timeout: 120_000, ...opts });
+}
+
+export async function pushBranchAsync(dir, remote = 'origin', branch = 'main', opts = {}) {
+  const validRemote = validateGitRemoteName(remote);
+  const validBranch = validateGitRefName(branch, 'Git branch');
+  await runGitAsync(['push', '-u', validRemote, validBranch], { cwd: dir, timeout: 120_000, ...opts });
 }
 
 export function listTrackedFiles(dir) {

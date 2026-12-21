@@ -141,7 +141,7 @@ function parseRemoveTargets(args, opts = {}) {
 
 function formatNextSteps(targetLabel, dryRun) {
   const step = dryRun
-    ? `Re-run without ${style.cmd('--dry-run')} to remove ${style.bold(targetLabel)}, then run ${style.cmd('agear sync')} to propagate the deletion to other machines.`
+    ? `Re-run without ${style.cmd('--dry-run')} to remove ${style.white(targetLabel)}, then run ${style.cmd('agear sync')} to propagate the deletion to other machines.`
     : `Run ${style.cmd('agear sync')} to commit, push, and propagate this deletion to other machines.`;
   return callout('Next steps', [step], 'info');
 }
@@ -162,7 +162,7 @@ function ignoreProtectedLeftovers(entry, actions, dryRun) {
 }
 
 function formatIgnoredLeftover(entry, dryRun) {
-  return `  ${icon.info()} ${style.dim(dryRun ? 'Would ignore the kept local copy on this machine:' : 'Kept local copy is ignored on this machine (not re-adopted by sync):')} ${style.bold(entry)} ${style.dim('— undo with')} ${style.cmd(`agear unignore ${entry}`)}`;
+  return `  ${icon.info()} ${style.dim(dryRun ? 'Would ignore the kept local copy on this machine:' : 'Kept local copy is ignored on this machine (not re-adopted by sync):')} ${style.white(entry)} ${style.dim('— undo with')} ${style.cmd(`agear unignore ${entry}`)}`;
 }
 
 function removeSkill(cfg, id, { dryRun, envOpts = {} }) {
@@ -302,20 +302,20 @@ function removeSkill(cfg, id, { dryRun, envOpts = {} }) {
 
   const lines = [
     dryRun
-      ? `${icon.info()} ${style.boldYellow(`Dry run — would remove skill/${id}:`)}`
-      : `${icon.ok()} ${style.bold(`Removed skill/${id}:`)}`,
-    `  ${style.bold('repo')}: ${formatActionTag('remove')} ${style.path(repoSkillDir)}`,
+      ? `${icon.info()} ${style.yellow(`Dry run — would remove skill/${id}:`)}`
+      : `${icon.ok()} ${style.white(`Removed skill/${id}:`)}`,
+    `  ${icon.bullet()} ${style.white('repo')}: ${formatActionTag('remove')} ${style.path(repoSkillDir)}`,
   ];
 
   if (upstreamMeta) {
     lines.push(
-      `  ${style.bold('upstreams.json')}: ${formatActionTag('remove')} ${style.dim(`skill/${id}${upstreamMeta.source ? ` (${upstreamMeta.source})` : ''}`)}`
+      `  ${icon.bullet()} ${style.white('upstreams.json')}: ${formatActionTag('remove')} ${style.dim(`skill/${id}${upstreamMeta.source ? ` (${upstreamMeta.source})` : ''}`)}`
     );
   }
 
   for (const act of targetActions) {
     if (act.action === 'unlink') {
-      lines.push(`  ${style.bold(`skill/${id}`)}: ${formatActionTag('unlink')} ${style.path(act.path)}`);
+      lines.push(`  ${icon.bullet()} ${style.white(`skill/${id}`)}: ${formatActionTag('unlink')} ${style.path(act.path)}`);
     } else {
       lines.push(
         `  ${icon.warn()} ${style.yellow('Protected unmanaged local entry (left untouched):')} ${style.path(act.path)} ${style.dim(`(${act.hint})`)}`
@@ -450,24 +450,24 @@ function removeExtension(cfg, host, id, { dryRun }) {
   const label = `extension/${host}/${extId}`;
   const lines = [
     dryRun
-      ? `${icon.info()} ${style.boldYellow(`Dry run — would remove ${label}:`)}`
-      : `${icon.ok()} ${style.bold(`Removed ${label}:`)}`,
-    `  ${style.bold('repo')}: ${formatActionTag('remove')} ${style.path(repoExtPath)}`,
+      ? `${icon.info()} ${style.yellow(`Dry run — would remove ${label}:`)}`
+      : `${icon.ok()} ${style.white(`Removed ${label}:`)}`,
+    `  ${icon.bullet()} ${style.white('repo')}: ${formatActionTag('remove')} ${style.path(repoExtPath)}`,
   ];
 
   if (matchedUpstreamKeys.length > 0) {
     lines.push(
-      `  ${style.bold('upstreams.json')}: ${formatActionTag('remove')} ${style.dim(matchedUpstreamKeys.join(', '))}`
+      `  ${icon.bullet()} ${style.white('upstreams.json')}: ${formatActionTag('remove')} ${style.dim(matchedUpstreamKeys.join(', '))}`
     );
   }
 
   if (!hostAvailable) {
     lines.push(
-      `  ${style.bold(`host/${host}`)}: ${style.dim('not available on this machine (skipped host uninstall)')}`
+      `  ${icon.bullet()} ${style.white(`host/${host}`)}: ${style.dim('not available on this machine (skipped host uninstall)')}`
     );
   } else if (!hostActions.length) {
     lines.push(
-      `  ${style.bold(`host/${host}`)}: ${style.dim('not installed locally (no host cleanup needed)')}`
+      `  ${icon.bullet()} ${style.white(`host/${host}`)}: ${style.dim('not installed locally (no host cleanup needed)')}`
     );
   } else {
     for (const act of hostActions) {
@@ -477,7 +477,7 @@ function removeExtension(cfg, host, id, { dryRun }) {
         );
       } else {
         lines.push(
-          `  ${style.bold(label)}: ${formatActionTag(act.action)}${act.path ? ` ${style.path(act.path)}` : ''}`
+          `  ${icon.bullet()} ${style.white(label)}: ${formatActionTag(act.action)}${act.path ? ` ${style.path(act.path)}` : ''}`
         );
       }
     }
@@ -636,17 +636,17 @@ function removeProjectSkill(cfg, projectName, id, { dryRun, envOpts = {} }) {
   const label = `project/${projectName}/skill/${id}`;
   const lines = [
     dryRun
-      ? `${icon.info()} ${style.boldYellow(`Dry run — would remove ${label}:`)}`
-      : `${icon.ok()} ${style.bold(`Removed ${label}:`)}`,
-    `  ${style.bold('repo')}: ${formatActionTag('remove')} ${style.path(repoSkillDir)}`,
+      ? `${icon.info()} ${style.yellow(`Dry run — would remove ${label}:`)}`
+      : `${icon.ok()} ${style.white(`Removed ${label}:`)}`,
+    `  ${icon.bullet()} ${style.white('repo')}: ${formatActionTag('remove')} ${style.path(repoSkillDir)}`,
     ...(upstreamMeta
-      ? [`  ${style.bold('upstreams.json')}: ${formatActionTag('remove')} ${style.dim(`${upstreamKey}${upstreamMeta.source ? ` (${upstreamMeta.source})` : ''}`)}`]
+      ? [`  ${icon.bullet()} ${style.white('upstreams.json')}: ${formatActionTag('remove')} ${style.dim(`${upstreamKey}${upstreamMeta.source ? ` (${upstreamMeta.source})` : ''}`)}`]
       : []),
   ];
 
   for (const act of targetActions) {
     if (act.action === 'remove') {
-      lines.push(`  ${style.bold(label)}: ${formatActionTag('remove')} ${style.path(act.path)}`);
+      lines.push(`  ${icon.bullet()} ${style.white(label)}: ${formatActionTag('remove')} ${style.path(act.path)}`);
     } else {
       lines.push(
         `  ${icon.warn()} ${style.yellow('Protected local entry (left untouched):')} ${style.path(act.path)} ${style.dim(`(${act.hint})`)}`
@@ -799,15 +799,15 @@ export function removeWholeProject(cfg, projectName, { dryRun = false, envOpts =
 
   const lines = [
     dryRun
-      ? `${icon.info()} ${style.boldYellow(`Dry run — would remove project/${projectName}:`)}`
-      : `${icon.ok()} ${style.bold(`Removed project/${projectName}:`)}`,
-    ...(existsInRepo ? [`  ${style.bold('repo')}: ${formatActionTag('remove')} ${style.path(repoProjectDir)}`] : []),
-    ...(localDir ? [`  ${style.bold('binding')}: ${formatActionTag('remove')} ${style.dim(`${projectName} -> ${localDir}`)}`] : []),
+      ? `${icon.info()} ${style.yellow(`Dry run — would remove project/${projectName}:`)}`
+      : `${icon.ok()} ${style.white(`Removed project/${projectName}:`)}`,
+    ...(existsInRepo ? [`  ${icon.bullet()} ${style.white('repo')}: ${formatActionTag('remove')} ${style.path(repoProjectDir)}`] : []),
+    ...(localDir ? [`  ${icon.bullet()} ${style.white('binding')}: ${formatActionTag('remove')} ${style.dim(`${projectName} → ${localDir}`)}`] : []),
     ...(removedUpstreams.length
-      ? [`  ${style.bold('upstreams.json')}: ${formatActionTag('remove')} ${style.dim(removedUpstreams.join(', '))}`]
+      ? [`  ${icon.bullet()} ${style.white('upstreams.json')}: ${formatActionTag('remove')} ${style.dim(removedUpstreams.join(', '))}`]
       : []),
     ...targetActions.map(act => (act.action === 'remove'
-      ? `  ${style.bold('local copy')}: ${formatActionTag('remove')} ${style.path(act.path)}`
+      ? `  ${icon.bullet()} ${style.white('local copy')}: ${formatActionTag('remove')} ${style.path(act.path)}`
       : `  ${icon.warn()} ${style.yellow('Protected local entry (left untouched):')} ${style.path(act.path)} ${style.dim(`(${act.hint})`)}`)),
     '',
     formatNextSteps(`project/${projectName}`, dryRun),
@@ -838,10 +838,10 @@ function removeEnvTarget(cfg, profileId, { dryRun, envOpts = {}, forceDeleteProf
     const plan = planEnvProfileRemoval(cfg.repoPath, targets, envOpts);
     const e = plan.entries[0];
     const lines = [
-      `${icon.info()} ${style.boldYellow(`Dry run — would remove env/${profileId}:`)}`,
+      `${icon.info()} ${style.yellow(`Dry run — would remove env/${profileId}:`)}`,
       plan.previewText,
       ...(plan.keysToUnset.length
-        ? [`  ${style.bold('secrets.env')}: ${formatActionTag('remove')} ${plan.keysToUnset.join(', ')}`]
+        ? [`  ${icon.bullet()} ${style.white('secrets.env')}: ${formatActionTag('remove')} ${plan.keysToUnset.join(', ')}`]
         : []),
       '',
       formatNextSteps(`env/${profileId}`, true),
@@ -860,9 +860,9 @@ function removeEnvTarget(cfg, profileId, { dryRun, envOpts = {}, forceDeleteProf
   const res = executeEnvProfileRemoval(cfg.repoPath, targets, envOpts);
   const e = res.plan.entries[0];
   const lines = [
-    `${icon.ok()} ${style.bold(`Removed env/${profileId}:`)} ${res.summary}`,
+    `${icon.ok()} ${style.white(`Removed env/${profileId}:`)} ${res.summary}`,
     ...(res.unsetKeys.length
-      ? [`  ${style.bold('secrets.env')}: ${formatActionTag('remove')} ${res.unsetKeys.join(', ')} ${style.dim(`(${res.secretsFile})`)}`]
+      ? [`  ${icon.bullet()} ${style.white('secrets.env')}: ${formatActionTag('remove')} ${res.unsetKeys.join(', ')} ${style.dim(`(${res.secretsFile})`)}`]
       : []),
     ...(res.sharedKeysKept.length
       ? [`  ${style.dim('shared keys kept:')} ${res.sharedKeysKept.join(', ')}`]

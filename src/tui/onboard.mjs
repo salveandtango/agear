@@ -153,13 +153,13 @@ export async function runOnboardWizard(opts = {}) {
         : derived.skillTargets;
 
       // ── Single atomic execution: init/clone (+ auth retry on auth error) + save tools + apply once ─
-      const executeSetup = () => {
+      const executeSetup = async () => {
         io.render(
           `  ${t.heading('Setting up agear...')}\n\n`
           + `  ${t.muted(safeRemoteUrl ? `Connecting ${safeRemoteUrl} and linking ${derived.tools.join(', ')}...` : `Initializing workspace and linking ${derived.tools.join(', ')}...`)}`,
         );
         if (!alreadyInit) {
-          const initRes = runInit({
+          const initRes = await runInit({
             remoteUrl: remoteUrl || undefined,
             noApply: true,
             autoAuth: false,
@@ -170,7 +170,7 @@ export async function runOnboardWizard(opts = {}) {
           summarySteps.push(`Workspace ${initRes.action}: ${initRes.config.repoPath}`);
         } else if (remoteUrl && remoteUrl !== currentRemote) {
           setRemoteUrl(cfg.repoPath, cfg.remote, remoteUrl);
-          summarySteps.push(`Updated remote -> ${safeRemoteUrl}`);
+          summarySteps.push(`Updated remote → ${safeRemoteUrl}`);
         } else {
           summarySteps.push(`Workspace ready: ${cfg.repoPath}`);
         }
@@ -183,7 +183,7 @@ export async function runOnboardWizard(opts = {}) {
         });
         summarySteps.push(`AI tools: ${derived.tools.join(', ')}`);
 
-        const applyRes = runApply({ adopt: true, migrateLegacy: true, ...envOpts });
+        const applyRes = await runApply({ adopt: true, migrateLegacy: true, ...envOpts });
         const appliedCount = applyRes?.skillActions?.filter?.(s => ['link', 'adopt-link', 'migrate-link', 'linked', 'updated', 'adopted'].includes(s.action)).length;
         if (typeof appliedCount === 'number' && appliedCount > 0) {
           summarySteps.push(`Applied ${appliedCount} skill projection(s)`);
@@ -194,7 +194,7 @@ export async function runOnboardWizard(opts = {}) {
       let succeeded = false;
       while (true) {
         try {
-          executeSetup();
+          await executeSetup();
           succeeded = true;
           break;
         } catch (err) {
@@ -253,7 +253,7 @@ export async function runOnboardWizard(opts = {}) {
         continue;
       }
       const text = [
-        `${icon.ok()} ${style.bold('Setup complete')}`,
+        `${icon.ok()} ${style.green('Setup complete')}`,
         ...summarySteps.map(s => `  ${icon.ok()} ${s}`),
         `  ${style.dim('Run')} ${style.cmd('agear')} ${style.dim('to open the TUI or')} ${style.cmd('agear sync')} ${style.dim('to sync anytime.')}`,
       ].join('\n');

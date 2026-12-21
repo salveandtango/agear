@@ -9,23 +9,47 @@ import {
   aheadBehind,
   changedFilesBetween,
   conflictFiles,
+  createMemoizedGhAuthCheck,
   currentBranch,
   dirtyPaths,
-  fetchRemote,
+  fetchRemoteAsync,
   getRemoteUrl,
   isGitRepo,
   mergeInProgress,
   redactGitCredentials,
-  remoteRefExists,
   statusPorcelain,
 } from '../core/git.mjs';
-import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
-import { aiPromptLine, callout, formatSampleList, icon, kv, section, stripControlChars, style } from '../core/ui.mjs';
+import { formatDanglingProfileNotices, formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
+import {
+  aiPromptLine,
+  callout,
+  createProgress,
+  formatInlineOrBulletList,
+  formatUpstreamUpdateList,
+  getTerminalWidth,
+  icon,
+  kv,
+  section,
+  stripControlChars,
+  style,
+  visibleLength,
+  wrapIndented,
+  wrapTokenList,
+} from '../core/ui.mjs';
 import { getKnownUpstreamUpdates, refreshUpstreamUpdateCache } from '../core/upstream.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { safeRealpath } from '../hosts/common.mjs';
-import { auditBoundProjects, inspectProjects } from '../hosts/projects.mjs';
-import { auditLocalSkills, inspectSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
+import { auditBoundProjects, discoverRepoProjects, inspectProjects } from '../hosts/projects.mjs';
+import { auditLocalSkills, discoverRepoSkillsAsync, inspectSkillsAsync, uniqueUntrackedSkills } from '../hosts/skills.mjs';
+
+function formatCommaTokens(items, limit, formatItem) {
+  const shown = items.slice(0, limit);
+  const tokens = shown.map((item, idx) => `${formatItem(item)}${idx < shown.length - 1 ? style.dim(',') : ''}`);
+  if (items.length > limit) {
+    tokens.push(style.dim(`(+${items.length - limit} more)`));
+  }
+  return tokens;
+}
 
 function detectCurrentProject(cfg, projectReports, projectAudit, cwd = process.cwd()) {
   const bindings = cfg.projects ?? {};
@@ -135,6 +159,7 @@ export function inspectLocalChangeUnits(repoPath) {
 }
 export async function runStatus(opts = {}) {
   const cfg = loadConfig();
+  const width = getTerminalWidth({ columns: opts.columns });
   if (!isGitRepo(cfg.repoPath)) {
     if (opts.json) {
       const payload = jsonEnvelope(
@@ -153,84 +178,194 @@ export async function runStatus(opts = {}) {
     }
     return {
       text: [
-        `${icon.warn()} ${style.boldYellow(`Workspace is not initialized at ${cfg.repoPath}.`)}`,
+        `${icon.warn()} ${style.yellow(`Workspace is not initialized at ${cfg.repoPath}.`)}`,
         '',
         callout('Next steps', [
           `Run ${style.cmd('agear init <git-remote-url>')} to clone or create your sync workspace.`,
-        ], 'info'),
+        ], 'info', { width }),
       ].join('\n'),
       initialized: false,
       exitCode: EXIT_CODES.NOT_INITIALIZED,
     };
   }
 
-  const branch = currentBranch(cfg.repoPath);
-  const remoteName = cfg.remote || 'origin';
-  const remoteUrl = getRemoteUrl(cfg.repoPath, remoteName, { env: opts.env });
-  const safeRemoteUrl = remoteUrl ? redactGitCredentials(remoteUrl) : null;
+  const ownsProgress = !opts.progress;
+  const progress = opts.progress ?? createProgress({
+    stream: opts.stderr ?? process.stderr,
+    enabled: opts.json ? false : opts.progressEnabled,
+    onUpdate: opts.onProgress,
+  });
+
+  let branch;
+  let remoteName;
+  let remoteUrl;
+  let safeRemoteUrl;
   let fetchError = null;
-  if (remoteUrl && !opts.noFetch) {
-    try {
-      fetchRemote(cfg.repoPath, remoteName, { env: opts.env, checkGhAuth: opts.checkGhAuth });
-    } catch (error) {
-      fetchError = error.message;
+  let merging;
+  let conflicts;
+  let localDirty;
+  let localUnits;
+  let syncCounts;
+  let remoteUnits;
+  let divergedUnits;
+  let ledger;
+  let skills;
+  let audit;
+  let adoptPlan;
+  let adoptItems;
+  let deletionPlan;
+  let deletedItems;
+  let upstreamUpdates;
+  let hosts;
+  let hostReports;
+  let projectReports;
+  let projectAudit;
+  let onboarding;
+  let onboardingLines;
+  let envProfiles;
+  let danglingSkills;
+  let secretPermissions;
+  let currentProject;
+
+  try {
+    branch = currentBranch(cfg.repoPath);
+    remoteName = cfg.remote || 'origin';
+    remoteUrl = getRemoteUrl(cfg.repoPath, remoteName, { env: opts.env });
+    safeRemoteUrl = remoteUrl ? redactGitCredentials(remoteUrl) : null;
+    const hashCache = new Map();
+    const checkGhAuth = createMemoizedGhAuthCheck({ checkGhAuth: opts.checkGhAuth, env: opts.env });
+
+    if (opts.noFetch) {
+      upstreamUpdates = getKnownUpstreamUpdates(cfg.repoPath, { hashCache });
+    } else {
+      let fetchDone = !remoteUrl;
+      let upstreamTotal = 0;
+      let upstreamDone = 0;
+      const updateNetProgress = () => {
+        if (!fetchDone && upstreamTotal > 0) {
+          progress.update(`Fetching ${remoteName} & checking upstream updates (${upstreamDone}/${upstreamTotal})...`);
+        } else if (!fetchDone) {
+          progress.update(`Fetching from ${remoteName}...`);
+        } else if (upstreamTotal > 0) {
+          progress.update(`Checking upstream updates (${upstreamDone}/${upstreamTotal})...`);
+        } else {
+          progress.update('Checking upstream updates...');
+        }
+      };
+      progress.update(remoteUrl ? `Fetching ${remoteName} & checking upstream updates...` : 'Checking upstream updates...');
+
+      const fetchTask = remoteUrl
+        ? fetchRemoteAsync(cfg.repoPath, remoteName, { env: opts.env, checkGhAuth })
+            .catch(error => {
+              fetchError = error.message;
+            })
+            .finally(() => {
+              fetchDone = true;
+              updateNetProgress();
+            })
+        : Promise.resolve();
+
+      const upstreamTask = refreshUpstreamUpdateCache(cfg.repoPath, {
+        env: opts.env,
+        checkGhAuth,
+        concurrency: opts.upstreamConcurrency,
+        hashCache,
+        onProgress: ({ completed, total }) => {
+          upstreamDone = completed;
+          upstreamTotal = total;
+          updateNetProgress();
+        },
+      });
+
+      const [, resolvedUpdates] = await Promise.all([fetchTask, upstreamTask]);
+      upstreamUpdates = resolvedUpdates;
     }
+
+    progress.update('Scanning workspace & skills...');
+    merging = mergeInProgress(cfg.repoPath);
+    conflicts = merging ? conflictFiles(cfg.repoPath) : [];
+    localDirty = dirtyPaths(cfg.repoPath);
+    localUnits = groupPathsByUnit(localDirty);
+    syncCounts = remoteUrl ? aheadBehind(cfg.repoPath, remoteName, branch) : { ahead: 0, behind: 0, hasRemoteBranch: false };
+    const remoteDiffFiles = remoteUrl && syncCounts.hasRemoteBranch && syncCounts.behind > 0
+      ? changedFilesBetween(cfg.repoPath, 'HEAD', `${remoteName}/${branch}`).map(f => f.path)
+      : [];
+    remoteUnits = groupPathsByUnit(remoteDiffFiles);
+    divergedUnits = localUnits.filter(u => remoteUnits.includes(u));
+
+    ledger = loadApplied();
+    const repoSkills = await discoverRepoSkillsAsync(cfg.repoPath, {
+      hashCache,
+      onProgress: (done, total) => {
+        if (total > 0 && (done === total || done % 15 === 0)) {
+          progress.update(`Scanning skills... ${done}/${total}`);
+        }
+      },
+    });
+    const repoSkillIds = new Set(repoSkills.map(s => s.id));
+    skills = await inspectSkillsAsync(cfg.repoPath, ledger, cfg.skillTargets, {
+      repoSkills,
+      hashCache,
+      onProgress: (done, total) => {
+        if (total > 0 && (done === total || done % 69 === 0)) {
+          progress.update(`Inspecting skill projections... ${done}/${total}`);
+        }
+      },
+    });
+    audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, {
+      ignoredSkills: cfg.ignoredSkills,
+      recordedSkills: ledger.skills,
+      repoSkillIds,
+      hashCache,
+    });
+    const repoProjects = discoverRepoProjects(cfg.repoPath, { hashCache });
+    const repoProjectSkills = new Map(repoProjects.map(p => [p.name, p.skills]));
+    adoptPlan = planAdoption(cfg.repoPath, cfg, { ledger, repoSkillIds, repoProjectSkills, hashCache });
+    adoptItems = [...adoptPlan.global, ...adoptPlan.projects];
+    deletionPlan = planLocalDeletions(cfg.repoPath, cfg, ledger, { repoSkillEntries: repoSkills, repoProjectSkills });
+    deletedItems = [...deletionPlan.global, ...deletionPlan.projects];
+
+    hosts = activeHosts(cfg, opts.host || null);
+    hostReports = {};
+    for (const host of hosts) {
+      hostReports[host] = HOST_PROJECTORS[host].inspect(cfg.repoPath, ledger);
+    }
+    projectReports = inspectProjects(cfg.repoPath, cfg, ledger, { repoProjects, hashCache });
+    projectAudit = auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache });
+    envProfiles = loadAllEnvProfiles(cfg.repoPath);
+    onboarding = inspectOnboarding(cfg, cfg.repoPath, {
+      env: opts.env,
+      secretsFile: opts.secretsFile,
+      checkGhAuth: opts.checkGhAuth,
+      stderr: opts.stderr,
+      platform: opts.platform,
+      envProfiles,
+      repoExists: true,
+    });
+    onboardingLines = formatOnboardingNotices(onboarding, { width, indent: '  ' });
+
+    danglingSkills = inspectDanglingProfileSkills(cfg.repoPath, envProfiles);
+    const secretStore = createSecretStore({
+      secretsFile: opts.secretsFile,
+      stderr: opts.stderr,
+      platform: opts.platform,
+      warnOnLoad: false,
+    });
+    secretPermissions = secretStore.inspectPermissions();
+    if (secretPermissions.tooPermissive && secretPermissions.warning && envProfiles.size === 0) {
+      (opts.stderr ?? process.stderr)?.write?.(`${secretPermissions.warning}\n`);
+    }
+    currentProject = detectCurrentProject(cfg, projectReports, projectAudit, opts.cwd || process.cwd());
+  } finally {
+    if (ownsProgress) progress.stop();
   }
 
-  const merging = mergeInProgress(cfg.repoPath);
-  const conflicts = merging ? conflictFiles(cfg.repoPath) : [];
-  const localDirty = dirtyPaths(cfg.repoPath);
-  const localUnits = groupPathsByUnit(localDirty);
-  const syncCounts = remoteUrl ? aheadBehind(cfg.repoPath, remoteName, branch) : { ahead: 0, behind: 0, hasRemoteBranch: false };
-  const remoteDiffFiles = remoteUrl && syncCounts.hasRemoteBranch && syncCounts.behind > 0
-    ? changedFilesBetween(cfg.repoPath, 'HEAD', `${remoteName}/${branch}`).map(f => f.path)
-    : [];
-  const remoteUnits = groupPathsByUnit(remoteDiffFiles);
-  const divergedUnits = localUnits.filter(u => remoteUnits.includes(u));
-
-  const ledger = loadApplied();
-  const skills = inspectSkills(cfg.repoPath, ledger, cfg.skillTargets);
-  const audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, { ignoredSkills: cfg.ignoredSkills, recordedSkills: ledger.skills });
-  const adoptPlan = planAdoption(cfg.repoPath, cfg, { ledger });
-  const adoptItems = [...adoptPlan.global, ...adoptPlan.projects];
-  const deletionPlan = planLocalDeletions(cfg.repoPath, cfg, ledger);
-  const deletedItems = [...deletionPlan.global, ...deletionPlan.projects];
-  const upstreamUpdates = opts.noFetch
-    ? getKnownUpstreamUpdates(cfg.repoPath)
-    : await refreshUpstreamUpdateCache(cfg.repoPath, { env: opts.env });
-  const hosts = activeHosts(cfg, opts.host || null);
-  const hostReports = {};
-  for (const host of hosts) {
-    hostReports[host] = HOST_PROJECTORS[host].inspect(cfg.repoPath, ledger);
-  }
-  const projectReports = inspectProjects(cfg.repoPath, cfg, ledger);
-  const projectAudit = auditBoundProjects(cfg.repoPath, cfg);
-  const onboarding = inspectOnboarding(cfg, cfg.repoPath, {
-    env: opts.env,
-    secretsFile: opts.secretsFile,
-    checkGhAuth: opts.checkGhAuth,
-    stderr: opts.stderr,
-    platform: opts.platform,
-  });
-  const onboardingLines = formatOnboardingNotices(onboarding);
-
-  const envProfiles = loadAllEnvProfiles(cfg.repoPath);
-  const danglingSkills = inspectDanglingProfileSkills(cfg.repoPath, envProfiles);
-  const secretStore = createSecretStore({
-    secretsFile: opts.secretsFile,
-    stderr: opts.stderr,
-    platform: opts.platform,
-    warnOnLoad: false,
-  });
-  const secretPermissions = secretStore.inspectPermissions();
-  if (secretPermissions.tooPermissive && secretPermissions.warning && envProfiles.size === 0) {
-    (opts.stderr ?? process.stderr)?.write?.(`${secretPermissions.warning}\n`);
-  }
-  const currentProject = detectCurrentProject(cfg, projectReports, projectAudit, opts.cwd || process.cwd());
-
+  const branchKv = kv('Branch:', style.white(branch));
+  const remoteKv = kv(`Remote (${remoteName}):`, safeRemoteUrl ? style.white(safeRemoteUrl) : style.yellow('(none)'));
+  const combinedBranchRemote = `${branchKv} ${style.dim('·')} ${remoteKv}`;
   const lines = [
-    `${kv('Workspace:', style.path(cfg.repoPath))}`,
-    `${kv('Branch:', style.bold(branch))} ${style.dim('·')} ${kv(`Remote (${remoteName}):`, safeRemoteUrl ? style.cyan(safeRemoteUrl) : style.yellow('(none)'))}`,
+    kv('Workspace:', style.path(cfg.repoPath)),
+    ...(visibleLength(combinedBranchRemote) <= width ? [combinedBranchRemote] : [branchKv, remoteKv]),
   ];
   if (currentProject) {
     const cpParts = [
@@ -239,22 +374,30 @@ export async function runStatus(opts = {}) {
       currentProject.untrackedSkills.length ? `${currentProject.untrackedSkills.length} untracked` : null,
       currentProject.conflicts.length ? `${currentProject.conflicts.length} conflict` : null,
     ].filter(Boolean).join(', ');
-    lines.push(`${kv('Current project:', `${style.bold(currentProject.name)} ${style.dim(`(${cpParts})`)}`)}`);
+    lines.push(...wrapIndented(`${style.dim('Current project:')} `, `${style.white(currentProject.name)} ${style.dim(`(${cpParts})`)}`, { width, continuationIndent: '  ' }));
   }
   if (fetchError) {
-    lines.push(`${icon.warn()} ${style.yellow(`Warning: could not fetch remote (${fetchError})`)}`);
+    lines.push(...wrapIndented(`${icon.warn()} `, style.yellow(`Warning: could not fetch remote (${fetchError})`), { width, continuationIndent: '  ' }));
   }
   if (secretPermissions.tooPermissive && secretPermissions.warning) {
-    lines.push(`${icon.warn()} ${style.yellow(secretPermissions.warning)}`);
+    lines.push(...wrapIndented(`${icon.warn()} `, style.yellow(secretPermissions.warning), { width, continuationIndent: '  ' }));
   }
 
   lines.push('', section('Git sync:'));
   if (merging) {
-    lines.push(`  ${icon.warn()} ${style.boldRed(`Merge in progress · ${conflicts.length} unresolved conflict(s):`)} ${conflicts.join(', ') || '(none)'}`);
+    if (conflicts.length) {
+      lines.push(...wrapTokenList(
+        `  ${icon.err()} ${style.red(`Merge in progress · ${conflicts.length} unresolved conflict(s):`)} `,
+        formatCommaTokens(conflicts, conflicts.length, c => stripControlChars(c)),
+        { width, continuationIndent: '    ' },
+      ));
+    } else {
+      lines.push(`  ${icon.err()} ${style.red('Merge in progress · 0 unresolved conflict(s):')} (none)`);
+    }
   } else {
     const syncState = !remoteUrl
       ? (localDirty.length ? 'local-only changes' : 'local-only clean')
-      : !remoteRefExists(cfg.repoPath, remoteName, branch)
+      : !syncCounts.hasRemoteBranch
         ? 'remote branch not pushed yet'
         : syncCounts.ahead > 0 && syncCounts.behind > 0
           ? `diverged (ahead ${syncCounts.ahead}, behind ${syncCounts.behind})`
@@ -268,32 +411,59 @@ export async function runStatus(opts = {}) {
     const coloredState = syncState === 'up to date' || syncState === 'local-only clean'
       ? style.ok(syncState)
       : syncState.startsWith('diverged')
-        ? style.boldRed(syncState)
+        ? style.red(syncState)
         : style.yellow(syncState);
     lines.push(`  ${kv('State:', coloredState)}`);
-    if (localUnits.length) lines.push(`  ${kv(`Local changes (${localUnits.length}):`, style.cyan(localUnits.map(u => stripControlChars(u)).join(', ')))}`);
-    if (remoteUnits.length) lines.push(`  ${kv(`Remote updates (${remoteUnits.length}):`, style.yellow(remoteUnits.map(u => stripControlChars(u)).join(', ')))}`);
-    if (divergedUnits.length) lines.push(`  ${kv(`Potential conflicts (${divergedUnits.length}):`, style.boldRed(divergedUnits.map(u => stripControlChars(u)).join(', ')))}`);
+    if (localUnits.length) {
+      lines.push(...formatInlineOrBulletList(
+        style.dim(`Local changes (${localUnits.length}):`),
+        localUnits,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: u => style.white(stripControlChars(u)) },
+      ));
+    }
+    if (remoteUnits.length) {
+      lines.push(...formatInlineOrBulletList(
+        style.dim(`Remote updates (${remoteUnits.length}):`),
+        remoteUnits,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: u => style.yellow(stripControlChars(u)) },
+      ));
+    }
+    if (divergedUnits.length) {
+      lines.push(...formatInlineOrBulletList(
+        style.dim(`Potential conflicts (${divergedUnits.length}):`),
+        divergedUnits,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: u => style.red(stripControlChars(u)) },
+      ));
+    }
   }
 
   lines.push('', section('Local projection:'));
   const countBy = (arr, key) => arr.filter(i => i.status === key).length;
   const managedCopyCount = skills.filter(s => s.managedMode === 'copy' && ['synced', 'updated', 'needs-copy-update'].includes(s.status)).length;
-  const skillSummary = [
+  const skillSummaryParts = [
     style.ok(`${countBy(skills, 'synced')} synced`),
-    managedCopyCount ? style.cyan(`${managedCopyCount} managed copy`) : null,
-    countBy(skills, 'needs-link') ? style.cyan(`${countBy(skills, 'needs-link')} to link`) : null,
-    countBy(skills, 'needs-copy-update') ? style.cyan(`${countBy(skills, 'needs-copy-update')} to refresh`) : null,
-    countBy(skills, 'updated') ? style.cyan(`${countBy(skills, 'updated')} updated`) : null,
+    managedCopyCount ? style.white(`${managedCopyCount} managed copy`) : null,
+    countBy(skills, 'needs-link') ? style.yellow(`${countBy(skills, 'needs-link')} to link`) : null,
+    countBy(skills, 'needs-copy-update') ? style.yellow(`${countBy(skills, 'needs-copy-update')} to refresh`) : null,
+    countBy(skills, 'updated') ? style.yellow(`${countBy(skills, 'updated')} updated`) : null,
     countBy(skills, 'adoptable') ? style.yellow(`${countBy(skills, 'adoptable')} adoptable`) : null,
     countBy(skills, 'legacy-managed') ? style.yellow(`${countBy(skills, 'legacy-managed')} legacy-v1`) : null,
-    countBy(skills, 'stale-removed') ? style.magenta(`${countBy(skills, 'stale-removed')} to unlink`) : null,
-    countBy(skills, 'unmanaged-conflict') ? style.boldRed(`${countBy(skills, 'unmanaged-conflict')} unmanaged conflict`) : null,
-  ].filter(Boolean).join(style.dim(', '));
-  lines.push(`  ${kv(`Skills (${skills.filter(s => s.status !== 'ledger-orphan').length} across ${cfg.skillTargets.length} target dir(s)):`, skillSummary || style.dim('none'))}`);
+    countBy(skills, 'stale-removed') ? style.yellow(`${countBy(skills, 'stale-removed')} to unlink`) : null,
+    countBy(skills, 'unmanaged-conflict') ? style.red(`${countBy(skills, 'unmanaged-conflict')} unmanaged conflict`) : null,
+  ].filter(Boolean);
+  const skillCountLabel = `  ${style.dim(`Skills (${skills.filter(s => s.status !== 'ledger-orphan').length} across ${cfg.skillTargets.length} target dir(s)):`)} `;
+  if (skillSummaryParts.length) {
+    lines.push(...wrapTokenList(
+      skillCountLabel,
+      skillSummaryParts.map((part, idx) => `${part}${idx < skillSummaryParts.length - 1 ? style.dim(',') : ''}`),
+      { width, continuationIndent: '    ' },
+    ));
+  } else {
+    lines.push(`${skillCountLabel}${style.dim('none')}`);
+  }
 
   if (!hosts.length) {
-    lines.push(`  ${kv('Hosts:', style.dim('none detected on PATH (omp, pi, dsh, codex, opencode)'))}`);
+    lines.push(...wrapIndented(`  ${style.dim('Hosts:')} `, style.dim('none detected on PATH (omp, pi, dsh, codex, opencode)'), { width, continuationIndent: '    ' }));
   } else {
     for (const host of hosts) {
       const items = hostReports[host].filter(i => i.status !== 'ledger-orphan');
@@ -301,52 +471,61 @@ export async function runStatus(opts = {}) {
         lines.push(`  ${kv(`${host}:`, style.dim('0 extensions'))}`);
         continue;
       }
-      const details = items.map(i => {
+      const detailTokens = items.map((i, idx) => {
         const st = i.status === 'synced' ? style.ok(i.status) : style.yellow(i.status);
-        return `${style.bold(i.id)}(${st})`;
-      }).join(style.dim(', '));
-      lines.push(`  ${kv(`${host}:`, details)}`);
+        return `${style.white(i.id)}(${st})${idx < items.length - 1 ? style.dim(',') : ''}`;
+      });
+      lines.push(...wrapTokenList(`  ${style.dim(`${host}:`)} `, detailTokens, { width, continuationIndent: '    ' }));
     }
   }
 
   for (const pr of projectReports) {
     if (pr.missingInRepo) {
-      lines.push(`  ${style.bold(`project/${pr.name}`)}: ${style.yellow(`missing in repo (bound -> ${pr.localDir})`)}`);
+      lines.push(...wrapIndented(`  ${style.white(`project/${pr.name}`)}: `, style.yellow(`missing in repo (bound → ${pr.localDir})`), { width, continuationIndent: '    ' }));
     } else if (pr.missingLocalDir) {
-      lines.push(`  ${style.bold(`project/${pr.name}`)}: ${style.yellow(`local dir missing (${pr.localDir})`)}`);
+      lines.push(...wrapIndented(`  ${style.white(`project/${pr.name}`)}: `, style.yellow(`local dir missing (${pr.localDir})`), { width, continuationIndent: '    ' }));
     } else {
       const synced = pr.items.filter(i => i.status === 'synced').length;
       const pending = pr.items.filter(i => i.status !== 'synced');
-      const summary = pending.length
-        ? `${style.ok(`${synced} synced`)}, ${style.yellow(`${pending.length} pending (${[...new Set(pending.map(i => i.status))].join(', ')})`)}`
-        : style.ok(`${synced} synced`);
-      lines.push(`  ${style.bold(`project/${pr.name}`)} ${style.dim(`(${pr.localDir})`)}: ${summary}`);
+      const summaryTokens = pending.length
+        ? [
+            style.dim(`(${pr.localDir}):`),
+            `${style.ok(`${synced} synced`)}${style.dim(',')}`,
+            style.yellow(`${pending.length} pending (${[...new Set(pending.map(i => i.status))].join(', ')})`),
+          ]
+        : [
+            style.dim(`(${pr.localDir}):`),
+            style.ok(`${synced} synced`),
+          ];
+      lines.push(...wrapTokenList(`  ${style.white(`project/${pr.name}`)} `, summaryTokens, { width, continuationIndent: '    ' }));
       if (pending.length) {
-        const sample = formatSampleList(
+        const tokens = formatCommaTokens(
           pending,
           5,
-          i => `${style.bold(`${i.kind}/${i.id}`)} ${style.dim(`(${i.status})`)}`,
-          { dimMore: true },
+          i => `${style.white(`${i.kind}/${i.id}`)} ${style.dim(`(${i.status})`)}`,
         );
-        lines.push(`    ${icon.arrow()} ${sample}`);
+        lines.push(...wrapTokenList(`    ${icon.bullet()} `, tokens, { width, continuationIndent: '      ' }));
       }
       const projAud = projectAudit.byProject[pr.name];
       if (projAud && !projAud.missingLocalDir) {
         if (projAud.untrackedSkills.length) {
-          const sample = formatSampleList(projAud.untrackedSkills, 5, s => style.bold(s.id), {
-            separator: style.dim(', '),
-            dimMore: true,
-          });
-          lines.push(`    ${icon.warn()} ${style.yellow(`Untracked local skills (${projAud.untrackedSkills.length}):`)} ${sample} ${style.dim('— adopted by')} ${style.cmd('agear sync')} ${style.dim('(or')} ${style.cmd(`agear ignore project/${pr.name}/<id>`)}${style.dim(')')}`);
+          lines.push(...formatInlineOrBulletList(
+            `${icon.warn()} ${style.yellow(`Untracked local skills (${projAud.untrackedSkills.length}):`)}`,
+            projAud.untrackedSkills,
+            { width, indent: '    ', limit: 6, inlineMax: 1, formatItem: s => style.white(s.id) },
+          ));
+          lines.push(...wrapIndented(
+            '      ',
+            `${style.dim('Adopted by')} ${style.cmd('agear sync')} ${style.dim('(or')} ${style.cmd(`agear ignore project/${pr.name}/<id>`)}${style.dim(')')}`,
+            { width, continuationIndent: '      ' },
+          ));
         }
         if (projAud.invalidEntries.length) {
-          const sample = formatSampleList(
+          lines.push(...formatInlineOrBulletList(
+            `${icon.warn()} ${style.yellow(`Messy project entries (${projAud.invalidEntries.length}):`)}`,
             projAud.invalidEntries,
-            4,
-            e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`,
-            { dimMore: true },
-          );
-          lines.push(`    ${icon.warn()} ${style.yellow(`Messy project entries (${projAud.invalidEntries.length}):`)} ${sample}`);
+            { width, indent: '    ', limit: 6, inlineMax: 1, formatItem: e => `${style.white(e.name)} ${style.dim(`(${e.reason})`)}` },
+          ));
         }
       }
     }
@@ -356,69 +535,96 @@ export async function runStatus(opts = {}) {
   if (uniqueUntracked.length || audit.invalidEntries.length) {
     lines.push('', section('Local skills audit:'));
     if (uniqueUntracked.length) {
-      const sample = formatSampleList(uniqueUntracked, 5, s => style.bold(s.id), {
-        separator: style.dim(', '),
-        dimMore: true,
-      });
-      lines.push(`  ${icon.warn()} ${style.yellow(`Untracked local skills (${uniqueUntracked.length}):`)} ${sample}`);
-      lines.push(`    ${style.dim('The next')} ${style.cmd('agear sync')} ${style.dim('adopts them automatically; keep one out with')} ${style.cmd('agear ignore <id>')}`);
+      lines.push(...formatInlineOrBulletList(
+        `${icon.warn()} ${style.yellow(`Untracked local skills (${uniqueUntracked.length}):`)}`,
+        uniqueUntracked,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: s => style.white(s.id) },
+      ));
+      lines.push(...wrapIndented(
+        '    ',
+        `${style.dim('The next')} ${style.cmd('agear sync')} ${style.dim('adopts them automatically; keep one out with')} ${style.cmd('agear ignore <id>')}`,
+        { width, continuationIndent: '    ' },
+      ));
     }
     if (audit.invalidEntries.length) {
-      const sample = formatSampleList(
+      lines.push(...formatInlineOrBulletList(
+        `${icon.warn()} ${style.yellow(`Non-skill / messy entries (${audit.invalidEntries.length}):`)}`,
         audit.invalidEntries,
-        5,
-        e => `${style.bold(e.name)} ${style.dim(`(${e.reason})`)}`,
-        { dimMore: true },
-      );
-      lines.push(`  ${icon.warn()} ${style.yellow(`Non-skill / messy entries (${audit.invalidEntries.length}):`)} ${sample}`);
-      lines.push(`    ${style.dim('Clean up or ensure each skill folder has a SKILL.md inside')} ${style.path(join(cfg.repoPath, 'skills'))}`);
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: e => `${style.white(e.name)} ${style.dim(`(${e.reason})`)}` },
+      ));
+      lines.push(...wrapIndented(
+        '    ',
+        `${style.dim('Clean up or ensure each skill folder has a SKILL.md inside')} ${style.path(join(cfg.repoPath, 'skills'))}`,
+        { width, continuationIndent: '    ' },
+      ));
     }
   }
 
   if (adoptItems.length || adoptPlan.conflicts.length || adoptPlan.skipped.length) {
     lines.push('', section('Next sync will adopt:'));
     if (adoptItems.length) {
-      const sample = formatSampleList(adoptItems, 8, i => style.bold(adoptionLabel(i)), { separator: style.dim(', '), dimMore: true });
-      lines.push(`  ${icon.arrow()} ${style.cyan(`${adoptItems.length} new skill(s):`)} ${sample}`);
+      lines.push(...formatInlineOrBulletList(
+        `${icon.bullet()} ${style.yellow(`${adoptItems.length} new skill(s):`)}`,
+        adoptItems,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: i => style.white(adoptionLabel(i)) },
+      ));
     }
     if (adoptPlan.conflicts.length) {
-      const sample = formatSampleList(adoptPlan.conflicts, 4, c => style.bold(adoptionLabel(c)), { separator: style.dim(', '), dimMore: true });
-      lines.push(`  ${icon.warn()} ${style.yellow(`Not adopted — local copies differ (${adoptPlan.conflicts.length}):`)} ${sample}`);
+      lines.push(...formatInlineOrBulletList(
+        `${icon.warn()} ${style.yellow(`Not adopted — local copies differ (${adoptPlan.conflicts.length}):`)}`,
+        adoptPlan.conflicts,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: c => style.white(adoptionLabel(c)) },
+      ));
     }
     if (adoptPlan.skipped.length) {
-      const sample = formatSampleList(adoptPlan.skipped, 4, c => `${style.bold(adoptionLabel(c))} ${style.dim(`(${c.reason})`)}`, { separator: style.dim(', '), dimMore: true });
-      lines.push(`  ${icon.warn()} ${style.yellow(`Not adopted (${adoptPlan.skipped.length}):`)} ${sample}`);
+      lines.push(...formatInlineOrBulletList(
+        `${icon.warn()} ${style.yellow(`Not adopted (${adoptPlan.skipped.length}):`)}`,
+        adoptPlan.skipped,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: c => `${style.white(adoptionLabel(c))} ${style.dim(`(${c.reason})`)}` },
+      ));
     }
     if (adoptPlan.ignored.length) {
-      lines.push(`  ${style.dim(`${adoptPlan.ignored.length} ignored on this machine (agear ignore --list).`)}`);
+      lines.push(...wrapIndented('  ', style.dim(`${adoptPlan.ignored.length} ignored on this machine (agear ignore --list).`), { width, continuationIndent: '  ' }));
     }
   }
 
   if (deletedItems.length) {
     lines.push('', section('Locally deleted (pending confirmation):'));
-    const sample = formatSampleList(deletedItems, 8, i => style.bold(deletionLabel(i)), { separator: style.dim(', '), dimMore: true });
-    lines.push(`  ${icon.warn()} ${style.yellow(`${deletedItems.length} managed skill(s) deleted locally:`)} ${sample}`);
-    lines.push(`    ${style.dim('Confirm removal with')} ${style.cmd('agear sync --delete-removed')} ${style.dim('or restore with')} ${style.cmd('agear sync --restore-removed')}`);
+    lines.push(...formatInlineOrBulletList(
+      `${icon.warn()} ${style.yellow(`${deletedItems.length} managed skill(s) deleted locally:`)}`,
+      deletedItems,
+      { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: i => style.white(deletionLabel(i)) },
+    ));
+    lines.push(...wrapIndented(
+      '    ',
+      `${style.dim('Confirm removal with')} ${style.cmd('agear sync --delete-removed')} ${style.dim('or restore with')} ${style.cmd('agear sync --restore-removed')}`,
+      { width, continuationIndent: '    ' },
+    ));
   }
   if (upstreamUpdates.length) {
-    lines.push('', section('Upstream updates available:'));
-    const sample = formatSampleList(upstreamUpdates, 8, u => `${style.bold(stripControlChars(u.id))} ${style.dim(`(${stripControlChars(u.from)} -> ${stripControlChars(u.to)})`)}`, { separator: style.dim(', '), dimMore: true });
-    lines.push(`  ${icon.info()} ${style.cyan(`${upstreamUpdates.length} skill(s) have upstream updates:`)} ${sample}`);
-    lines.push(`    ${style.dim('Pull and sync in one step with')} ${style.cmd('agear sync --with-updates')} ${style.dim('or')} ${style.cmd('agear update')}`);
+    lines.push(
+      '',
+      section(`Upstream updates available (${upstreamUpdates.length}):`),
+      ...formatUpstreamUpdateList(upstreamUpdates, { width, limit: 10 }),
+      ...wrapTokenList(
+        '  ',
+        [
+          style.dim('Run'),
+          style.cmd('agear sync --with-updates'),
+          style.dim('or'),
+          style.cmd('agear update'),
+        ],
+        { width, continuationIndent: '  ' },
+      ),
+    );
   }
 
   if (onboardingLines.length) {
-    lines.push('', section('Onboarding radar:'), ...onboardingLines.map(l => `  ${l}`));
+    lines.push('', section('Onboarding radar:'), ...onboardingLines);
   }
 
   if (danglingSkills.length) {
-    lines.push('', section(`Dangling env-profiles references (${danglingSkills.length}):`));
-    for (const d of danglingSkills) {
-      const cand = d.candidates?.length
-        ? ` ${style.dim('-> did you mean:')} ${style.cyan(d.candidates.map(c => stripControlChars(c)).join(', '))}`
-        : '';
-      lines.push(`  ${icon.warn()} ${style.bold(stripControlChars(d.profile))} ${style.dim(`[${stripControlChars(d.scope)}]`)} references missing skill ${style.yellow(stripControlChars(d.skill_id))}${cand}`);
-    }
+    lines.push('', ...formatDanglingProfileNotices(danglingSkills, { width }));
   }
 
   const projectNeedsApply = projectReports.some(pr => pr.items.some(i => ['needs-copy', 'needs-update', 'stale-removed'].includes(i.status)));
@@ -431,46 +637,46 @@ export async function runStatus(opts = {}) {
   lines.push('');
   if (merging) {
     lines.push(callout('Next', [
-      `${style.bold('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('then')} ${style.cmd('agear sync')} ${style.dim('(or')} ${style.cmd('agear sync --abort')} ${style.dim('to cancel)')}`,
+      `${style.dim('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('then')} ${style.cmd('agear sync')} ${style.dim('(or')} ${style.cmd('agear sync --abort')} ${style.dim('to cancel)')}`,
       aiPromptLine('Run agear resolve -j, merge the conflicting changes, then run agear sync -j.'),
-    ], 'warn'));
+    ], 'warn', { width }));
   } else if (skillHasConflict || projectHasConflict) {
     lines.push(callout('Next — resolve unmanaged conflict(s)', [
-      `${style.bold('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('or')} ${style.cmd('agear resolve <id> local | repo | <file>')} ${style.dim('(preview:')} ${style.cmd('agear apply --dry-run')}${style.dim(')')}`,
+      `${style.dim('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('or')} ${style.cmd('agear resolve <id> local | repo | <file>')} ${style.dim('(preview:')} ${style.cmd('agear apply --dry-run')}${style.dim(')')}`,
       aiPromptLine('Run agear resolve -j, merge the conflicting local and repo items, then run agear apply -j.'),
-    ], 'warn'));
+    ], 'warn', { width }));
   } else if (deletedItems.length) {
     lines.push(callout('Next — confirm locally deleted skill(s)', [
-      `${style.bold('Manual:')}  ${style.cmd('agear sync --delete-removed')}   ${style.dim(`Remove ${deletedItems.length} skill(s) from repo and other machines`)}`,
+      `${style.dim('Manual:')}  ${style.cmd('agear sync --delete-removed')}   ${style.dim(`Remove ${deletedItems.length} skill(s) from repo and other machines`)}`,
       `         ${style.cmd('agear sync --restore-removed')}  ${style.dim('Keep in repo and restore local links/copies')}`,
       aiPromptLine('Run agear status --no-fetch -j, review locallyDeleted with me, then run agear sync --delete-removed -j or --restore-removed -j.'),
-    ], 'warn'));
+    ], 'warn', { width }));
   } else if (localDirty.length || syncCounts.ahead > 0 || syncCounts.behind > 0 || projectHasLocalEdits) {
     const msg = projectHasLocalEdits
       ? `Run ${style.cmd('agear sync')} to harvest local project edits, pull/merge, push, and apply changes.`
       : `Run ${style.cmd('agear sync')} to pull, merge, push, and apply changes.`;
-    lines.push(callout('Next', [msg, ...(adoptItems.length ? [`It will also adopt ${adoptItems.length} new skill(s).`] : [])], 'info'));
+    lines.push(callout('Next', [msg, ...(adoptItems.length ? [`It will also adopt ${adoptItems.length} new skill(s).`] : [])], 'info', { width }));
   } else if (skills.some(s => ['needs-link', 'needs-copy-update', 'stale-removed'].includes(s.status)) ||
       Object.values(hostReports).some(list => list.some(i => ['needs-install', 'needs-relink', 'needs-refresh', 'stale-removed'].includes(i.status))) ||
       projectNeedsApply) {
-    lines.push(callout('Next', [`Run ${style.cmd('agear apply')} to project skills, extensions, and bound projects.`], 'info'));
+    lines.push(callout('Next', [`Run ${style.cmd('agear apply')} to project skills, extensions, and bound projects.`], 'info', { width }));
   } else if (skills.some(s => s.status === 'adoptable') || projectNeedsAdopt) {
-    lines.push(callout('Next', [`Run ${style.cmd('agear apply --adopt')} to link identical local files/directories to the repo.`], 'info'));
+    lines.push(callout('Next', [`Run ${style.cmd('agear apply --adopt')} to link identical local files/directories to the repo.`], 'info', { width }));
   } else if (skills.some(s => s.status === 'legacy-managed')) {
-    lines.push(callout('Next', [`Run ${style.cmd('agear apply')} to switch v1 skill symlinks to this Git workspace.`], 'info'));
+    lines.push(callout('Next', [`Run ${style.cmd('agear apply')} to switch v1 skill symlinks to this Git workspace.`], 'info', { width }));
   } else if (adoptItems.length) {
     lines.push(callout('Next', [
       `Sync to adopt ${adoptItems.length} new skill(s): run ${style.cmd('agear sync')}. Keep any out with ${style.cmd('agear ignore <id>')}.`,
-    ], 'info'));
+    ], 'info', { width }));
   } else if (adoptPlan.conflicts.length) {
     lines.push(callout('Next', [
-      `${style.bold('Manual:')}  Make the differing local copies identical (or delete one), or hide with ${style.cmd('agear ignore <id>')}, then run ${style.cmd('agear sync')}.`,
+      `${style.dim('Manual:')}  Make the differing local copies identical (or delete one), or hide with ${style.cmd('agear ignore <id>')}, then run ${style.cmd('agear sync')}.`,
       aiPromptLine('Run agear status --no-fetch -j, merge adopt_conflicts so local copies match, then run agear sync -j.'),
-    ], 'warn'));
+    ], 'warn', { width }));
   } else if (danglingSkills.length || secretPermissions.tooPermissive) {
-    lines.push(callout('Next', ['Review the warnings above (dangling skill refs or secrets.env permissions).'], 'warn'));
+    lines.push(callout('Next', ['Review the warnings above (missing skill refs in env-profiles.json or secrets.env permissions).'], 'warn', { width }));
   } else {
-    lines.push(`${icon.ok()} ${style.boldGreen('Everything is synced and projected.')}`);
+    lines.push(`${icon.ok()} ${style.green('Everything is synced and projected.')}`);
   }
 
   const exitCode = hasConflicts ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
