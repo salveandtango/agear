@@ -4,8 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runCli, runCliResult } from '../src/cli.mjs';
+import { runSync } from '../src/commands/sync.mjs';
 import { runGit } from '../src/core/git.mjs';
-import { buildDashboardMenuItems, buildDashboardState } from '../src/tui/dashboard.mjs';
+import { stripAnsi } from '../src/core/ui.mjs';
+import { getKnownUpstreamUpdates, refreshUpstreamUpdateCache, saveUpstreamUpdateCache } from '../src/core/upstream.mjs';
+import { buildDashboardMenuItems, buildDashboardState, computeRecommendation } from '../src/tui/dashboard.mjs';
+import { createScriptedTuiIO } from '../src/tui/terminal.mjs';
 
 function setupEnv(t, prefix = 'agear-step67-') {
   const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -141,4 +145,199 @@ test('online agear status discovers upstream Git updates automatically without r
   const statusJson = JSON.parse(statusRes.text);
   assert.equal(statusJson.upstreamUpdates.length, 1);
   assert.equal(statusJson.upstreamUpdates[0].id, 'auto-check-skill');
+});
+
+test('skill named "prototype" updates and syncs cleanly end-to-end while dashboard badges use singular/plural ("1 update" vs "2 updates")', async t => {
+  const { root, repo } = setupEnv(t, 'agear-prototype-skill-');
+  const upBare = join(root, 'up-proto.git');
+  const upWork = join(root, 'up-proto-work');
+  const upOtherBare = join(root, 'up-other.git');
+  const upOtherWork = join(root, 'up-other-work');
+  runGit(['init', '--bare', '-b', 'main', upBare], { cwd: root });
+  runGit(['clone', upBare, upWork], { cwd: root });
+  runGit(['config', 'user.name', 'author'], { cwd: upWork });
+  runGit(['config', 'user.email', 'a@example.com'], { cwd: upWork });
+  mkdirSync(join(upWork, 'skills', 'engineering', 'prototype'), { recursive: true });
+  writeFileSync(join(upWork, 'skills', 'engineering', 'prototype', 'SKILL.md'), '---\nname: prototype\n---\n# proto v1\n');
+  runGit(['add', '-A'], { cwd: upWork });
+  runGit(['commit', '-m', 'v1'], { cwd: upWork });
+  runGit(['push', '-u', 'origin', 'main'], { cwd: upWork });
+
+  runGit(['init', '--bare', '-b', 'main', upOtherBare], { cwd: root });
+  runGit(['clone', upOtherBare, upOtherWork], { cwd: root });
+  runGit(['config', 'user.name', 'author'], { cwd: upOtherWork });
+  runGit(['config', 'user.email', 'a@example.com'], { cwd: upOtherWork });
+  mkdirSync(join(upOtherWork, 'skills', 'engineering', 'other-skill'), { recursive: true });
+  writeFileSync(join(upOtherWork, 'skills', 'engineering', 'other-skill', 'SKILL.md'), '---\nname: other-skill\n---\n# other v1\n');
+  runGit(['add', '-A'], { cwd: upOtherWork });
+  runGit(['commit', '-m', 'v1'], { cwd: upOtherWork });
+  runGit(['push', '-u', 'origin', 'main'], { cwd: upOtherWork });
+
+  await runCli(['init']);
+  await runCli(['add', upBare, '--subpath', 'skills/engineering/prototype']);
+  await runCli(['sync']);
+
+  // Single skill uses singular Browse badge ("1 skill").
+  const oneSkillDash = buildDashboardState();
+  assert.equal(oneSkillDash.counts.totalSkills, 1);
+  assert.equal(oneSkillDash.counts.syncedSkills, 1);
+  const oneSkillMenu = buildDashboardMenuItems(oneSkillDash);
+  assert.equal(oneSkillMenu.find(i => i.value === 'browse')?.badge, '1 skill');
+
+  // Add second upstream skill (separate repo so updating prototype yields exactly 1 update) and built-in agear skill.
+  await runCli(['add', upOtherBare, '--subpath', 'skills/engineering/other-skill']);
+  await runCli(['add', 'agear']);
+  await runCli(['sync']);
+
+  const upstreamsPath = join(repo, 'upstreams.json');
+  const upstreamsRawClean = readFileSync(upstreamsPath, 'utf8');
+  const upstreamsBefore = JSON.parse(upstreamsRawClean);
+  const builtinUpdatedAtBefore = upstreamsBefore.skills.agear.updatedAt;
+  assert.ok(builtinUpdatedAtBefore);
+
+  // Inject poisoned constructor entry into raw upstreams.json; cache & update checks must never surface it.
+  upstreamsBefore.skills.constructor = {
+    source: 'evil/constructor',
+    url: upBare,
+    subpath: 'skills/engineering/prototype',
+    commit: '0000000000000000000000000000000000000000',
+  };
+  writeFileSync(upstreamsPath, JSON.stringify(upstreamsBefore, null, 2));
+  assert.equal((await refreshUpstreamUpdateCache(repo, { force: true })).some(u => u.id === 'constructor'), false);
+  assert.equal(getKnownUpstreamUpdates(repo).some(u => u.id === 'constructor'), false);
+  assert.equal(Object.prototype.polluted, undefined);
+  writeFileSync(upstreamsPath, upstreamsRawClean);
+
+  // Push v2 for prototype only -> dashboard shows singular "1 update".
+  writeFileSync(join(upWork, 'skills', 'engineering', 'prototype', 'SKILL.md'), '---\nname: prototype\n---\n# proto v2\n');
+  runGit(['add', '-A'], { cwd: upWork });
+  runGit(['commit', '-m', 'proto v2'], { cwd: upWork });
+  runGit(['push'], { cwd: upWork });
+
+  await runCli(['update', '--check']);
+  const oneUpdateDash = buildDashboardState();
+  assert.equal(oneUpdateDash.counts.upstreamUpdates, 1);
+  const oneRec = computeRecommendation(oneUpdateDash);
+  const oneMenu = buildDashboardMenuItems(oneUpdateDash);
+  assert.equal(oneRec.badge, '1 update');
+  assert.equal(oneMenu.find(i => i.value === 'sync')?.badge, '1 update');
+  assert.equal(oneMenu.find(i => i.value === 'browse')?.badge, '3 skills');
+  assert.doesNotMatch(JSON.stringify(oneMenu), /1 updates/);
+
+  // Push v2 for other-skill too -> dashboard shows plural "2 updates".
+  writeFileSync(join(upOtherWork, 'skills', 'engineering', 'other-skill', 'SKILL.md'), '---\nname: other-skill\n---\n# other v2\n');
+  runGit(['add', '-A'], { cwd: upOtherWork });
+  runGit(['commit', '-m', 'other v2'], { cwd: upOtherWork });
+  runGit(['push'], { cwd: upOtherWork });
+
+  await runCli(['update', '--check']);
+  const twoUpdateDash = buildDashboardState();
+  assert.equal(twoUpdateDash.counts.upstreamUpdates, 2);
+  assert.equal(computeRecommendation(twoUpdateDash).badge, '2 updates');
+  assert.equal(buildDashboardMenuItems(twoUpdateDash).find(i => i.value === 'sync')?.badge, '2 updates');
+
+  // Sync pulls both updates cleanly, preserves unchanged builtin:agear updatedAt, and clears dashboard pending count.
+  const syncRes = await runCliResult(['sync', '--with-updates', '-j']);
+  const syncJson = JSON.parse(syncRes.text);
+  assert.equal(syncJson.upstreamErrors, undefined);
+  assert.deepEqual(syncJson.updatedUpstreams.map(u => u.id).sort(), ['other-skill', 'prototype']);
+  assert.match(readFileSync(join(repo, 'skills', 'prototype', 'SKILL.md'), 'utf8'), /# proto v2/);
+  assert.match(readFileSync(join(repo, 'skills', 'other-skill', 'SKILL.md'), 'utf8'), /# other v2/);
+  const upstreamsAfter = JSON.parse(readFileSync(upstreamsPath, 'utf8'));
+  assert.equal(upstreamsAfter.skills.agear.updatedAt, builtinUpdatedAtBefore);
+  assert.equal(buildDashboardState().counts.upstreamUpdates, 0);
+});
+
+test('sync --with-updates and TUI Sync Complete surface upstream update errors in red without spuriously committing upstreams.json', async t => {
+  const { root, repo } = setupEnv(t, 'agear-sync-up-err-');
+  const remoteBare = join(root, 'origin.git');
+  const upBare = join(root, 'up-err.git');
+  const upWork = join(root, 'up-err-work');
+  runGit(['init', '--bare', '-b', 'main', remoteBare], { cwd: root });
+  runGit(['init', '--bare', '-b', 'main', upBare], { cwd: root });
+  runGit(['clone', upBare, upWork], { cwd: root });
+  runGit(['config', 'user.name', 'author'], { cwd: upWork });
+  runGit(['config', 'user.email', 'a@example.com'], { cwd: upWork });
+
+  mkdirSync(join(upWork, 'skills', 'broken-skill'), { recursive: true });
+  writeFileSync(join(upWork, 'skills', 'broken-skill', 'SKILL.md'), '---\nname: broken-skill\n---\n# v1\n');
+  runGit(['add', '-A'], { cwd: upWork });
+  runGit(['commit', '-m', 'v1'], { cwd: upWork });
+  const v1Commit = runGit(['rev-parse', 'HEAD'], { cwd: upWork }).stdout.trim();
+  runGit(['push', '-u', 'origin', 'main'], { cwd: upWork });
+
+  await runCli(['init', remoteBare]);
+  await runCli(['add', 'agear']);
+  await runCli(['add', upBare, '--subpath', 'skills/broken-skill']);
+  await runCli(['sync']);
+
+  // Upstream removes SKILL.md on v2 so update fails.
+  rmSync(join(upWork, 'skills', 'broken-skill', 'SKILL.md'));
+  writeFileSync(join(upWork, 'skills', 'broken-skill', 'README.md'), 'removed\n');
+  runGit(['add', '-A'], { cwd: upWork });
+  runGit(['commit', '-m', 'remove skill'], { cwd: upWork });
+  const v2Commit = runGit(['rev-parse', 'HEAD'], { cwd: upWork }).stdout.trim();
+  runGit(['push'], { cwd: upWork });
+
+  saveUpstreamUpdateCache(repo, [{
+    id: 'broken-skill',
+    source: upBare,
+    from: v1Commit.slice(0, 8),
+    to: v2Commit.slice(0, 8),
+    toCommit: v2Commit,
+  }]);
+
+  const headBefore = runGit(['rev-parse', 'HEAD'], { cwd: repo }).stdout.trim();
+  const upstreamsRawBefore = readFileSync(join(repo, 'upstreams.json'), 'utf8');
+
+  // Enable TTY color state without FORCE_COLOR to exercise sync-worker color propagation too.
+  const prevTerm = process.env.TERM;
+  const prevForce = process.env.FORCE_COLOR;
+  const prevNoColor = process.env.NO_COLOR;
+  const prevIsTty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+  process.env.TERM = 'xterm-256color';
+  delete process.env.FORCE_COLOR;
+  delete process.env.NO_COLOR;
+  Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+  t.after(() => {
+    if (prevTerm === undefined) delete process.env.TERM;
+    else process.env.TERM = prevTerm;
+    if (prevForce === undefined) delete process.env.FORCE_COLOR;
+    else process.env.FORCE_COLOR = prevForce;
+    if (prevNoColor === undefined) delete process.env.NO_COLOR;
+    else process.env.NO_COLOR = prevNoColor;
+    if (prevIsTty) Object.defineProperty(process.stdout, 'isTTY', prevIsTty);
+    else delete process.stdout.isTTY;
+  });
+
+  const io = createScriptedTuiIO(['enter', 'enter', 'enter', 'escape'], { columns: 116, rows: 24 });
+  await runCli(['tui'], { tuiIO: io, offlineUpstreamCheck: true });
+
+  // No spurious commit or dirtying of upstreams.json on no-op builtin + failed upstream update.
+  assert.equal(runGit(['rev-parse', 'HEAD'], { cwd: repo }).stdout.trim(), headBefore);
+  assert.equal(readFileSync(join(repo, 'upstreams.json'), 'utf8'), upstreamsRawBefore);
+
+  const resultFrame = io.frames.find(f => /Sync Complete \(with upstream errors\)/.test(stripAnsi(f)));
+  assert.ok(resultFrame, 'expected Sync Complete (with upstream errors) viewer frame');
+  const sgrCodes = [...new Set([...resultFrame.matchAll(/\x1b\[([0-9;]*)m/gu)].flatMap(m => (m[1] || '0').split(';')))];
+  assert.deepEqual(
+    sgrCodes.filter(c => !['0', '1', '2', '31', '32', '33', '37'].includes(c)),
+    [],
+    `unexpected SGR codes in Sync Complete (with upstream errors): ${sgrCodes.join(', ')}`,
+  );
+  assert.match(resultFrame, /\x1b\[33m!\x1b\[0m \x1b\[1m\x1b\[37mSync Complete \(with upstream errors\)\x1b\[0m/);
+  assert.match(resultFrame, /\x1b\[31m×\x1b\[0m \x1b\[31mFailed to update 1 upstream skill\(s\):\x1b\[0m/);
+  assert.match(resultFrame, /\x1b\[31mskill\/broken-skill: upstream subpath "skills\/broken-skill" no longer\x1b\[0m/);
+  assert.match(resultFrame, /\x1b\[31mcontains SKILL\.md in /);
+  assert.match(stripAnsi(resultFrame).replace(/\s+/gu, ' '), /no longer contains SKILL\.md/);
+
+  // JSON sync surfaces upstreamErrors in payload and warnings without ANSI codes.
+  const jsonRes = await runSync({ withUpdates: true, json: true });
+  assert.doesNotMatch(jsonRes.text, /\x1b\[/);
+  const jsonPayload = JSON.parse(jsonRes.text);
+  assert.equal(jsonPayload.upstreamErrors.length, 1);
+  assert.match(jsonPayload.upstreamErrors[0], /no longer contains SKILL\.md/);
+  assert.equal(jsonPayload.warnings.length, 1);
+  assert.equal(runGit(['rev-parse', 'HEAD'], { cwd: repo }).stdout.trim(), headBefore);
+  assert.equal(readFileSync(join(repo, 'upstreams.json'), 'utf8'), upstreamsRawBefore);
 });

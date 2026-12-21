@@ -96,5 +96,10 @@ export async function executeSyncWithProgress(syncOpts, onProgress = () => {}) {
     stop() {},
   };
   const res = await runSync({ ...syncOpts, progress });
-  return { text: res.text, status: res.status, exitCode: res.exitCode };
+  return {
+    text: res.text,
+    status: res.status,
+    exitCode: res.exitCode,
+    upstreamErrors: res.upstreamErrors ?? [],
+  };
 }

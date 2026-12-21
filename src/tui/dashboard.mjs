@@ -217,7 +217,7 @@ function formatSyncBadge(state) {
   if (state.counts.locallyDeleted) parts.push(`${state.counts.locallyDeleted} deleted`);
   if (localCount) parts.push(`${localCount} local`);
   if (state.counts.adoptNew) parts.push(`${state.counts.adoptNew} new`);
-  if (state.counts.upstreamUpdates) parts.push(`${state.counts.upstreamUpdates} updates`);
+  if (state.counts.upstreamUpdates) parts.push(`${state.counts.upstreamUpdates} ${plural(state.counts.upstreamUpdates, 'update')}`);
   return parts.join(' · ');
 }
 
@@ -349,7 +349,7 @@ export function computeRecommendation(state) {
     return {
       action: 'sync',
       label: `Sync & pull ${n} upstream ${n === 1 ? 'update' : 'updates'}`,
-      badge: `${n} updates`,
+      badge: `${n} ${plural(n, 'update')}`,
       badgeTone: 'warn',
       description: 'Pull newer upstream skill commits, scan secrets, commit, push, and apply to your AI tools.',
       safetyNote: 'Shows preview and asks confirmation before pulling or pushing.',
@@ -422,7 +422,7 @@ export function renderDashboardHeader(state, version, opts = {}) {
     : `(${state.branch} · local-only)`;
 
   const projCountLabel = state.counts.totalProjectSkills > 0
-    ? `${state.counts.boundProjects} (${state.counts.totalProjectSkills} skills)`
+    ? `${state.counts.boundProjects} (${state.counts.totalProjectSkills} ${plural(state.counts.totalProjectSkills, 'skill')})`
     : String(state.counts.boundProjects);
   const hostLabel = `${state.counts.hostCount} ${plural(state.counts.hostCount, 'host')}`;
   const overview = [
@@ -582,8 +582,8 @@ export function buildDashboardMenuItems(state) {
       value: 'browse',
       label: 'Browse',
       badge: state.counts.totalProjectSkills
-        ? `${state.counts.totalSkills} skills · ${state.counts.totalProjectSkills} proj`
-        : `${state.counts.totalSkills} skills`,
+        ? `${state.counts.totalSkills} ${plural(state.counts.totalSkills, 'skill')} · ${state.counts.totalProjectSkills} proj`
+        : `${state.counts.totalSkills} ${plural(state.counts.totalSkills, 'skill')}`,
       badgeTone: 'muted',
       mode: 'read-only',
       description: 'Search skills & extensions, inspect diffs, check updates, or remove items.',

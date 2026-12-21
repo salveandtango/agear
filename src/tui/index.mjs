@@ -225,7 +225,13 @@ export async function runTui(opts = {}) {
               if (flow.action === 'quit') return { text: '' };
               continue;
             }
-            const v = await outputViewer({ title: 'Sync Complete', content: res.text, tone: res.status === 'conflicts' ? 'warn' : 'ok', io });
+            const hasUpstreamErrors = Boolean(res.upstreamErrors?.length);
+            const v = await outputViewer({
+              title: hasUpstreamErrors ? 'Sync Complete (with upstream errors)' : 'Sync Complete',
+              content: res.text,
+              tone: res.status === 'conflicts' || hasUpstreamErrors ? 'warn' : 'ok',
+              io,
+            });
             if (v.action === 'quit') return { text: '' };
           }
           continue;
@@ -983,7 +989,7 @@ export async function runTui(opts = {}) {
                   value: 'update',
                   label: 'Check upstream updates',
                   ...(freshState.counts.upstreamUpdates
-                    ? { badge: `${freshState.counts.upstreamUpdates} updates`, badgeTone: 'warn' }
+                    ? { badge: `${freshState.counts.upstreamUpdates} ${freshState.counts.upstreamUpdates === 1 ? 'update' : 'updates'}`, badgeTone: 'warn' }
                     : {}),
                   mode: 'read-only',
                   description: 'Check tracked GitHub skill repos for newer commits and pull updates.',
@@ -998,7 +1004,7 @@ export async function runTui(opts = {}) {
                   value: 'doctor',
                   label: 'Health check (doctor)',
                   ...(freshState.totalConflicts
-                    ? { badge: `${freshState.totalConflicts} conflict`, badgeTone: 'err' }
+                    ? { badge: `${freshState.totalConflicts} ${freshState.totalConflicts === 1 ? 'conflict' : 'conflicts'}`, badgeTone: 'err' }
                     : {}),
                   mode: 'read-only',
                   description: 'Inspect runtime, Git/gh auth, AI tools, projects, and secrets.',

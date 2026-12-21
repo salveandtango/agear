@@ -5,7 +5,7 @@ import { AgearError, EXIT_CODES } from './errors.mjs';
 
 export const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/u;
 export const PROJECT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u;
-const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor']);
 
 export const SECRET_RULES = [
   { name: 'private-key', pattern: /-----BEGIN [ A-Z]*PRIVATE KEY-----/u },

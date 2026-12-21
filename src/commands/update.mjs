@@ -613,6 +613,7 @@ export async function runUpdateSkills(args, opts = {}) {
   };
 
   try {
+    let upstreamsChanged = false;
     if (builtinSelected.length > 0) {
       const builtin = getBuiltinAgearSkill();
       for (const [id, meta] of builtinSelected) {
@@ -624,11 +625,11 @@ export async function runUpdateSkills(args, opts = {}) {
         const destDir = target.destDir;
         const exclude = meta.exclude ?? [];
         const beforeHash = existsSync(destDir) ? directoryHash(destDir) : null;
+        const ignoreRelPaths = new Set(exclude);
+        const expectedHash = ignoreRelPaths.size
+          ? directoryHash(builtin.dir, { ignoreRelPaths })
+          : directoryHash(builtin.dir);
         if (opts.check) {
-          const ignoreRelPaths = new Set(exclude);
-          const expectedHash = ignoreRelPaths.size
-            ? directoryHash(builtin.dir, { ignoreRelPaths })
-            : directoryHash(builtin.dir);
           if (beforeHash === expectedHash) {
             upToDate.push(id);
           } else {
@@ -639,8 +640,19 @@ export async function runUpdateSkills(args, opts = {}) {
               to: `v${builtin.version}`,
             });
           }
+        } else if (
+          beforeHash === expectedHash
+          && meta.source === builtin.source
+          && meta.builtin === builtin.id
+          && meta.version === builtin.version
+          && meta.subpath === builtin.subpath
+          && meta.treeHash === expectedHash
+        ) {
+          upToDate.push(id);
         } else {
-          const afterHash = copyUpstreamTree(builtin.dir, destDir, exclude);
+          const afterHash = beforeHash === expectedHash
+            ? beforeHash
+            : copyUpstreamTree(builtin.dir, destDir, exclude);
           upstreams.skills[id] = {
             ...meta,
             source: builtin.source,
@@ -650,6 +662,7 @@ export async function runUpdateSkills(args, opts = {}) {
             treeHash: afterHash,
             updatedAt: new Date().toISOString(),
           };
+          upstreamsChanged = true;
           if (beforeHash === afterHash) {
             upToDate.push(id);
           } else {
@@ -689,11 +702,14 @@ export async function runUpdateSkills(args, opts = {}) {
       errors.push(...res.errors);
       for (const [id, newMeta] of res.skillUpdates) {
         upstreams.skills[id] = newMeta;
+        upstreamsChanged = true;
       }
     }
     if (!opts.check) {
-      progress.update('Saving upstreams.json...');
-      saveUpstreams(cfg.repoPath, upstreams);
+      if (upstreamsChanged) {
+        progress.update('Saving upstreams.json...');
+        saveUpstreams(cfg.repoPath, upstreams);
+      }
       const remaining = getKnownUpstreamUpdates(cfg.repoPath).filter(
         u => !updated.some(done => done.id === u.id) && !upToDate.includes(u.id),
       );

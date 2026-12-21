@@ -48,6 +48,7 @@ async function handleRun(payload) {
         text: res.text,
         status: res.status,
         exitCode: res.exitCode,
+        upstreamErrors: res.upstreamErrors ?? [],
       },
     });
   } catch (err) {
