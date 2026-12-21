@@ -85,7 +85,7 @@ function normalizeProfileEntry(id, raw, scope, sourceFile) {
   };
 }
 
-const FORBIDDEN_PROFILE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_PROFILE_KEYS = new Set(['__proto__', 'constructor']);
 
 export class ProfileMap extends Map {
   constructor(entries = []) {

@@ -47,6 +47,7 @@ import {
   getTerminalWidth,
   icon,
   stripAnsi,
+  stripControlChars,
   style,
   yieldEventLoop,
 } from '../core/ui.mjs';
@@ -293,6 +294,7 @@ export async function runSync(opts = {}) {
   let restoredLocally = [];
   let updatedUpstreams = [];
   let skippedUpstreams = [];
+  let upstreamErrors = [];
   const ownsProgress = !opts.progress;
   const progress = opts.progress ?? createProgress({
     stream: opts.stderr ?? process.stderr,
@@ -307,14 +309,14 @@ export async function runSync(opts = {}) {
       if (!mergeInProgress(repoDir)) {
         const text = opts.json
           ? JSON.stringify(jsonEnvelope({ status: 'noop' }), null, 2)
-          : 'No merge is currently in progress.';
+          : `${icon.info()} ${style.dim('No merge is currently in progress.')}`;
         return { text, status: 'noop', exitCode: EXIT_CODES.OK };
       }
       progress.update('Aborting in-progress merge...');
       mergeAbort(repoDir);
       const text = opts.json
         ? JSON.stringify(jsonEnvelope({ status: 'aborted' }), null, 2)
-        : 'Aborted in-progress merge. Local working tree restored.';
+        : `${icon.warn()} ${style.yellow('Aborted in-progress merge. Local working tree restored.')}`;
       return { text, status: 'aborted', exitCode: EXIT_CODES.OK };
     }
 
@@ -341,7 +343,7 @@ export async function runSync(opts = {}) {
     } else if (opts.continueMerge) {
       const text = opts.json
         ? JSON.stringify(jsonEnvelope({ status: 'noop' }), null, 2)
-        : 'No merge is currently in progress. Run `agear sync` normally.';
+        : `${icon.info()} ${style.dim('No merge is currently in progress. Run')} ${style.cmd('agear sync')} ${style.dim('normally.')}`;
       return { text, status: 'noop', exitCode: EXIT_CODES.OK };
     } else {
       let currentCfg = cfg;
@@ -500,6 +502,7 @@ export async function runSync(opts = {}) {
         });
         updatedUpstreams = upRes.updated ?? [];
         skippedUpstreams = upRes.skippedModified ?? [];
+        upstreamErrors = upRes.errors ?? [];
         if (updatedUpstreams.length > 0) {
           logLines.push(...formatInlineOrBulletList(
             `${icon.ok()} ${style.green(`Updated ${updatedUpstreams.length} upstream skill(s):`)}`,
@@ -517,6 +520,13 @@ export async function runSync(opts = {}) {
             `  ${style.dim('Manual:')}  ${style.cmd(`agear update ${skippedUpstreams[0].id} --force`)} ${style.dim('or')} ${style.cmd(`agear upstream pin ${skippedUpstreams[0].id}`)}`,
             `  ${aiPromptLine('Run agear update -j, merge upstream changes into skippedModified skills, then run agear upstream pin <id> <toCommit> and agear sync -j.')}`,
           );
+        }
+        if (upstreamErrors.length > 0) {
+          logLines.push(...formatInlineOrBulletList(
+            `${icon.err()} ${style.red(`Failed to update ${upstreamErrors.length} upstream skill(s):`)}`,
+            upstreamErrors,
+            { width, limit: 8, inlineMax: 1, bullet: icon.err(), formatItem: e => style.red(stripControlChars(e)) },
+          ));
         }
       }
 
@@ -630,12 +640,14 @@ export async function runSync(opts = {}) {
           restoredLocally: serializeDeletionItems(restoredLocally),
           updatedUpstreams,
           ...(skippedUpstreams.length ? { skippedUpstreams } : {}),
+          ...(upstreamErrors.length ? { upstreamErrors } : {}),
           apply: applyResult?.data ?? null,
           ...(hasApplyConflicts ? { conflicts: applyConflicts } : {}),
         },
         {
           ok: !hasApplyConflicts,
           code: hasApplyConflicts ? 'CONFLICTS_FOUND' : 'OK',
+          ...(upstreamErrors.length ? { warnings: upstreamErrors } : {}),
           nextActions: hasApplyConflicts
             ? applyConflicts.map(c => ({ command: `agear resolve ${c.id} local|repo|-`, reason: `Resolve ${c.kind} conflict` }))
             : [],
@@ -658,6 +670,7 @@ export async function runSync(opts = {}) {
       restoredLocally,
       updatedUpstreams,
       skippedUpstreams,
+      upstreamErrors,
       exitCode,
     };
   } finally {

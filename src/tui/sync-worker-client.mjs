@@ -1,5 +1,6 @@
 import { Worker } from 'node:worker_threads';
 import { runSync } from '../commands/sync.mjs';
+import { isColorEnabled } from '../core/ui.mjs';
 import { prepareSyncPreview } from './sync-preview.mjs';
 
 const WORKER_URL = new URL('./sync-worker.mjs', import.meta.url);
@@ -29,7 +30,12 @@ export function canUseSyncWorker(value) {
  */
 export function runSyncWorkerTask(workerData, onProgress = () => {}) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(WORKER_URL, { workerData });
+    const colorEnabled = typeof workerData?.colorEnabled === 'boolean'
+      ? workerData.colorEnabled
+      : isColorEnabled();
+    const worker = new Worker(WORKER_URL, {
+      workerData: { ...(workerData ?? {}), colorEnabled },
+    });
     let settled = false;
 
     const finish = (fn, value) => {
@@ -90,5 +96,10 @@ export async function executeSyncWithProgress(syncOpts, onProgress = () => {}) {
     stop() {},
   };
   const res = await runSync({ ...syncOpts, progress });
-  return { text: res.text, status: res.status, exitCode: res.exitCode };
+  return {
+    text: res.text,
+    status: res.status,
+    exitCode: res.exitCode,
+    upstreamErrors: res.upstreamErrors ?? [],
+  };
 }

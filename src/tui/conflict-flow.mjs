@@ -8,7 +8,7 @@ import { runSync } from '../commands/sync.mjs';
 import { loadApplied, loadConfig } from '../core/config.mjs';
 import { collectConflicts, resolveConflictById, validateTextResolution } from '../core/conflicts.mjs';
 import { currentBranch, getRemoteUrl, mergeInProgress, runGit } from '../core/git.mjs';
-import { callout, icon, truncateVisible } from '../core/ui.mjs';
+import { callout, icon, section, style, truncateVisible } from '../core/ui.mjs';
 import {
   buildResolvedText,
   detectKeepBothRisks,
@@ -858,11 +858,11 @@ function resolveEntry(ctx, entry) {
 async function previewMergedDiff(ctx, entries) {
   const cfg = loadConfig();
   const res = runDiff([], { includeNextSteps: false });
-  const summaryLines = ['Resolved in this session:'];
+  const summaryLines = [section('Resolved in this session:')];
   for (const entry of entries) {
     const path = displayPath(entry.conflict);
     if (!entry.resolved) {
-      summaryLines.push(`  ! ${path}  unresolved`);
+      summaryLines.push(`  ${icon.warn()} ${style.white(path)}  ${style.yellow('unresolved')}`);
       continue;
     }
     const summary = entry.summary || 'resolved';
@@ -877,9 +877,9 @@ async function previewMergedDiff(ctx, entries) {
       } catch {
         matchesHead = false;
       }
-      summaryLines.push(`  ✓ ${path}  staged (${summary})${matchesHead ? ' · matches HEAD (no diff below)' : ''}`);
+      summaryLines.push(`  ${icon.ok()} ${style.white(path)}  ${style.green(`staged (${summary})`)}${matchesHead ? style.dim(' · matches HEAD (no diff below)') : ''}`);
     } else {
-      summaryLines.push(`  ✓ ${path}  applied (${summary})`);
+      summaryLines.push(`  ${icon.ok()} ${style.white(path)}  ${style.green(`applied (${summary})`)}`);
     }
   }
   let content = summaryLines.join('\n');
@@ -900,9 +900,10 @@ async function finishFlow(ctx) {
   const cfg = loadConfig();
   const merging = mergeInProgress(cfg.repoPath);
   const viewerBack = ctx.backLabel === 'Exit' ? 'Exit' : 'Back to dashboard';
+  const viewerCols = Math.max(24, Math.min((io?.columns || 80) - 4, 140));
 
   if (merging) {
-    const syncOpts = { ...ctx.envOpts, ...ctx.syncDeps };
+    const syncOpts = { columns: viewerCols, ...ctx.envOpts, ...ctx.syncDeps };
     const res = await runTuiTask({
       io,
       title: 'Sync In Progress',
@@ -929,7 +930,6 @@ async function finishFlow(ctx) {
     };
   }
 
-  const viewerCols = Math.max(24, Math.min((io?.columns || 80) - 4, 140));
   const res = await runApply({ adopt: true, migrateLegacy: true, columns: viewerCols, ...ctx.envOpts, ...ctx.syncDeps });
   const ok = !(res.conflicts?.length) && (res.exitCode ?? 0) === 0;
   const exitCode = res.exitCode ?? (ok ? 0 : 2);

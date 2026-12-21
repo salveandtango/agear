@@ -43,13 +43,18 @@ import {
 import { FileSecretStore } from '../src/core/secret-store.mjs';
 import {
   discoverSkillsInClone,
+  getKnownUpstreamUpdates,
+  loadUpstreams,
   normalizeRepoSpec,
   normalizeSubpath,
   resolveCloneSubdir,
   resolveRemoteHead,
   resolveRemoteHeadAsync,
+  saveUpstreams,
+  saveUpstreamUpdateCache,
   shallowClone,
   shallowCloneAsync,
+  upstreamsFile,
 } from '../src/core/upstream.mjs';
 import { copyTreeDereference, discoverHostExtensions } from '../src/hosts/common.mjs';
 import { applyProjects, inspectProjects } from '../src/hosts/projects.mjs';
@@ -247,14 +252,57 @@ test('agear update ignores poisoned upstreams.json keys/projects/subpaths and do
 
 test('IDs, env profiles, and project config keys block traversal and prototype pollution', t => {
   const root = makeTempRoot(t);
+  withIsolatedEnv(t, root);
   const repoDir = join(root, 'repo');
   mkdirSync(repoDir, { recursive: true });
 
-  for (const bad of ['__proto__', 'constructor', 'prototype', '../evil', 'a/b', 'a\\b', '']) {
+  for (const bad of ['__proto__', 'constructor', '../evil', 'a/b', 'a\\b', '']) {
     assert.equal(isValidId(bad), false, `isValidId(${bad})`);
     assert.equal(isValidProjectName(bad), false, `isValidProjectName(${bad})`);
     assert.equal(isValidExtensionId(bad, { allowScoped: true }), false, `isValidExtensionId(${bad})`);
   }
+
+  // Legitimate skill name "prototype" is allowed safely without polluting Object.prototype.
+  assert.equal(isValidId('prototype'), true);
+  assert.equal(isValidProjectName('prototype'), true);
+  assert.equal(isValidExtensionId('prototype', { allowScoped: true }), true);
+  saveUpstreams(repoDir, {
+    skills: {
+      prototype: {
+        source: 'mattpocock/skills',
+        url: 'https://github.com/mattpocock/skills.git',
+        subpath: 'skills/engineering/prototype',
+        commit: '0cf239c800000000000000000000000000000000',
+      },
+    },
+  });
+  const loadedProto = loadUpstreams(repoDir);
+  assert.equal(Object.getPrototypeOf(loadedProto.skills), null);
+  assert.equal(Object.getPrototypeOf(loadedProto.extensions), null);
+  assert.equal(loadedProto.skills.prototype.source, 'mattpocock/skills');
+  assert.equal(({}).prototype, undefined);
+  assert.equal(Object.prototype.polluted, undefined);
+  const protoProfile = upsertSkillEnvProfile(repoDir, 'prototype', ['PROTO_KEY'], { profileId: 'prototype' });
+  assert.equal(protoProfile.profile, 'prototype');
+  assert.equal(({}).prototype, undefined);
+
+  // Poisoned __proto__ / constructor keys in upstreams.json are stripped on load and ignored in cache lookups.
+  writeFileSync(
+    upstreamsFile(repoDir),
+    '{"version":1,"skills":{"__proto__":{"polluted":true,"url":"https://evil.example/r.git"},"constructor":{"url":"https://evil.example/c.git","commit":"11111111"},"prototype":{"source":"mattpocock/skills","url":"https://github.com/mattpocock/skills.git","commit":"0cf239c800000000000000000000000000000000"}}}',
+    'utf8',
+  );
+  saveUpstreamUpdateCache(repoDir, [
+    { id: '__proto__', source: 'evil/p', to: '22222222', toCommit: '22222222' },
+    { id: 'constructor', source: 'evil/c', to: '33333333', toCommit: '33333333' },
+  ]);
+  const sanitized = loadUpstreams(repoDir);
+  assert.equal(Object.getPrototypeOf(sanitized.skills), null);
+  assert.equal(Object.hasOwn(sanitized.skills, '__proto__'), false);
+  assert.equal(Object.hasOwn(sanitized.skills, 'constructor'), false);
+  assert.equal(Object.hasOwn(sanitized.skills, 'prototype'), true);
+  assert.equal(Object.prototype.polluted, undefined);
+  assert.deepEqual(getKnownUpstreamUpdates(repoDir), []);
 
   assert.throws(
     () => upsertSkillEnvProfile(repoDir, 'safe-skill', ['API_KEY'], { profileId: 'constructor' }),

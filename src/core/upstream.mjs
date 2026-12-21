@@ -4,7 +4,29 @@ import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:p
 import { getBuiltinAgearSkill, isBuiltinSkillMeta } from './builtin-skill.mjs';
 import { stateDir, userHome, writeJsonAtomic } from './config.mjs';
 import { createMemoizedGhAuthCheck, redactGitCredentials, runGit, runGitAsync, stripUrlCredentials, validateGitRefName, validateGitRemoteUrl } from './git.mjs';
-import { directoryHash, IGNORED_DIR_NAMES, isValidId } from './safety.mjs';
+import { directoryHash, IGNORED_DIR_NAMES, isValidId, isValidProjectName } from './safety.mjs';
+
+function toSafeMapObject(raw) {
+  const out = Object.create(null);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === '__proto__' || k === 'constructor') continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+export function isValidUpstreamSkillKey(id, meta = null) {
+  if (typeof id !== 'string' || !id) return false;
+  if (meta?.project) {
+    if (!isValidProjectName(meta.project)) return false;
+    const prefix = `project/${meta.project}/`;
+    const skillId = meta.skillId || (id.startsWith(prefix) ? id.slice(prefix.length) : id);
+    return isValidId(skillId);
+  }
+  return isValidId(id);
+}
+
 export function upstreamsFile(repoDir) {
   return join(repoDir, 'upstreams.json');
 }
@@ -12,14 +34,14 @@ export function upstreamsFile(repoDir) {
 export function loadUpstreams(repoDir) {
   const file = upstreamsFile(repoDir);
   if (!existsSync(file)) {
-    return { version: 1, skills: {}, extensions: {} };
+    return { version: 1, skills: Object.create(null), extensions: Object.create(null) };
   }
   try {
     const raw = JSON.parse(readFileSync(file, 'utf8'));
     return {
       version: 1,
-      skills: raw.skills && typeof raw.skills === 'object' ? raw.skills : {},
-      extensions: raw.extensions && typeof raw.extensions === 'object' ? raw.extensions : {},
+      skills: toSafeMapObject(raw.skills),
+      extensions: toSafeMapObject(raw.extensions),
     };
   } catch (error) {
     throw new Error(`Invalid upstreams.json at ${file}: ${error.message}`);
@@ -27,12 +49,16 @@ export function loadUpstreams(repoDir) {
 }
 
 export function saveUpstreams(repoDir, data) {
-  const sortedSkills = Object.fromEntries(
-    Object.entries(data.skills ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  );
-  const sortedExtensions = Object.fromEntries(
-    Object.entries(data.extensions ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  );
+  const sortedSkills = Object.create(null);
+  for (const [k, v] of Object.entries(data.skills ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (k === '__proto__' || k === 'constructor') continue;
+    sortedSkills[k] = v;
+  }
+  const sortedExtensions = Object.create(null);
+  for (const [k, v] of Object.entries(data.extensions ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (k === '__proto__' || k === 'constructor') continue;
+    sortedExtensions[k] = v;
+  }
   const clean = {
     version: 1,
     skills: sortedSkills,
@@ -85,7 +111,7 @@ export async function refreshUpstreamUpdateCache(repoDir, opts = {}) {
     return [];
   }
   const gitEntries = Object.entries(upstreams.skills ?? {})
-    .filter(([, meta]) => meta && !isBuiltinSkillMeta(meta) && meta.url);
+    .filter(([id, meta]) => meta && !meta.archived && !isBuiltinSkillMeta(meta) && meta.url && isValidUpstreamSkillKey(id, meta));
   if (!gitEntries.length) {
     return getKnownUpstreamUpdates(repoDir, { hashCache: opts.hashCache });
   }
@@ -216,8 +242,10 @@ export function getKnownUpstreamUpdates(repoDir, { hashCache = null } = {}) {
       if (cached?.repoDir === repoDir && Array.isArray(cached.available)) {
         for (const item of cached.available) {
           if (!item?.id || seen.has(item.id)) continue;
+          if (!Object.hasOwn(skills, item.id)) continue;
           const meta = skills[item.id];
           if (!meta || meta.archived || isBuiltinSkillMeta(meta)) continue;
+          if (!isValidUpstreamSkillKey(item.id, meta)) continue;
           if (item.toCommit && meta.commit === item.toCommit) continue;
           seen.add(item.id);
           result.push({

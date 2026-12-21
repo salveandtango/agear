@@ -12,7 +12,7 @@ import {
 } from '../core/config.mjs';
 import { isGitRepo } from '../core/git.mjs';
 import { isValidProjectName } from '../core/safety.mjs';
-import { formatInlineOrBulletList, formatSampleList, icon } from '../core/ui.mjs';
+import { formatInlineOrBulletList, formatSampleList, icon, style } from '../core/ui.mjs';
 import {
   applyProjects,
   auditBoundProjects,
@@ -420,7 +420,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         saveApplied({ ...ledger, projects: applied.nextProjects });
         const v = await outputViewer({
           title: `Updated Skill Directories: ${name}`,
-          content: `${tgtOut.text}\n\n${icon.ok()} Projected ${applied.actions.length} action(s).`,
+          content: `${tgtOut.text}\n\n${icon.ok()} ${style.green(`Projected ${applied.actions.length} action(s).`)}`,
           tone: 'ok',
           io,
         });
@@ -491,7 +491,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
       });
       if (ok) {
         const bindOut = runProject(['bind', name, newDir]);
-        const appOut = await runApply({ adopt: true, ...envOpts });
+        const appOut = await runApply({ adopt: true, columns: Math.max(24, Math.min((io?.columns || 80) - 4, 140)), ...envOpts });
         const v = await outputViewer({
           title: `Updated Project Directory: ${name}`,
           content: `${bindOut.text}\n\n${appOut.text}`,
@@ -736,7 +736,7 @@ export async function runProjectsManager({ io, envOpts = {} }) {
         skillDirs: dirPick.rels.join(','),
         import: importable.length > 0,
       });
-      const appOut = await runApply({ adopt: true, ...envOpts });
+      const appOut = await runApply({ adopt: true, columns: Math.max(24, Math.min((io?.columns || 80) - 4, 140)), ...envOpts });
       const v = await outputViewer({
         title: `Project Bound: ${projName}`,
         content: `${bindOut.text}\n\n${appOut.text}`,

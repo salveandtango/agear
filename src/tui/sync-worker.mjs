@@ -1,5 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { runSync } from '../commands/sync.mjs';
+import { setStdoutColorOverride } from '../core/ui.mjs';
 import { prepareSyncPreview } from './sync-preview.mjs';
 
 function serializeError(err) {
@@ -47,6 +48,7 @@ async function handleRun(payload) {
         text: res.text,
         status: res.status,
         exitCode: res.exitCode,
+        upstreamErrors: res.upstreamErrors ?? [],
       },
     });
   } catch (err) {
@@ -54,7 +56,11 @@ async function handleRun(payload) {
   }
 }
 
-const { kind, payload } = workerData ?? {};
+const { kind, payload, colorEnabled } = workerData ?? {};
+
+if (typeof colorEnabled === 'boolean') {
+  setStdoutColorOverride(colorEnabled);
+}
 
 if (kind === 'preview') {
   await handlePreview(payload ?? {});
