@@ -461,7 +461,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
       });
       if (ok) {
         const bindOut = runProject(['bind', name, newDir]);
-        const appOut = runApply({ adopt: true, ...envOpts });
+        const appOut = await runApply({ adopt: true, ...envOpts });
         const v = await outputViewer({
           title: `Updated Project Directory: ${name}`,
           content: `${bindOut.text}\n\n${appOut.text}`,
@@ -702,7 +702,7 @@ export async function runProjectsManager({ io, envOpts = {} }) {
         skillDirs: dirPick.rels.join(','),
         import: importable.length > 0,
       });
-      const appOut = runApply({ adopt: true, ...envOpts });
+      const appOut = await runApply({ adopt: true, ...envOpts });
       const v = await outputViewer({
         title: `Project Bound: ${projName}`,
         content: `${bindOut.text}\n\n${appOut.text}`,

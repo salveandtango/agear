@@ -26,8 +26,8 @@ function indentBlock(text, spaces = 4) {
 
 function formatEmptyDiff(oldLabel, newLabel, note) {
   return [
-    style.bold(`--- ${oldLabel}`),
-    style.bold(`+++ ${newLabel}`),
+    style.white(`--- ${oldLabel}`),
+    style.white(`+++ ${newLabel}`),
     style.dim(note),
   ].join('\n');
 }
@@ -358,7 +358,7 @@ export function runDiff(args = [], opts = {}) {
     for (const entry of matchedRepo) {
       const unitNote = entry.unit !== entry.rel ? `${entry.unit}, ` : '';
       lines.push(
-        `  ${icon.bullet()} ${style.bold(entry.rel)} ${style.dim(`(${unitNote}`)}${formatWorkspaceTag(entry.changeKind)}${style.dim(')')}`,
+        `  ${icon.bullet()} ${style.white(entry.rel)} ${style.dim(`(${unitNote}`)}${formatWorkspaceTag(entry.changeKind)}${style.dim(')')}`,
         entry.diffBody,
       );
     }
@@ -370,7 +370,7 @@ export function runDiff(args = [], opts = {}) {
     lines.push(section(`Bound projects (${countLabel} item(s)):`));
     for (const item of matchedProject) {
       lines.push(
-        `  ${icon.bullet()} ${style.bold(item.unit)} ${formatProjectStatus(item.status)} ${style.dim(`· ${item.localRel}`)}`,
+        `  ${icon.bullet()} ${style.white(item.unit)} ${formatProjectStatus(item.status)} ${style.dim(`· ${item.localRel}`)}`,
         item.diffBody,
       );
     }

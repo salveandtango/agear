@@ -929,7 +929,7 @@ async function finishFlow(ctx) {
     };
   }
 
-  const res = runApply({ adopt: true, migrateLegacy: true, ...ctx.envOpts, ...ctx.syncDeps });
+  const res = await runApply({ adopt: true, migrateLegacy: true, ...ctx.envOpts, ...ctx.syncDeps });
   const ok = !(res.conflicts?.length) && (res.exitCode ?? 0) === 0;
   const exitCode = res.exitCode ?? (ok ? 0 : 2);
   const viewer = await outputViewer({

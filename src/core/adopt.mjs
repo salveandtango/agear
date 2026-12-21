@@ -5,7 +5,7 @@ import { createSecretBlockError, directoryHash, IGNORED_DIR_NAMES, loadAllowSecr
 import { inheritUpstreamsFromLock } from './upstream.mjs';
 import { copyTreeDereference, safeLstat, safeRealpath } from '../hosts/common.mjs';
 import { removeEntrySync, resolveLinkOps } from '../hosts/links.mjs';
-import { auditProjectSkillsInDir, discoverRepoProjects, resolveProjectSkillTargets } from '../hosts/projects.mjs';
+import { auditProjectSkillsInDir, discoverRepoProjectSkillEntries, resolveProjectSkillTargets } from '../hosts/projects.mjs';
 import { adoptDirectoryAsSymlink, auditLocalSkills, normalizeSkillLedger, projectLinkWithFallback } from '../hosts/skills.mjs';
 
 /**
@@ -20,19 +20,23 @@ import { adoptDirectoryAsSymlink, auditLocalSkills, normalizeSkillLedger, projec
  * Skills whose id already exists in the repo are never candidates: identical copies are handled by
  * `apply --adopt` and differing copies stay in the existing conflict flow.
  */
-export function planAdoption(repoDir, cfg, { excludeLabels = null, ledger = null } = {}) {
+export function planAdoption(repoDir, cfg, { excludeLabels = null, ledger = null, repoSkillIds = null, repoProjectSkills = null, hashCache = null } = {}) {
   const ignoredList = cfg.ignoredSkills ?? [];
   const applied = ledger ?? loadApplied();
   const plan = { global: [], projects: [], conflicts: [], skipped: [], ignored: [] };
 
   // ── Global skill targets ──
-  const audit = auditLocalSkills(repoDir, cfg.skillTargets ?? [], { recordedSkills: applied?.skills ?? null });
+  const audit = auditLocalSkills(repoDir, cfg.skillTargets ?? [], {
+    recordedSkills: applied?.skills ?? null,
+    repoSkillIds,
+    hashCache,
+  });
   const byId = new Map();
   for (const u of audit.untrackedSkills) {
     const resolvedPath = safeRealpath(u.path);
     if (!resolvedPath) continue;
     if (!byId.has(u.id)) byId.set(u.id, []);
-    byId.get(u.id).push({ ...u, resolvedPath, treeHash: directoryHash(resolvedPath) });
+    byId.get(u.id).push({ ...u, resolvedPath, treeHash: directoryHash(resolvedPath, { cache: hashCache }) });
   }
   for (const [id, sources] of byId) {
     if (excludeLabels?.has(id)) continue;
@@ -71,12 +75,12 @@ export function planAdoption(repoDir, cfg, { excludeLabels = null, ledger = null
   }
 
   // ── Bound project skill dirs ──
-  const discovered = new Map(discoverRepoProjects(repoDir).map(p => [p.name, p]));
+  const projectSkillsMap = repoProjectSkills ?? discoverRepoProjectSkillEntries(repoDir);
   for (const [name, localDir] of Object.entries(cfg.projects ?? {})) {
     if (!existsSync(localDir) || !safeLstat(localDir)) continue;
     const targetDirs = resolveProjectSkillTargets(localDir, cfg.skillTargets, cfg.projectSkillTargets?.[name]);
-    const repoSkillIds = new Set((discovered.get(name)?.skills ?? []).map(s => s.id));
-    const res = auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds);
+    const repoIds = new Set((projectSkillsMap.get(name) ?? []).map(s => s.id));
+    const res = auditProjectSkillsInDir(localDir, targetDirs, repoIds, { hashCache });
     for (const u of res.untrackedSkills) {
       if (excludeLabels?.has(`project/${name}/${u.id}`)) continue;
       const paths = u.sources.map(s => s.path);

@@ -44,7 +44,7 @@ export function renderMainHelp() {
     ], { indent: '  ', columns }),
     '',
     `${section('Usage:')}`,
-    `  ${style.cmd('agear')} ${style.cyan('<command>')} ${style.dim('[options]')}`,
+    `  ${style.cmd('agear')} ${style.white('<command>')} ${style.dim('[options]')}`,
     `  ${style.cmd('agear')}                        ${style.dim('Launch the interactive TUI dashboard (in a TTY)')}`,
     '',
     section('Core Commands:'),
@@ -75,16 +75,16 @@ export function renderMainHelp() {
     row('--help, -h', 'Show help (works on any subcommand, e.g. `agear add -h`)'),
     '',
     callout('Quick start', [
-      `${style.bold('0. Interactive TUI')}  ${style.dim('(easiest way to manage daily)')}`,
+      `${style.white('0. Interactive TUI')}  ${style.dim('(easiest way to manage daily)')}`,
       `   ${style.cmd('agear')}                       ${style.dim('# open interactive status dashboard')}`,
       '',
-      `${style.bold('1. First machine')}  ${style.dim('(auto-detects AI tools; sync adopts local skills)')}`,
+      `${style.white('1. First machine')}  ${style.dim('(auto-detects AI tools; sync adopts local skills)')}`,
       `   ${style.cmd('agear init <owner/repo>')}`,
       `   ${style.cmd('agear sync')}`,
       '',
-      `${style.bold('2. Other machines')} ${style.dim('(clone, detect AI tools & apply in one command)')}`,
+      `${style.white('2. Other machines')} ${style.dim('(clone, detect AI tools & apply in one command)')}`,
       `   ${style.cmd('agear init <owner/repo>')}`,
-      `${style.bold('3. Daily workflow')} ${style.dim('— paste any skill or project with')} ${style.cmd('agear add <url|path>')}${style.dim(', then run')} ${style.cmd('agear sync')}`,
+      `${style.white('3. Daily workflow')} ${style.dim('— paste any skill or project with')} ${style.cmd('agear add <url|path>')}${style.dim(', then run')} ${style.cmd('agear sync')}`,
     ], 'info'),
   ].join('\n');
 }
@@ -845,7 +845,7 @@ export async function runCliResult(argv, deps = {}) {
       res = await runOnboardWizard({ ...deps, io: deps.tuiIO });
       return { text: res?.text ?? '', exitCode: EXIT_CODES.OK };
     case 'init':
-      res = runInit({
+      res = await runInit({
         remoteUrl: rest[0],
         path: flags.path,
         branch: flags.branch,
@@ -862,7 +862,7 @@ export async function runCliResult(argv, deps = {}) {
       });
       return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
     case 'add':
-      res = runAddSkill(rest, {
+      res = await runAddSkill(rest, {
         subpath: flags.subpath,
         name: flags.name,
         skill: flags.skill,
@@ -947,6 +947,10 @@ export async function runCliResult(argv, deps = {}) {
         checkGhAuth: deps.checkGhAuth,
         cwd: deps.cwd,
         stderr: deps.stderr,
+        columns: deps.columns,
+        progress: deps.progress,
+        onProgress: deps.onProgress,
+        progressEnabled: deps.progressEnabled,
       });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
     case 'diff':
@@ -958,7 +962,7 @@ export async function runCliResult(argv, deps = {}) {
         ? { text: JSON.stringify(jsonEnvelope({ path: res.path }), null, 2), exitCode: EXIT_CODES.OK, data: res }
         : { text: res.text, exitCode: EXIT_CODES.OK, data: res };
     case 'apply':
-      res = runApply({
+      res = await runApply({
         dryRun: flags.dryRun,
         host: flags.host,
         adopt: flags.adopt,

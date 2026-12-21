@@ -213,13 +213,15 @@ test('createProgress renders spinner frames and clears cleanly, and sync/apply e
     columns: 80,
     write(chunk) { chunks.push(chunk); },
   };
-  const prog = createProgress({ stream: fakeStream, enabled: true });
-  prog.update('Step 1...');
+  const prog = createProgress({ stream: fakeStream, enabled: true, intervalMs: 25 });
+  prog.start('Step 1...');
   prog.update('Step 2...');
+  await new Promise(resolve => setTimeout(resolve, 90));
   prog.stop();
   const joined = chunks.join('');
   assert.match(joined, /⠋.*Step 1/);
-  assert.match(joined, /⠙.*Step 2/);
+  assert.match(joined, /⠋.*Step 2/);
+  assert.match(joined, /[⠙⠹⠸⠼]/);
   assert.ok(joined.endsWith('\r\x1b[2K'));
 
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-prog-')));

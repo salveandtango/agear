@@ -12,7 +12,7 @@ import {
   scanDirectoryTreeForSecrets,
   scanFilesForSecrets,
 } from '../core/safety.mjs';
-import { callout, icon, style } from '../core/ui.mjs';
+import { callout, getTerminalWidth, icon, style, wrapTokenList } from '../core/ui.mjs';
 import { applyProjects, importProjectSkills } from '../hosts/projects.mjs';
 import { applySkills, importSkills } from '../hosts/skills.mjs';
 import { inheritUpstreamsFromLock } from '../core/upstream.mjs';
@@ -77,14 +77,16 @@ export function runImport(args, opts = {}) {
         );
       }
       if (ignored.length) {
-        const sample = ignored.slice(0, 5).map(i => `${style.bold(i.name)} ${style.dim(`(${i.reason})`)}`).join(', ');
-        const more = ignored.length > 5 ? style.dim(` (+${ignored.length - 5} more)`) : '';
+        const width = getTerminalWidth({ columns: opts.columns });
+        const shown = ignored.slice(0, 5);
+        const tokens = shown.map((i, idx) => `${style.white(i.name)} ${style.dim(`(${i.reason})`)}${idx < shown.length - 1 ? style.dim(',') : ''}`);
+        if (ignored.length > 5) tokens.push(style.dim(`(+${ignored.length - 5} more)`));
         lines.push(
           '',
           callout(`Ignored ${ignored.length} non-skill / messy entry(s)`, [
-            sample + more,
+            ...wrapTokenList('', tokens, { width: Math.max(20, width - 2), continuationIndent: '' }),
             style.dim(`Only valid skill directories containing SKILL.md are imported into ${repoSkillsDir}/<skill-name>/SKILL.md.`),
-          ], 'warn'),
+          ], 'warn', { width }),
         );
       }
       const findings = [];
@@ -130,14 +132,16 @@ export function runImport(args, opts = {}) {
       lines.push(`  ${style.dim(`Skipped ${skipped.length} skill(s):`)} ${skipped.slice(0, 5).map(s => `${s.id} (${s.reason})`).join(', ')}${skipped.length > 5 ? ', ...' : ''}`);
     }
     if (ignored.length) {
-      const sample = ignored.slice(0, 5).map(i => `${style.bold(i.name)} ${style.dim(`(${i.reason})`)}`).join(', ');
-      const more = ignored.length > 5 ? style.dim(` (+${ignored.length - 5} more)`) : '';
+      const width = getTerminalWidth({ columns: opts.columns });
+      const shown = ignored.slice(0, 5);
+      const tokens = shown.map((i, idx) => `${style.white(i.name)} ${style.dim(`(${i.reason})`)}${idx < shown.length - 1 ? style.dim(',') : ''}`);
+      if (ignored.length > 5) tokens.push(style.dim(`(+${ignored.length - 5} more)`));
       lines.push(
         '',
         callout(`Ignored ${ignored.length} non-skill / messy entry(s)`, [
-          sample + more,
+          ...wrapTokenList('', tokens, { width: Math.max(20, width - 2), continuationIndent: '' }),
           style.dim(`Only valid skill directories containing SKILL.md are imported. To include any of these, organize them into ${repoSkillsDir}/<skill-name>/SKILL.md.`),
-        ], 'warn')
+        ], 'warn', { width })
       );
     }
     // Scan imported skill directories physically so .gitignore never hides .env or key files.

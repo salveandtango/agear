@@ -64,7 +64,46 @@ function hasSymlinkedIntermediateDir(rootDir, relPath) {
   return false;
 }
 
-export function discoverRepoProjects(repoDir) {
+/**
+ * Lightweight list of repo project names and paths without hashing contents.
+ */
+export function discoverRepoProjectNames(repoDir) {
+  const base = join(repoDir, 'projects');
+  if (!existsSync(base)) return [];
+  const projects = [];
+  for (const name of readdirSync(base).sort()) {
+    if (name.startsWith('.') || !isValidProjectName(name)) continue;
+    const dir = join(base, name);
+    const stat = safeLstat(dir);
+    if (!stat || !stat.isDirectory()) continue;
+    projects.push({ name, path: realpathSync(dir) });
+  }
+  return projects;
+}
+
+/**
+ * Lightweight map of project name -> `[{ id, path }]` for repo project skills (no hashing).
+ */
+export function discoverRepoProjectSkillEntries(repoDir) {
+  const map = new Map();
+  for (const { name, path: dir } of discoverRepoProjectNames(repoDir)) {
+    const skillsDir = join(dir, 'skills');
+    const skills = [];
+    if (existsSync(skillsDir)) {
+      for (const s of readdirSync(skillsDir).sort()) {
+        if (s.startsWith('.') || !isValidId(s)) continue;
+        const sdir = join(skillsDir, s);
+        if (safeLstat(sdir)?.isDirectory() && existsSync(join(sdir, 'SKILL.md'))) {
+          skills.push({ id: s, path: realpathSync(sdir) });
+        }
+      }
+    }
+    map.set(name, skills);
+  }
+  return map;
+}
+
+export function discoverRepoProjects(repoDir, { hashCache = null } = {}) {
   const base = join(repoDir, 'projects');
   if (!existsSync(base)) return [];
   const projects = [];
@@ -81,7 +120,7 @@ export function discoverRepoProjects(repoDir) {
         if (s.startsWith('.') || !isValidId(s)) continue;
         const sdir = join(skillsDir, s);
         if (safeLstat(sdir)?.isDirectory() && existsSync(join(sdir, 'SKILL.md'))) {
-          skills.push({ id: s, path: realpathSync(sdir), treeHash: directoryHash(sdir) });
+          skills.push({ id: s, path: realpathSync(sdir), treeHash: directoryHash(sdir, { cache: hashCache }) });
         }
       }
     }
@@ -97,7 +136,7 @@ export function discoverRepoProjects(repoDir) {
         if (st.isFile()) {
           ompExtensions.push({ name: entry, kind: 'file', path: realpathSync(full), hash: fileHash(full) });
         } else if (st.isDirectory()) {
-          ompExtensions.push({ name: entry, kind: 'dir', path: realpathSync(full), hash: directoryHash(full) });
+          ompExtensions.push({ name: entry, kind: 'dir', path: realpathSync(full), hash: directoryHash(full, { cache: hashCache }) });
         }
       }
     }
@@ -135,7 +174,7 @@ export function discoverRepoProjects(repoDir) {
  * Inspect an in-workspace managed copy (used so tools like antigravity-cli that reject
  * symlinks escaping workspace root can load project skills and AGENTS.md natively).
  */
-function inspectManagedCopy(destPath, sourcePath, sourceKind, expectedHash, recorded) {
+function inspectManagedCopy(destPath, sourcePath, sourceKind, expectedHash, recorded, hashCache = null) {
   const stat = safeLstat(destPath);
   if (!stat) return { status: 'needs-copy' };
 
@@ -149,7 +188,7 @@ function inspectManagedCopy(destPath, sourcePath, sourceKind, expectedHash, reco
     if (targetStat) {
       const same = sourceKind === 'file'
         ? (targetStat.isFile() && fileHash(resolved) === expectedHash)
-        : (targetStat.isDirectory() && directoryHash(resolved) === expectedHash);
+        : (targetStat.isDirectory() && directoryHash(resolved, { cache: hashCache }) === expectedHash);
       if (same) return { status: 'adoptable-symlink', currentTarget: raw };
     }
     return { status: 'unmanaged-conflict', currentTarget: raw };
@@ -158,7 +197,7 @@ function inspectManagedCopy(destPath, sourcePath, sourceKind, expectedHash, reco
   const validType = sourceKind === 'file' ? stat.isFile() : stat.isDirectory();
   if (!validType) return { status: 'unmanaged-conflict' };
 
-  const localHash = sourceKind === 'file' ? fileHash(destPath) : directoryHash(destPath);
+  const localHash = sourceKind === 'file' ? fileHash(destPath) : directoryHash(destPath, { cache: hashCache });
   if (localHash === expectedHash) {
     return { status: recorded?.hash === expectedHash ? 'synced' : 'adoptable' };
   }
@@ -429,7 +468,7 @@ export function ensureRepoProjectSkillsDir(repoDir, projectName) {
 /**
  * Audit a project's local skill directories for valid untracked skills and invalid/messy entries.
  */
-export function auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds = new Set()) {
+export function auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds = new Set(), { hashCache = null } = {}) {
   const byId = new Map();
   const invalidEntries = [];
   const seenDirs = new Set();
@@ -501,7 +540,7 @@ export function auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds = new
         resolvedPath = safeRealpath(entryPath) ?? entryPath;
       }
 
-      const treeHash = directoryHash(resolvedPath);
+      const treeHash = directoryHash(resolvedPath, { cache: hashCache });
       const sourceMeta = {
         path: entryPath,
         resolvedPath,
@@ -542,8 +581,8 @@ export function auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds = new
 /**
  * Audit all bound local project directories for untracked skills and invalid entries.
  */
-export function auditBoundProjects(repoDir, config) {
-  const discovered = new Map(discoverRepoProjects(repoDir).map(p => [p.name, p]));
+export function auditBoundProjects(repoDir, config, { repoProjectSkills = null, hashCache = null } = {}) {
+  const projectSkillsMap = repoProjectSkills ?? discoverRepoProjectSkillEntries(repoDir);
   const bindings = config.projects ?? {};
   const byProject = {};
   const untrackedSkills = [];
@@ -562,8 +601,8 @@ export function auditBoundProjects(repoDir, config) {
       continue;
     }
     const targetDirs = resolveProjectSkillTargets(localDir, config.skillTargets, config.projectSkillTargets?.[name]);
-    const repoSkillIds = new Set((discovered.get(name)?.skills ?? []).map(s => s.id));
-    const raw = auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds);
+    const repoSkillIds = new Set((projectSkillsMap.get(name) ?? []).map(s => s.id));
+    const raw = auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds, { hashCache });
     const ignored = raw.untrackedSkills.filter(u => isSkillIgnored(config.ignoredSkills, { id: u.id, project: name }));
     const res = {
       ...raw,
@@ -705,8 +744,8 @@ function cleanupExternalSkillsJson(localDir, dryRun, repoDir = null) {
   }
 }
 
-export function inspectProjects(repoDir, config, ledger) {
-  const discovered = new Map(discoverRepoProjects(repoDir).map(p => [p.name, p]));
+export function inspectProjects(repoDir, config, ledger, { repoProjects = null, hashCache = null } = {}) {
+  const discovered = new Map((repoProjects ?? discoverRepoProjects(repoDir, { hashCache })).map(p => [p.name, p]));
   const bindings = config.projects ?? {};
   const reports = [];
 
@@ -748,7 +787,7 @@ export function inspectProjects(repoDir, config, ledger) {
       } else {
         for (const s of project.skills) {
           const destPath = join(targetBase, s.id);
-          const check = inspectManagedCopy(destPath, s.path, 'dir', s.treeHash, rec.skills?.[`${targetBase}:${s.id}`]);
+          const check = inspectManagedCopy(destPath, s.path, 'dir', s.treeHash, rec.skills?.[`${targetBase}:${s.id}`], hashCache);
           items.push({
             kind: 'project-skill',
             id: s.id,
@@ -767,7 +806,7 @@ export function inspectProjects(repoDir, config, ledger) {
           if (!isValidId(id) || project.skills.some(s => s.id === id)) continue;
           const destPath = join(targetBase, id);
           const st = safeLstat(destPath);
-          if (st && (st.isSymbolicLink() || (st.isDirectory() && directoryHash(destPath) === saved.hash))) {
+          if (st && (st.isSymbolicLink() || (st.isDirectory() && directoryHash(destPath, { cache: hashCache }) === saved.hash))) {
             items.push({ kind: 'project-skill', id, targetBase, destPath, status: 'stale-removed' });
           }
         }
@@ -779,7 +818,7 @@ export function inspectProjects(repoDir, config, ledger) {
       const destPath = join(localDir, '.omp', 'extensions', ext.name);
       const check = hasSymlinkedIntermediateDir(localDir, extRel)
         ? { status: 'unmanaged-conflict' }
-        : inspectManagedCopy(destPath, ext.path, ext.kind, ext.hash, rec.ompExtensions?.[ext.name]);
+        : inspectManagedCopy(destPath, ext.path, ext.kind, ext.hash, rec.ompExtensions?.[ext.name], hashCache);
       items.push({
         kind: 'project-omp-ext',
         id: ext.name,
@@ -796,7 +835,7 @@ export function inspectProjects(repoDir, config, ledger) {
       if (hasSymlinkedIntermediateDir(localDir, `.omp/extensions/${extName}`)) continue;
       const destPath = join(localDir, '.omp', 'extensions', extName);
       const st = safeLstat(destPath);
-      if (st && (st.isSymbolicLink() || (st.isFile() && fileHash(destPath) === saved.hash) || (st.isDirectory() && directoryHash(destPath) === saved.hash))) {
+      if (st && (st.isSymbolicLink() || (st.isFile() && fileHash(destPath) === saved.hash) || (st.isDirectory() && directoryHash(destPath, { cache: hashCache }) === saved.hash))) {
         items.push({ kind: 'project-omp-ext', id: extName, destPath, status: 'stale-removed' });
       }
     }

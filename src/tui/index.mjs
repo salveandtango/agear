@@ -125,7 +125,7 @@ export async function runTui(opts = {}) {
         }
 
         if (action === 'inspect-conflicts') {
-          const res = runApply({ dryRun: true, ...envOpts });
+          const res = await runApply({ dryRun: true, ...envOpts });
           const v = await outputViewer({ title: 'Unmanaged Conflicts Preview (Read-Only)', content: res.text, tone: 'warn', io });
           if (v.action === 'quit') return { text: '' };
           continue;
@@ -231,7 +231,7 @@ export async function runTui(opts = {}) {
 
         if (action === 'apply') {
           const useAdopt = state.hasAdoptOrLegacy;
-          const dryRes = runApply({
+          const dryRes = await runApply({
             dryRun: true,
             adopt: useAdopt,
             migrateLegacy: useAdopt,
@@ -252,7 +252,7 @@ export async function runTui(opts = {}) {
             io,
           });
           if (ok) {
-            const res = runApply({ adopt: useAdopt, migrateLegacy: useAdopt, ...envOpts });
+            const res = await runApply({ adopt: useAdopt, migrateLegacy: useAdopt, ...envOpts });
             const v = await outputViewer({ title: 'Apply Result', content: res.text, tone: 'ok', io });
             if (v.action === 'quit') return { text: '' };
           }
@@ -340,7 +340,7 @@ export async function runTui(opts = {}) {
           });
           if (ok) {
             io.render(`  ${t.heading('Adding...')}\n\n  ${t.muted(isBuiltin ? 'Copying built-in agear skill...' : `Processing ${rawInput}...`)}`);
-            const res = runAddSkill([rawInput], { ...envOpts });
+            const res = await runAddSkill([rawInput], { ...envOpts });
             const v = await outputViewer({ title: 'Added', content: res.text, tone: 'ok', io });
             if (v.action === 'quit') return { text: '' };
           }
@@ -1054,7 +1054,7 @@ export async function runTui(opts = {}) {
                     skillTargets: derived.skillTargets,
                     hosts: derived.hosts,
                   });
-                  const applied = runApply({ ...envOpts });
+                  const applied = await runApply({ ...envOpts });
                   const v = await outputViewer({ title: 'AI Tools Updated', content: applied.text, tone: 'ok', io });
                   if (v.action === 'quit') return { text: '' };
                 }

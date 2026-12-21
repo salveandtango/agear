@@ -11,9 +11,10 @@ import {
   aheadBehind,
   commit,
   conflictFiles,
+  createMemoizedGhAuthCheck,
   currentBranch,
   dirtyPaths,
-  fetchRemote,
+  fetchRemoteAsync,
   getRemoteUrl,
   hasHead,
   isGitRepo,
@@ -22,8 +23,8 @@ import {
   mergeAbort,
   mergeCommit,
   mergeInProgress,
-  mergeRef,
-  pushBranch,
+  mergeRefAsync,
+  pushBranchAsync,
   readConflictStages,
   readGitBlob,
   remoteRefExists,
@@ -37,7 +38,17 @@ import {
   scanBufferForSecrets,
   scanFilesForSecrets,
 } from '../core/safety.mjs';
-import { aiPromptLine, callout, createProgress, formatSampleList, icon, stripAnsi, style } from '../core/ui.mjs';
+import {
+  aiPromptLine,
+  callout,
+  createProgress,
+  formatSampleList,
+  getTerminalWidth,
+  icon,
+  stripAnsi,
+  style,
+  yieldEventLoop,
+} from '../core/ui.mjs';
 import { harvestProjects } from '../hosts/projects.mjs';
 import { runApply } from './apply.mjs';
 import { groupPathsByUnit } from './status.mjs';
@@ -138,7 +149,7 @@ function formatAdoptLines(adoptResult) {
   if (!adoptResult) return lines;
   if (adoptResult.adopted.length) {
     const items = formatSampleList(adoptResult.adopted, 6, adoptionLabel);
-    lines.push(`${icon.ok()} ${style.green(`Adopted ${adoptResult.adopted.length} new skill(s):`)} ${style.bold(items)}`);
+    lines.push(`${icon.ok()} ${style.green(`Adopted ${adoptResult.adopted.length} new skill(s):`)} ${style.white(items)}`);
   }
   if (adoptResult.upstreams.length) {
     lines.push(`  ${style.dim('Tracked upstream from ~/.agents/.skill-lock.json:')} ${formatSampleList(adoptResult.upstreams, 4, u => `${u.id} (${u.source})`)}`);
@@ -155,11 +166,11 @@ function formatAdoptLines(adoptResult) {
     lines.push(`${icon.warn()} ${style.yellow(`Not adopted — different local copies of the same skill (${adoptResult.conflicts.length}):`)} ${items}`);
     for (const c of adoptResult.conflicts.slice(0, 3)) {
       if (c.paths?.length) {
-        lines.push(`  ${style.dim('-')} ${style.bold(adoptionLabel(c))}: ${style.dim(c.paths.join(' vs '))}`);
+        lines.push(`  ${style.dim('-')} ${style.white(adoptionLabel(c))}: ${style.dim(c.paths.join(' vs '))}`);
       }
     }
     lines.push(
-      `  ${style.bold('Manual:')}  Make the copies identical (or delete one), or hide them with ${style.cmd('agear ignore <id>')}`,
+      `  ${style.dim('Manual:')}  Make the copies identical (or delete one), or hide them with ${style.cmd('agear ignore <id>')}`,
       `  ${aiPromptLine('Run agear status --no-fetch -j, merge adopt_conflicts so local copies match, then run agear sync -j.')}`,
     );
   }
@@ -224,13 +235,14 @@ function formatConflictPauseResult(cfg, conflicts, logLines, { autoStaged = [], 
     };
   }
 
+  const width = getTerminalWidth();
   logLines.push(
-    `${icon.err()} ${style.boldRed(`Unresolved conflicts remain (${serialized.length}):`)} ${serialized.map(c => c.file).join(', ')}`,
+    `${icon.err()} ${style.red(`Unresolved conflicts remain (${serialized.length}):`)} ${serialized.map(c => c.file).join(', ')}`,
     '',
     callout('Next steps', [
-      `${style.bold('Manual:')}  ${style.cmd(`agear resolve ${serialized[0]?.id ?? '<id>'} local | repo | <file>`)} ${style.dim('(or edit files and run')} ${style.cmd('agear sync')}${style.dim('; cancel with')} ${style.cmd('agear sync --abort')}${style.dim(')')}`,
+      `${style.dim('Manual:')}  ${style.cmd(`agear resolve ${serialized[0]?.id ?? '<id>'} local | repo | <file>`)} ${style.dim('(or edit files and run')} ${style.cmd('agear sync')}${style.dim('; cancel with')} ${style.cmd('agear sync --abort')}${style.dim(')')}`,
       aiPromptLine('Run agear resolve -j, merge the conflicting changes, then run agear sync -j.'),
-    ], 'warn'),
+    ], 'warn', { width }),
   );
   return {
     text: logLines.join('\n'),
@@ -261,9 +273,12 @@ export async function runSync(opts = {}) {
   let skippedUpstreams = [];
   const ownsProgress = !opts.progress;
   const progress = opts.progress ?? createProgress({
+    stream: opts.stderr ?? process.stderr,
     onUpdate: opts.onProgress,
-    enabled: opts.json ? false : undefined,
+    enabled: opts.json ? false : opts.progressEnabled,
   });
+  const width = getTerminalWidth({ columns: opts.columns });
+  const checkGhAuthAsync = createMemoizedGhAuthCheck({ checkGhAuth: opts.checkGhAuth, env: opts.env });
 
   try {
     if (opts.abort) {
@@ -364,14 +379,14 @@ export async function runSync(opts = {}) {
           }
           const labels = formatSampleList(deletedItems, 8, deletionLabel);
           const text = [
-            `${icon.warn()} ${style.boldYellow(`Locally deleted skill(s) detected (${deletedItems.length}):`)} ${style.bold(labels)}`,
-            ...deletedItems.slice(0, 8).map(i => `  ${style.dim('-')} ${style.bold(deletionLabel(i))} ${style.dim(`(removed from ${i.deletedFrom.join(', ')})`)}`),
+            `${icon.warn()} ${style.yellow(`Locally deleted skill(s) detected (${deletedItems.length}):`)} ${style.white(labels)}`,
+            ...deletedItems.slice(0, 8).map(i => `  ${style.dim('-')} ${style.white(deletionLabel(i))} ${style.dim(`(removed from ${i.deletedFrom.join(', ')})`)}`),
             '',
             callout('Confirm before syncing', [
-              `${style.bold('Manual:')}  ${style.cmd('agear sync --delete-removed')}   ${style.dim('Remove from repo and propagate deletion to other machines')}`,
+              `${style.dim('Manual:')}  ${style.cmd('agear sync --delete-removed')}   ${style.dim('Remove from repo and propagate deletion to other machines')}`,
               `         ${style.cmd('agear sync --restore-removed')}  ${style.dim('Keep in repo and restore local links/copies')}`,
               aiPromptLine('Run agear status --no-fetch -j, review locallyDeleted with me, then run agear sync --delete-removed -j or --restore-removed -j.'),
-            ], 'warn'),
+            ], 'warn', { width }),
           ].join('\n');
           return {
             text,
@@ -406,18 +421,19 @@ export async function runSync(opts = {}) {
             }
           }
           const labels = formatSampleList(deletedFromRepo, 6, deletionLabel);
-          logLines.push(`${icon.ok()} ${style.green(`Removed ${deletedFromRepo.length} locally deleted skill(s) from repo:`)} ${style.bold(labels)}`);
+          logLines.push(`${icon.ok()} ${style.green(`Removed ${deletedFromRepo.length} locally deleted skill(s) from repo:`)} ${style.white(labels)}`);
         }
         if (toRestore.length > 0) {
           restoredLocally = toRestore;
           const labels = formatSampleList(restoredLocally, 6, deletionLabel);
-          logLines.push(`${icon.info()} ${style.cyan(`Restoring ${restoredLocally.length} locally deleted skill(s):`)} ${style.bold(labels)}`);
+          logLines.push(`${icon.info()} ${style.yellow(`Restoring ${restoredLocally.length} locally deleted skill(s):`)} ${style.white(labels)}`);
         }
       }
 
       // 0b. Adopt new skills dropped into managed dirs (global skillTargets + bound project skill dirs)
       if (!opts.noAdoptNew) {
         progress.update('Checking managed skill directories for new skills...');
+        await yieldEventLoop();
         adoptResult = adoptNewSkills(repoDir, currentCfg, loadApplied(), {
           lockFile: opts.skillLockFile,
           excludeLabels: deletedThisRun,
@@ -432,7 +448,7 @@ export async function runSync(opts = {}) {
         if (harvested.length > 0) {
           pendingProjectsLedger = nextProjects;
           const items = formatSampleList(harvested, 4, h => `project/${h.project}/${h.id}`);
-          logLines.push(`${icon.ok()} ${style.green('Harvested local project edits:')} ${style.bold(items)}`);
+          logLines.push(`${icon.ok()} ${style.green('Harvested local project edits:')} ${style.white(items)}`);
         }
       }
 
@@ -451,13 +467,13 @@ export async function runSync(opts = {}) {
         skippedUpstreams = upRes.skippedModified ?? [];
         if (updatedUpstreams.length > 0) {
           const labels = formatSampleList(updatedUpstreams, 6, u => u.id);
-          logLines.push(`${icon.ok()} ${style.green(`Updated ${updatedUpstreams.length} upstream skill(s):`)} ${style.bold(labels)}`);
+          logLines.push(`${icon.ok()} ${style.green(`Updated ${updatedUpstreams.length} upstream skill(s):`)} ${style.white(labels)}`);
         }
         if (skippedUpstreams.length > 0) {
           const labels = formatSampleList(skippedUpstreams, 6, u => u.id);
           logLines.push(
-            `${icon.warn()} ${style.yellow(`Skipped ${skippedUpstreams.length} customized upstream skill(s) (protected):`)} ${style.bold(labels)}`,
-            `  ${style.bold('Manual:')}  ${style.cmd(`agear update ${skippedUpstreams[0].id} --force`)} ${style.dim('or')} ${style.cmd(`agear upstream pin ${skippedUpstreams[0].id}`)}`,
+            `${icon.warn()} ${style.yellow(`Skipped ${skippedUpstreams.length} customized upstream skill(s) (protected):`)} ${style.white(labels)}`,
+            `  ${style.dim('Manual:')}  ${style.cmd(`agear update ${skippedUpstreams[0].id} --force`)} ${style.dim('or')} ${style.cmd(`agear upstream pin ${skippedUpstreams[0].id}`)}`,
             `  ${aiPromptLine('Run agear update -j, merge upstream changes into skippedModified skills, then run agear upstream pin <id> <toCommit> and agear sync -j.')}`,
           );
         }
@@ -465,9 +481,11 @@ export async function runSync(opts = {}) {
 
       // 1. Scan & commit local edits
       progress.update('Checking local workspace changes...');
+      await yieldEventLoop();
       const localDirty = dirtyPaths(repoDir);
       if (localDirty.length > 0) {
         progress.update(`Scanning ${localDirty.length} changed file(s) for secrets...`);
+        await yieldEventLoop();
         assertNoSecrets(repoDir, localDirty);
         progress.update('Committing local changes...');
         stageAll(repoDir);
@@ -475,7 +493,7 @@ export async function runSync(opts = {}) {
         const summary = formatSampleList(units, 4);
         const message = opts.message || `sync(${hostname()}): update ${summary}`;
         commit(repoDir, message);
-        logLines.push(`${icon.ok()} ${style.green('Committed local changes:')} ${style.bold(summary)}`);
+        logLines.push(`${icon.ok()} ${style.green('Committed local changes:')} ${style.white(summary)}`);
       }
       if (pendingProjectsLedger) {
         const latestLedger = loadApplied();
@@ -485,12 +503,12 @@ export async function runSync(opts = {}) {
       // 2. Fetch & merge remote
       if (remoteUrl) {
         progress.update(`Fetching from ${remoteName}...`);
-        fetchRemote(repoDir, remoteName, { env: opts.env, checkGhAuth: opts.checkGhAuth });
+        await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync });
         if (remoteRefExists(repoDir, remoteName, branch)) {
           const counts = aheadBehind(repoDir, remoteName, branch);
           if (!hasHead(repoDir) || counts.behind > 0) {
             progress.update(`Merging ${remoteName}/${branch}...`);
-            const merged = mergeRef(repoDir, `${remoteName}/${branch}`);
+            const merged = await mergeRefAsync(repoDir, `${remoteName}/${branch}`, { env: opts.env });
             if (merged.ok) {
               if (!merged.upToDate) {
                 logLines.push(merged.fastForward
@@ -498,7 +516,7 @@ export async function runSync(opts = {}) {
                   : `${icon.ok()} ${style.green(`Auto-merged ${remoteName}/${branch} without conflicts.`)}`);
               }
             } else {
-              logLines.push(`${icon.warn()} ${style.boldYellow(`Merge conflicts detected in ${merged.conflicts.length} file(s):`)} ${merged.conflicts.join(', ')}`);
+              logLines.push(`${icon.warn()} ${style.yellow(`Merge conflicts detected in ${merged.conflicts.length} file(s):`)} ${merged.conflicts.join(', ')}`);
               const conflicts = collectConflicts(cfg, loadApplied());
               return formatConflictPauseResult(cfg, conflicts, logLines, { json: Boolean(opts.json), adoptResult });
             }
@@ -513,9 +531,10 @@ export async function runSync(opts = {}) {
       const counts = hasRemote ? aheadBehind(repoDir, remoteName, branch) : { ahead: 1, behind: 0 };
       if (!hasRemote || counts.ahead > 0) {
         progress.update('Scanning outgoing commits for secrets...');
+        await yieldEventLoop();
         assertGitBlobsHaveNoSecrets(repoDir, 'HEAD', listUnpushedPaths(repoDir, remoteName, branch, { env: opts.env }));
         progress.update(`Pushing ${branch} to ${remoteName}...`);
-        pushBranch(repoDir, remoteName, branch, { env: opts.env, checkGhAuth: opts.checkGhAuth });
+        await pushBranchAsync(repoDir, remoteName, branch, { env: opts.env, checkGhAuth: checkGhAuthAsync });
         logLines.push(`${icon.ok()} ${style.green(`Pushed ${branch} to ${remoteName}.`)}`);
       }
     } else if (!remoteUrl) {
@@ -529,7 +548,7 @@ export async function runSync(opts = {}) {
     // 4. Declarative apply
     let applyResult = null;
     if (!opts.noApply) {
-      applyResult = runApply({
+      applyResult = await runApply({
         migrateLegacy: opts.noMigrateLegacy ? false : (opts.migrateLegacy ?? true),
         adopt: opts.noAdopt ? false : (opts.adopt ?? true),
         host: opts.host,
@@ -538,6 +557,7 @@ export async function runSync(opts = {}) {
         env: opts.env,
         secretsFile: opts.secretsFile,
         checkGhAuth: opts.checkGhAuth,
+        columns: opts.columns,
         json: Boolean(opts.json),
       });
       if (!opts.json) {

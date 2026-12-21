@@ -282,7 +282,7 @@ test('agear diff respects FORCE_COLOR=1 and NO_COLOR uniformly across unified di
   assert.equal(colored.status, 0, colored.stderr);
   assert.match(colored.stdout, /\x1b\[32m\+# New\x1b\[0m/);
   assert.match(colored.stdout, /\x1b\[31m-# Old\x1b\[0m/);
-  assert.match(colored.stdout, /\x1b\[36m@@/);
+  assert.match(colored.stdout, /\x1b\[33m@@/);
 
   const plain = spawnSync(process.execPath, [BIN_PATH, 'diff'], {
     encoding: 'utf8',

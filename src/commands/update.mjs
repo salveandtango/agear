@@ -14,7 +14,7 @@ import {
   scanDirectoryTreeForSecrets,
   scanFilesForSecrets,
 } from '../core/safety.mjs';
-import { aiPromptLine, callout, createProgress, formatSampleList, icon, section, stripControlChars, style } from '../core/ui.mjs';
+import { aiPromptLine, callout, createProgress, createYielder, formatSampleList, icon, section, stripControlChars, style } from '../core/ui.mjs';
 import {
   copyUpstreamTree,
   discoverSkillsInClone,
@@ -131,6 +131,7 @@ async function processUpstreamGroup(group, index, { cfg, check, overwrite = fals
   }
 
   try {
+    const maybeYield = createYielder(25);
     for (const [id, meta] of group.items) {
       const target = resolveSafeUpstreamDest(cfg.repoPath, id, meta);
       if (!target) {
@@ -168,6 +169,7 @@ async function processUpstreamGroup(group, index, { cfg, check, overwrite = fals
             updatedAt: new Date().toISOString(),
           }]);
           result.upToDate.push(id);
+          await maybeYield();
           continue;
         }
         result.skippedModified.push({
@@ -181,6 +183,7 @@ async function processUpstreamGroup(group, index, { cfg, check, overwrite = fals
           toCommit: cloned.commit,
           repoPath: destDir,
         });
+        await maybeYield();
         continue;
       }
       const afterHash = copyUpstreamTree(srcDir, destDir, exclude);
@@ -195,6 +198,7 @@ async function processUpstreamGroup(group, index, { cfg, check, overwrite = fals
       } else {
         result.updated.push({ id, source: group.source, commit: cloned.commit.slice(0, 8) });
       }
+      await maybeYield();
     }
   } finally {
     cloned.cleanup();
@@ -203,7 +207,7 @@ async function processUpstreamGroup(group, index, { cfg, check, overwrite = fals
   return result;
 }
 
-function finalizeAddedSkills({ cfg, upstreams, added, sourceLabel, versionTag, itemDetail, opts, progress, project = null }) {
+async function finalizeAddedSkills({ cfg, upstreams, added, sourceLabel, versionTag, itemDetail, opts, progress, project = null }) {
   if (upstreams) saveUpstreams(cfg.repoPath, upstreams);
 
   progress.update('Scanning added skill(s) for secrets...');
@@ -216,17 +220,17 @@ function finalizeAddedSkills({ cfg, upstreams, added, sourceLabel, versionTag, i
 
   const safeSource = stripControlChars(sourceLabel);
   const lines = [
-    `${icon.ok()} ${style.bold(`Added ${added.length} skill(s)`)} ${project ? `${style.dim('to project')} ${style.bold(project)} ` : ''}${style.dim('from')} ${style.cyan(safeSource)}${versionTag ? ` ${style.dim(`(${versionTag})`)}` : ''}:`,
-    ...added.map(a => `  ${icon.bullet()} ${style.bold(project ? `project/${project}/${a.id}` : `skill/${a.id}`)} ${style.dim(`(${itemDetail(a)})`)}`),
+    `${icon.ok()} ${style.white(`Added ${added.length} skill(s)`)} ${project ? `${style.dim('to project')} ${style.white(project)} ` : ''}${style.dim('from')} ${style.white(safeSource)}${versionTag ? ` ${style.dim(`(${versionTag})`)}` : ''}:`,
+    ...added.map(a => `  ${icon.bullet()} ${style.white(project ? `project/${project}/${a.id}` : `skill/${a.id}`)} ${style.dim(`(${itemDetail(a)})`)}`),
   ];
   if (findings.length) {
-    lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) detected:`)}`);
+    lines.push('', `${icon.warn()} ${style.yellow(`Warning: ${findings.length} potential secret match(es) detected:`)}`);
     lines.push(formatSecretFindings(findings, { repoDir: cfg.repoPath }));
   }
 
   let applied = null;
   if (!opts.noApply) {
-    applied = runApply({
+    applied = await runApply({
       host: opts.host,
       progress,
       env: opts.env,
@@ -241,7 +245,7 @@ function finalizeAddedSkills({ cfg, upstreams, added, sourceLabel, versionTag, i
   return { text: lines.join('\n'), added, findings, ...(applied ? { exitCode: applied.exitCode } : {}) };
 }
 
-function runAddBuiltinAgearSkill({ cfg, opts, progress, project = null }) {
+async function runAddBuiltinAgearSkill({ cfg, opts, progress, project = null }) {
   const builtin = getBuiltinAgearSkill();
   const id = opts.name || builtin.id;
   if (!isValidId(id)) {
@@ -269,7 +273,7 @@ function runAddBuiltinAgearSkill({ cfg, opts, progress, project = null }) {
     exclude,
     updatedAt: new Date().toISOString(),
   };
-  return finalizeAddedSkills({
+  return await finalizeAddedSkills({
     cfg,
     upstreams,
     added: [{ id, subpath: builtin.subpath, version: builtin.version, source: builtin.source, commit: `v${builtin.version}` }],
@@ -298,7 +302,7 @@ function listDirectSkillSubdirs(dir) {
   return out;
 }
 
-function runAddLocalSkills({ cfg, resolvedPath, skillEntries, project, opts, progress }) {
+async function runAddLocalSkills({ cfg, resolvedPath, skillEntries, project, opts, progress }) {
   if (project && !isValidProjectName(project)) {
     throw new Error(`Invalid project name "${project}". Use letters, digits, dots, hyphens, or underscores.`);
   }
@@ -317,6 +321,7 @@ function runAddLocalSkills({ cfg, resolvedPath, skillEntries, project, opts, pro
     }
     assertDirectoryHasNoSecrets(entry.dir, `${prefix}${id}`, cfg.repoPath);
   }
+  const maybeYield = createYielder(25);
   for (let i = 0; i < skillEntries.length; i++) {
     const entry = skillEntries[i];
     const id = (skillEntries.length === 1 && opts.name) ? opts.name : entry.id;
@@ -329,9 +334,10 @@ function runAddLocalSkills({ cfg, resolvedPath, skillEntries, project, opts, pro
       copyTreeDereference(entry.dir, dest);
     }
     added.push({ id, from: entry.dir });
+    await maybeYield();
   }
 
-  return finalizeAddedSkills({
+  return await finalizeAddedSkills({
     cfg,
     upstreams: null,
     added,
@@ -344,7 +350,7 @@ function runAddLocalSkills({ cfg, resolvedPath, skillEntries, project, opts, pro
   });
 }
 
-export function runAddSkill(args, opts = {}) {
+export async function runAddSkill(args, opts = {}) {
   const cfg = loadConfig();
   assertWorkspaceInitialized(cfg.repoPath);
   const parsed = parseAddCommandInput(args, opts);
@@ -371,7 +377,7 @@ export function runAddSkill(args, opts = {}) {
 
   if (isBuiltinAgearSpec(trimmedSpec, { cwdExists })) {
     try {
-      return runAddBuiltinAgearSkill({ cfg, opts: { ...opts, name: effName, exclude: effExclude }, progress, project: effProject });
+      return await runAddBuiltinAgearSkill({ cfg, opts: { ...opts, name: effName, exclude: effExclude }, progress, project: effProject });
     } finally {
       if (ownsProgress) progress.stop();
     }
@@ -393,7 +399,7 @@ export function runAddSkill(args, opts = {}) {
     if (!isLocalGitUpstream) {
       try {
         if (hasRootSkill) {
-          return runAddLocalSkills({
+          return await runAddLocalSkills({
             cfg,
             resolvedPath: resolvedLocal,
             skillEntries: [{ id: basename(resolvedLocal), dir: resolvedLocal }],
@@ -415,7 +421,7 @@ export function runAddSkill(args, opts = {}) {
             }
             selected = matched;
           }
-          return runAddLocalSkills({
+          return await runAddLocalSkills({
             cfg,
             resolvedPath: resolvedLocal,
             skillEntries: selected,
@@ -449,7 +455,7 @@ export function runAddSkill(args, opts = {}) {
   let cloned;
   try {
     progress.update(`Cloning ${safeSource}...`);
-    cloned = shallowClone(fetchUrl || url, effRef, buildGitOpts(opts));
+    cloned = await shallowCloneAsync(fetchUrl || url, effRef, buildGitOpts(opts));
     progress.update(`Discovering skills in ${safeSource}...`);
     const discovered = discoverSkillsInClone(cloned.dir, effSubpath);
     if (!discovered.length) {
@@ -471,6 +477,7 @@ export function runAddSkill(args, opts = {}) {
       ? ensureRepoProjectSkillsDir(cfg.repoPath, effProject)
       : join(cfg.repoPath, 'skills');
 
+    const maybeYield = createYielder(25);
     for (let i = 0; i < targets.length; i++) {
       const item = targets[i];
       const id = (targets.length === 1 && effName) ? effName : (item.id || source.split('/').at(-1).replace(/\.git$/u, ''));
@@ -493,9 +500,10 @@ export function runAddSkill(args, opts = {}) {
         updatedAt: new Date().toISOString(),
       };
       added.push({ id, subpath: item.subpath, commit: cloned.commit });
+      await maybeYield();
     }
 
-    return finalizeAddedSkills({
+    return await finalizeAddedSkills({
       cfg,
       upstreams,
       added,
@@ -691,11 +699,11 @@ export async function runUpdateSkills(args, opts = {}) {
       const checkScope = builtinSelected.length > 0 && groups.size === 0
         ? `${builtinSelected.length} built-in skill(s)`
         : `${totalChecked} active upstream skill(s) across ${scopeNote}`;
-      lines.push(`${icon.ok()} ${style.bold(`Checked ${checkScope}`)}${archived.length ? style.dim(` (${archived.length} archived snapshot(s) skipped)`) : ''}:`);
+      lines.push(`${icon.ok()} ${style.white(`Checked ${checkScope}`)}${archived.length ? style.dim(` (${archived.length} archived snapshot(s) skipped)`) : ''}:`);
       if (available.length) {
-        lines.push(`  ${style.boldYellow(`Updates available (${available.length}):`)}`);
+        lines.push(`  ${style.yellow(`Updates available (${available.length}):`)}`);
         for (const item of available) {
-          lines.push(`    ${icon.bullet()} ${style.bold(formatSkillLabel(item.id))} ${style.dim(`(${stripControlChars(item.source)}: ${stripControlChars(item.from)} -> ${stripControlChars(item.to)})`)}`);
+          lines.push(`    ${icon.bullet()} ${style.white(formatSkillLabel(item.id))} ${style.dim(`(${stripControlChars(item.source)}: ${stripControlChars(item.from)} -> ${stripControlChars(item.to)})`)}`);
         }
         lines.push('', callout('Next steps', [
           `Run ${style.cmd('agear update')} ${style.dim('(or')} ${style.cmd('agear update <skill-id>')}${style.dim(')')} to pull upstream updates.`,
@@ -704,11 +712,11 @@ export async function runUpdateSkills(args, opts = {}) {
         lines.push(`  ${style.ok('All tracked upstream skills are up to date.')}`);
       }
     } else {
-      lines.push(`${icon.ok()} ${style.bold('Upstream check complete')} ${style.dim(`(${scopeNote}${archivedNote})`)}:`);
+      lines.push(`${icon.ok()} ${style.white('Upstream check complete')} ${style.dim(`(${scopeNote}${archivedNote})`)}:`);
       if (updated.length) {
-        lines.push(`  ${style.boldGreen(`Updated (${updated.length}):`)}`);
+        lines.push(`  ${style.green(`Updated (${updated.length}):`)}`);
         for (const item of updated) {
-          lines.push(`    ${icon.bullet()} ${style.bold(formatSkillLabel(item.id))} ${style.dim(`(${stripControlChars(item.source)} @ ${stripControlChars(item.commit)})`)}`);
+          lines.push(`    ${icon.bullet()} ${style.white(formatSkillLabel(item.id))} ${style.dim(`(${stripControlChars(item.source)} @ ${stripControlChars(item.commit)})`)}`);
         }
       }
       if (upToDate.length) {
@@ -717,19 +725,19 @@ export async function runUpdateSkills(args, opts = {}) {
     }
 
     if (errors.length) {
-      lines.push('', `${icon.err()} ${style.boldRed('Errors:')}`);
+      lines.push('', `${icon.err()} ${style.red('Errors:')}`);
       for (const err of errors) lines.push(`  ${icon.bullet()} ${style.red(stripControlChars(err))}`);
     }
 
     if (!opts.check && skippedModified.length > 0) {
-      lines.push('', `${icon.warn()} ${style.boldYellow(`Skipped locally customized skill(s) (${skippedModified.length}) — protected from overwrite:`)}`);
+      lines.push('', `${icon.warn()} ${style.yellow(`Skipped locally customized skill(s) (${skippedModified.length}) — protected from overwrite:`)}`);
       for (const item of skippedModified) {
         const fromShort = item.fromCommit ? item.fromCommit.slice(0, 8) : 'unpinned';
-        lines.push(`  ${icon.bullet()} ${style.bold(stripControlChars(item.label))} ${style.dim(`(${stripControlChars(item.source)}: ${fromShort} -> ${item.toCommit.slice(0, 8)})`)}`);
+        lines.push(`  ${icon.bullet()} ${style.white(stripControlChars(item.label))} ${style.dim(`(${stripControlChars(item.source)}: ${fromShort} -> ${item.toCommit.slice(0, 8)})`)}`);
       }
       const firstId = skippedModified[0].id;
       lines.push('', callout('Resolve upstream vs local customizations', [
-        `${style.bold('Manual:')}  ${style.cmd(`agear update ${firstId} --force`)}   ${style.dim('(overwrite local customizations with upstream)')}`,
+        `${style.dim('Manual:')}  ${style.cmd(`agear update ${firstId} --force`)}   ${style.dim('(overwrite local customizations with upstream)')}`,
         `         ${style.cmd(`agear upstream pin ${firstId}`)}  ${style.dim('(keep local version and mark upstream current)')}`,
         aiPromptLine('Run agear update -j, merge upstream changes into skippedModified skills, then run agear upstream pin <id> <toCommit> and agear sync -j.'),
       ], 'warn'));
@@ -864,7 +872,7 @@ export function runUpstream(args, opts = {}) {
         : isBuiltinSkillMeta(m)
           ? style.dim(`(built-in CLI skill, v${stripControlChars(m.version || 'unknown')})`)
           : style.dim(`(subpath: ${stripControlChars(m.subpath || '.')}, commit: ${m.commit ? stripControlChars(m.commit.slice(0, 8)) : 'unpinned'})`);
-      lines.push(`  ${icon.bullet()} ${style.bold(label)}  ${style.cyan(stripControlChars(m.source))} ${detail}`);
+      lines.push(`  ${icon.bullet()} ${style.white(label)}  ${style.white(stripControlChars(m.source))} ${detail}`);
     }
     lines.push('', callout('Next steps', [
       `Run ${style.cmd('agear update --check')} to check GitHub for newer commits.`,
@@ -878,7 +886,7 @@ export function runUpstream(args, opts = {}) {
       : defaultSkillLockPath();
     const { imported, skipped } = importFromSkillLock(cfg.repoPath, lockPath);
     const lines = [
-      `${icon.ok()} ${style.bold(`Imported ${imported.length} upstream source(s)`)} ${style.dim('from')} ${style.path(lockPath)} ${style.dim('into upstreams.json.')}`,
+      `${icon.ok()} ${style.white(`Imported ${imported.length} upstream source(s)`)} ${style.dim('from')} ${style.path(lockPath)} ${style.dim('into upstreams.json.')}`,
     ];
     if (skipped.length) {
       const sample = skipped.slice(0, 5).map(s => `${s.id}: ${s.reason}`).join(', ');

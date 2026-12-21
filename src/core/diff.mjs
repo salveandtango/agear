@@ -96,8 +96,8 @@ export function formatUnifiedDiff(oldText, newText, { oldLabel = 'before', newLa
   hunks.push([start, end]);
 
   const out = [
-    colorize(`--- ${safeOldLabel}`, '1'),
-    colorize(`+++ ${safeNewLabel}`, '1'),
+    colorize(`--- ${safeOldLabel}`, '37'),
+    colorize(`+++ ${safeNewLabel}`, '37'),
   ];
 
   for (const [hStart, hEnd] of hunks) {
@@ -106,7 +106,7 @@ export function formatUnifiedDiff(oldText, newText, { oldLabel = 'before', newLa
     const bStart = slice[0].bLine ?? 1;
     const aCount = slice.filter(o => o.type !== '+').length;
     const bCount = slice.filter(o => o.type !== '-').length;
-    out.push(colorize(`@@ -${aStart},${aCount} +${bStart},${bCount} @@`, '36'));
+    out.push(colorize(`@@ -${aStart},${aCount} +${bStart},${bCount} @@`, '33'));
     for (const op of slice) {
       const text = `${op.type}${op.line}`;
       if (op.type === '+') out.push(colorize(text, '32'));

@@ -1,13 +1,13 @@
 import { style } from '../core/ui.mjs';
 
-// Restrained TUI visual language:
-// - cyan is reserved for the brand and the active cursor row
-// - semantic colors only mark small status words that need attention
+// Restrained 4-color TUI visual language (white, red, green, yellow):
+// - yellow highlights the active cursor row and small accents
+// - semantic colors only mark status words that need attention
 // - muted labels, paths, hints and dividers stay dim
 
 const BADGE_TONES = {
   muted: style.dim,
-  info: style.cyan,
+  info: style.white,
   ok: style.green,
   warn: style.yellow,
   err: style.red,
@@ -15,10 +15,10 @@ const BADGE_TONES = {
 
 export const t = {
   brand: text => style.title(text),
-  heading: text => style.bold(text),
+  heading: text => style.heading(text),
   muted: text => style.dim(text),
   focus: text => style.focus(text),
-  accent: text => style.cyan(text),
+  accent: text => style.yellow(text),
   ok: text => style.green(text),
   warn: text => style.yellow(text),
   err: text => style.red(text),

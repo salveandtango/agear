@@ -153,13 +153,13 @@ export async function runOnboardWizard(opts = {}) {
         : derived.skillTargets;
 
       // ── Single atomic execution: init/clone (+ auth retry on auth error) + save tools + apply once ─
-      const executeSetup = () => {
+      const executeSetup = async () => {
         io.render(
           `  ${t.heading('Setting up agear...')}\n\n`
           + `  ${t.muted(safeRemoteUrl ? `Connecting ${safeRemoteUrl} and linking ${derived.tools.join(', ')}...` : `Initializing workspace and linking ${derived.tools.join(', ')}...`)}`,
         );
         if (!alreadyInit) {
-          const initRes = runInit({
+          const initRes = await runInit({
             remoteUrl: remoteUrl || undefined,
             noApply: true,
             autoAuth: false,
@@ -183,7 +183,7 @@ export async function runOnboardWizard(opts = {}) {
         });
         summarySteps.push(`AI tools: ${derived.tools.join(', ')}`);
 
-        const applyRes = runApply({ adopt: true, migrateLegacy: true, ...envOpts });
+        const applyRes = await runApply({ adopt: true, migrateLegacy: true, ...envOpts });
         const appliedCount = applyRes?.skillActions?.filter?.(s => ['link', 'adopt-link', 'migrate-link', 'linked', 'updated', 'adopted'].includes(s.action)).length;
         if (typeof appliedCount === 'number' && appliedCount > 0) {
           summarySteps.push(`Applied ${appliedCount} skill projection(s)`);
@@ -194,7 +194,7 @@ export async function runOnboardWizard(opts = {}) {
       let succeeded = false;
       while (true) {
         try {
-          executeSetup();
+          await executeSetup();
           succeeded = true;
           break;
         } catch (err) {

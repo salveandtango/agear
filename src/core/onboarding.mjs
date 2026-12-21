@@ -1,8 +1,8 @@
-import { discoverRepoProjects } from '../hosts/projects.mjs';
+import { discoverRepoProjectNames } from '../hosts/projects.mjs';
 import { knownSkillTargets } from './config.mjs';
 import { buildEnvLookup, evaluateProfile, loadAllEnvProfiles } from './env.mjs';
 import { isGitRepo } from './git.mjs';
-import { formatSampleList, icon, style } from './ui.mjs';
+import { formatSampleList, icon, style, wrapIndented, wrapTokenList } from './ui.mjs';
 
 function isApplicableEnvScope(scope, boundProjects) {
   if (scope === 'global') return true;
@@ -22,16 +22,18 @@ function isApplicableEnvScope(scope, boundProjects) {
 export function inspectOnboarding(cfg, repoDir, envOpts = {}) {
   const activeTargets = new Set(cfg?.skillTargets ?? []);
   const boundProjects = cfg?.projects ?? {};
-  const repoExists = Boolean(repoDir && isGitRepo(repoDir));
+  const repoExists = envOpts.repoExists !== undefined
+    ? Boolean(envOpts.repoExists)
+    : Boolean(repoDir && isGitRepo(repoDir));
 
   const unenabledTargets = knownSkillTargets().filter(k => k.detected && !activeTargets.has(k.path));
   const unboundProjects = repoExists
-    ? discoverRepoProjects(repoDir).filter(p => !Object.hasOwn(boundProjects, p.name))
+    ? discoverRepoProjectNames(repoDir).filter(p => !Object.hasOwn(boundProjects, p.name))
     : [];
 
   const missingEnvProfiles = [];
   if (repoExists) {
-    const profiles = loadAllEnvProfiles(repoDir);
+    const profiles = envOpts.envProfiles ?? loadAllEnvProfiles(repoDir);
     if (profiles.size > 0) {
       const lookup = buildEnvLookup(envOpts);
       for (const profile of profiles.values()) {
@@ -53,54 +55,107 @@ export function inspectOnboarding(cfg, repoDir, envOpts = {}) {
 }
 
 /**
- * Format onboarding radar notices as unindented lines suitable for callouts,
- * status sections, or tips blocks across init / status / apply / doctor.
+ * Format onboarding radar notices for callouts, status sections, or tips blocks
+ * across init / status / apply / doctor. When `width` is passed, lines wrap cleanly
+ * with hanging indentation; when omitted, logical single lines are returned so
+ * `callout(...)` can wrap once without double-wrapping.
  */
-export function formatOnboardingNotices(radar, { includeTargets = true, includeProjects = true, includeEnv = true } = {}) {
+export function formatOnboardingNotices(radar, { includeTargets = true, includeProjects = true, includeEnv = true, width = null, indent = '' } = {}) {
   const lines = [];
+  const pushWarn = body => {
+    if (width) {
+      lines.push(...wrapIndented(`${indent}${icon.warn()} `, body, { width, continuationIndent: `${indent}  ` }));
+    } else {
+      lines.push(`${indent}${icon.warn()} ${body}`);
+    }
+  };
+  const pushBullet = body => {
+    if (width) {
+      lines.push(...wrapIndented(`${indent}  ${icon.bullet()} `, body, { width, continuationIndent: `${indent}    ` }));
+    } else {
+      lines.push(`${indent}  ${icon.bullet()} ${body}`);
+    }
+  };
+  const pushHint = body => {
+    if (width) {
+      lines.push(...wrapIndented(`${indent}  `, body, { width, continuationIndent: `${indent}  ` }));
+    } else {
+      lines.push(`${indent}  ${body}`);
+    }
+  };
 
   if (includeTargets && radar.unenabledTargets.length > 0) {
-    lines.push(
-      `${icon.warn()} ${style.yellow(`Detected agent tool(s) not enabled in skillTargets (${radar.unenabledTargets.length}):`)}`
-    );
+    pushWarn(style.yellow(`Detected agent tool(s) not enabled in skillTargets (${radar.unenabledTargets.length}):`));
     for (const target of radar.unenabledTargets) {
-      lines.push(
-        `  ${icon.bullet()} ${style.bold(target.alias)} ${style.dim(`(${target.tools})`)}: ${style.path(target.path)} ${icon.arrow()} ${style.cmd(`agear config set skillTargets +${target.alias}`)}`
-      );
+      if (width) {
+        lines.push(...wrapTokenList(
+          `${indent}  ${icon.bullet()} `,
+          [
+            `${style.white(target.alias)} ${style.dim(`(${target.tools})`)}: ${style.path(target.path)}`,
+            `${icon.arrow()} ${style.cmd(`agear config set skillTargets +${target.alias}`)}`,
+          ],
+          { width, continuationIndent: `${indent}    ` },
+        ));
+      } else {
+        pushBullet(
+          `${style.white(target.alias)} ${style.dim(`(${target.tools})`)}: ${style.path(target.path)} ${icon.arrow()} ${style.cmd(`agear config set skillTargets +${target.alias}`)}`
+        );
+      }
     }
-    lines.push(
-      `  ${style.dim('Or enable all detected:')} ${style.cmd('agear config set skillTargets all-detected')}`
-    );
+    pushHint(`${style.dim('Or enable all detected:')} ${style.cmd('agear config set skillTargets all-detected')}`);
   }
 
   if (includeProjects && radar.unboundProjects.length > 0) {
-    const sample = formatSampleList(radar.unboundProjects, 8, p => style.bold(p.name), {
-      separator: style.dim(', '),
-      dimMore: true,
-    });
-    lines.push(
-      `${icon.warn()} ${style.yellow(`Unbound repo project(s) (${radar.unboundProjects.length}):`)} ${sample}`
-    );
-    if (radar.unboundProjects.length === 1) {
-      lines.push(
-        `  ${style.dim('Bind locally:')} ${style.cmd(`agear project bind ${radar.unboundProjects[0].name} <local-dir>`)}`
-      );
+    if (width) {
+      const shown = radar.unboundProjects.slice(0, 8);
+      const tokens = shown.map((p, idx) => `${style.white(p.name)}${idx < shown.length - 1 ? style.dim(',') : ''}`);
+      if (radar.unboundProjects.length > 8) {
+        tokens.push(style.dim(`(+${radar.unboundProjects.length - 8} more)`));
+      }
+      lines.push(...wrapTokenList(
+        `${indent}${icon.warn()} ${style.yellow(`Unbound repo project(s) (${radar.unboundProjects.length}):`)} `,
+        tokens,
+        { width, continuationIndent: `${indent}  ` },
+      ));
     } else {
-      lines.push(
-        `  ${style.dim('Bind locally:')} ${style.cmd('agear project bind <name> <local-dir>')} ${style.dim(`(e.g. ${style.cmd(`agear project bind ${radar.unboundProjects[0].name} <local-dir>`)})`)}`
-      );
+      const sample = formatSampleList(radar.unboundProjects, 8, p => style.white(p.name), {
+        separator: style.dim(', '),
+        dimMore: true,
+      });
+      pushWarn(`${style.yellow(`Unbound repo project(s) (${radar.unboundProjects.length}):`)} ${sample}`);
+    }
+    if (radar.unboundProjects.length === 1) {
+      pushHint(`${style.dim('Bind locally:')} ${style.cmd(`agear project bind ${radar.unboundProjects[0].name} <local-dir>`)}`);
+    } else {
+      pushHint(`${style.dim('Bind locally:')} ${style.cmd('agear project bind <name> <local-dir>')} ${style.dim(`(e.g. ${style.cmd(`agear project bind ${radar.unboundProjects[0].name} <local-dir>`)})`)}`);
     }
   }
 
   if (includeEnv && radar.missingEnvProfiles.length > 0) {
     const totalMissingVars = radar.missingEnvProfiles.reduce((sum, r) => sum + r.missingRequired.length, 0);
-    lines.push(
-      `${icon.warn()} ${style.yellow(`Env profile(s) missing required local variables (${radar.missingEnvProfiles.length} profile(s), ${totalMissingVars} var(s)):`)}`
-    );
+    if (width) {
+      lines.push(...wrapTokenList(
+        `${indent}${icon.warn()} `,
+        [
+          style.yellow('Env profile(s) missing required local variables'),
+          style.yellow(`(${radar.missingEnvProfiles.length} profile(s), ${totalMissingVars} var(s)):`),
+        ],
+        { width, continuationIndent: `${indent}  ` },
+      ));
+    } else {
+      pushWarn(style.yellow(`Env profile(s) missing required local variables (${radar.missingEnvProfiles.length} profile(s), ${totalMissingVars} var(s)):`));
+    }
     for (const r of radar.missingEnvProfiles) {
-      lines.push(
-        `  ${icon.bullet()} ${style.bold(r.profile)} ${style.dim(`[${r.scope}]`)} ${style.yellow(`(missing ${r.missingRequired.length}/${r.requiredCount} required)`)} ${icon.arrow()} ${style.cmd(r.setupCommand)}`
-      );
+      const leftPart = `${style.white(r.profile)} ${style.dim(`[${r.scope}]`)} ${style.yellow(`(missing ${r.missingRequired.length}/${r.requiredCount} required)`)}`;
+      if (width) {
+        lines.push(...wrapTokenList(
+          `${indent}  ${icon.bullet()} `,
+          [leftPart, `${icon.arrow()} ${style.cmd(r.setupCommand)}`],
+          { width, continuationIndent: `${indent}    ` },
+        ));
+      } else {
+        pushBullet(`${leftPart} ${icon.arrow()} ${style.cmd(r.setupCommand)}`);
+      }
     }
   }
 
