@@ -1021,12 +1021,12 @@ export function planEnvProfileRemoval(repoPath, targets = [], envOpts = {}) {
     const unsetForEntry = (e.kind === 'delete-profile' || e.kind === 'clear-secrets')
       ? e.keys.filter(k => keysToUnsetSet.has(k))
       : [];
-    const unsetNote = unsetForEntry.length ? ` -> unset ${unsetForEntry.join(', ')}` : '';
+    const unsetNote = unsetForEntry.length ? ` → unset ${unsetForEntry.join(', ')}` : '';
     if (e.kind === 'prune-skills') {
       return `  prune   ${e.profile} [${e.scope}]: drop [${e.missingSkillIds.join(', ')}], keep [${e.remainingSkills.join(', ')}]`;
     }
     if (e.kind === 'clear-secrets') {
-      return `  clear   ${e.profile} [${e.scope}] (frontmatter)${unsetNote || ' -> no local keys stored'}`;
+      return `  clear   ${e.profile} [${e.scope}] (frontmatter)${unsetNote || ' → no local keys stored'}`;
     }
     return `  delete  ${e.profile} [${e.scope}] (${e.targetFile})${unsetNote}`;
   });

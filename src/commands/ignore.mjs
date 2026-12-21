@@ -14,7 +14,7 @@ function formatList(ignored) {
   }
   return [
     section(`Ignored skills on this machine (${ignored.length}):`),
-    ...ignored.map(e => `  ${icon.bullet()} ${style.bold(e)}`),
+    ...ignored.map(e => `  ${icon.bullet()} ${style.white(e)}`),
     '',
     style.dim('Stored in the machine-local agear config (never committed). Remove with `agear unignore <entry>`.'),
   ].join('\n');
@@ -48,7 +48,7 @@ export function runIgnore(args, opts = {}) {
     const saved = saveConfig({ ...cfg, ignoredSkills: [...set] });
     const lines = [];
     if (removed.length) {
-      lines.push(`${icon.ok()} ${style.green(`No longer ignoring ${removed.length} skill(s):`)} ${style.bold(removed.join(', '))}`);
+      lines.push(`${icon.ok()} ${style.green(`No longer ignoring ${removed.length} skill(s):`)} ${style.white(removed.join(', '))}`);
       lines.push(`  ${style.dim('The next')} ${style.cmd('agear sync')} ${style.dim('adopts them if they are still in a managed skill directory.')}`);
     }
     if (notFound.length) {
@@ -64,7 +64,7 @@ export function runIgnore(args, opts = {}) {
   const already = entries.filter(e => !added.includes(e));
   const lines = [];
   if (added.length) {
-    lines.push(`${icon.ok()} ${style.green(`Ignoring ${added.length} skill(s) on this machine:`)} ${style.bold(added.join(', '))}`);
+    lines.push(`${icon.ok()} ${style.green(`Ignoring ${added.length} skill(s) on this machine:`)} ${style.white(added.join(', '))}`);
     lines.push(`  ${style.dim('They will not be adopted by')} ${style.cmd('agear sync')} ${style.dim('or reported as untracked. Local files are left untouched.')}`);
   }
   if (already.length) {

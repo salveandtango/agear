@@ -24,6 +24,7 @@ import {
   aiPromptLine,
   callout,
   createProgress,
+  formatUpstreamUpdateList,
   getTerminalWidth,
   icon,
   kv,
@@ -385,12 +386,12 @@ export async function runStatus(opts = {}) {
   if (merging) {
     if (conflicts.length) {
       lines.push(...wrapTokenList(
-        `  ${icon.warn()} ${style.red(`Merge in progress · ${conflicts.length} unresolved conflict(s):`)} `,
+        `  ${icon.err()} ${style.red(`Merge in progress · ${conflicts.length} unresolved conflict(s):`)} `,
         formatCommaTokens(conflicts, conflicts.length, c => stripControlChars(c)),
         { width, continuationIndent: '    ' },
       ));
     } else {
-      lines.push(`  ${icon.warn()} ${style.red('Merge in progress · 0 unresolved conflict(s):')} (none)`);
+      lines.push(`  ${icon.err()} ${style.red('Merge in progress · 0 unresolved conflict(s):')} (none)`);
     }
   } else {
     const syncState = !remoteUrl
@@ -479,7 +480,7 @@ export async function runStatus(opts = {}) {
 
   for (const pr of projectReports) {
     if (pr.missingInRepo) {
-      lines.push(...wrapIndented(`  ${style.white(`project/${pr.name}`)}: `, style.yellow(`missing in repo (bound -> ${pr.localDir})`), { width, continuationIndent: '    ' }));
+      lines.push(...wrapIndented(`  ${style.white(`project/${pr.name}`)}: `, style.yellow(`missing in repo (bound → ${pr.localDir})`), { width, continuationIndent: '    ' }));
     } else if (pr.missingLocalDir) {
       lines.push(...wrapIndented(`  ${style.white(`project/${pr.name}`)}: `, style.yellow(`local dir missing (${pr.localDir})`), { width, continuationIndent: '    ' }));
     } else {
@@ -502,7 +503,7 @@ export async function runStatus(opts = {}) {
           5,
           i => `${style.white(`${i.kind}/${i.id}`)} ${style.dim(`(${i.status})`)}`,
         );
-        lines.push(...wrapTokenList(`    ${icon.arrow()} `, tokens, { width, continuationIndent: '      ' }));
+        lines.push(...wrapTokenList(`    ${icon.bullet()} `, tokens, { width, continuationIndent: '      ' }));
       }
       const projAud = projectAudit.byProject[pr.name];
       if (projAud && !projAud.missingLocalDir) {
@@ -559,7 +560,7 @@ export async function runStatus(opts = {}) {
     lines.push('', section('Next sync will adopt:'));
     if (adoptItems.length) {
       lines.push(...wrapTokenList(
-        `  ${icon.arrow()} ${style.yellow(`${adoptItems.length} new skill(s):`)} `,
+        `  ${icon.bullet()} ${style.yellow(`${adoptItems.length} new skill(s):`)} `,
         formatCommaTokens(adoptItems, 8, i => style.white(adoptionLabel(i))),
         { width, continuationIndent: '    ' },
       ));
@@ -597,27 +598,21 @@ export async function runStatus(opts = {}) {
     ));
   }
   if (upstreamUpdates.length) {
-    lines.push('', section('Upstream updates available:'));
-    const updateTokens = formatCommaTokens(
-      upstreamUpdates,
-      8,
-      u => `${style.white(stripControlChars(u.id))} ${style.dim(`(${stripControlChars(u.from)} -> ${stripControlChars(u.to)})`)}`,
+    lines.push(
+      '',
+      section(`Upstream updates available (${upstreamUpdates.length}):`),
+      ...formatUpstreamUpdateList(upstreamUpdates, { width, limit: 10 }),
+      ...wrapTokenList(
+        '  ',
+        [
+          style.dim('Run'),
+          style.cmd('agear sync --with-updates'),
+          style.dim('or'),
+          style.cmd('agear update'),
+        ],
+        { width, continuationIndent: '  ' },
+      ),
     );
-    lines.push(...wrapTokenList(
-      `  ${icon.info()} ${style.yellow(`${upstreamUpdates.length} skill(s) have upstream updates:`)} `,
-      updateTokens,
-      { width, continuationIndent: '    ' },
-    ));
-    lines.push(...wrapTokenList(
-      '    ',
-      [
-        style.dim('Pull and sync in one step with'),
-        style.cmd('agear sync --with-updates'),
-        style.dim('or'),
-        style.cmd('agear update'),
-      ],
-      { width, continuationIndent: '    ' },
-    ));
   }
 
   if (onboardingLines.length) {

@@ -170,7 +170,7 @@ export async function runOnboardWizard(opts = {}) {
           summarySteps.push(`Workspace ${initRes.action}: ${initRes.config.repoPath}`);
         } else if (remoteUrl && remoteUrl !== currentRemote) {
           setRemoteUrl(cfg.repoPath, cfg.remote, remoteUrl);
-          summarySteps.push(`Updated remote -> ${safeRemoteUrl}`);
+          summarySteps.push(`Updated remote → ${safeRemoteUrl}`);
         } else {
           summarySteps.push(`Workspace ready: ${cfg.repoPath}`);
         }
@@ -253,7 +253,7 @@ export async function runOnboardWizard(opts = {}) {
         continue;
       }
       const text = [
-        `${icon.ok()} ${style.bold('Setup complete')}`,
+        `${icon.ok()} ${style.green('Setup complete')}`,
         ...summarySteps.map(s => `  ${icon.ok()} ${s}`),
         `  ${style.dim('Run')} ${style.cmd('agear')} ${style.dim('to open the TUI or')} ${style.cmd('agear sync')} ${style.dim('to sync anytime.')}`,
       ].join('\n');

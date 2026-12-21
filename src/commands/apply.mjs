@@ -140,7 +140,7 @@ export async function runApply(opts = {}) {
   const formatAction = (prefix, a) => {
     const tag = formatActionTag(a.action);
     const hint = a.hint ? ` ${style.dim(`(${a.hint})`)}` : '';
-    const head = `  ${style.white(prefix)}: ${tag}${hint}`;
+    const head = `  ${icon.bullet()} ${style.white(prefix)}: ${tag}${hint}`;
     return a.diff ? `${head}\n${a.diff}` : head;
   };
   const allActions = [
@@ -188,7 +188,7 @@ export async function runApply(opts = {}) {
     const modifiedNames = projectLocalModified.map(m => style.white(`project/${m.project}/${m.id}`)).join(', ');
     tips.push(
       `${style.yellow(`${projectLocalModified.length} bound project edit(s) pending harvest (not overwritten):`)} ${modifiedNames}`,
-      `  ${style.dim('• Harvest & push local project edits:')} run ${style.cmd('agear sync')}`
+      `  ${icon.bullet()} ${style.dim('Harvest & push local project edits:')} run ${style.cmd('agear sync')}`
     );
   }
   if (totalConflicts > 0) {
@@ -198,8 +198,8 @@ export async function runApply(opts = {}) {
     ].map(n => style.white(n)).join(', ');
     tips.push(
       `${style.red(`${totalConflicts} conflict(s) protected (not overwritten):`)} ${conflictNames}`,
-      `  ${style.dim('•')} ${style.dim('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('or')} ${style.cmd('agear resolve <id> local | repo | <file>')} ${style.dim('(preview:')} ${style.cmd('agear apply --dry-run')}${style.dim(')')}`,
-      `  ${style.dim('•')} ${aiPromptLine('Run agear resolve -j, merge the conflicting local and repo items, then run agear apply -j.')}`,
+      `  ${icon.bullet()} ${style.dim('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('or')} ${style.cmd('agear resolve <id> local | repo | <file>')} ${style.dim('(preview:')} ${style.cmd('agear apply --dry-run')}${style.dim(')')}`,
+      `  ${icon.bullet()} ${aiPromptLine('Run agear resolve -j, merge the conflicting local and repo items, then run agear apply -j.')}`,
     );
   }
 

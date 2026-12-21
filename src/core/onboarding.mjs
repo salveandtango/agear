@@ -95,16 +95,40 @@ export function formatOnboardingNotices(radar, { includeTargets = true, includeP
 
   if (includeTargets && radar.unenabledTargets.length > 0) {
     pushWarn(style.yellow(`Detected agent tool(s) not enabled in skillTargets (${radar.unenabledTargets.length}):`));
-    for (const target of radar.unenabledTargets) {
+    const targetRows = radar.unenabledTargets.map(target => {
+      const leftPlain = `${target.alias} (${target.tools}):`;
+      return { target, leftPlain };
+    });
+    const aliasColWidth = targetRows.length > 1
+      ? Math.min(24, Math.max(...targetRows.map(r => r.target.alias.length)))
+      : 0;
+    const maxTargetAlignedLen = width && targetRows.length > 1
+      ? Math.max(...targetRows.map(({ target }) =>
+          indent.length + 4
+          + Math.max(aliasColWidth, target.alias.length)
+          + 1 + `(${target.tools}): `.length
+          + target.path.length
+          + ` → agear config set skillTargets +${target.alias}`.length,
+        ))
+      : Infinity;
+    const alignTargets = Boolean(width) && targetRows.length > 1 && maxTargetAlignedLen <= width;
+    for (const { target } of targetRows) {
+      const aliasPad = alignTargets ? ' '.repeat(Math.max(0, aliasColWidth - target.alias.length)) : '';
       if (width) {
-        lines.push(...wrapTokenList(
-          `${indent}  ${icon.bullet()} `,
-          [
-            `${style.white(target.alias)} ${style.dim(`(${target.tools})`)}: ${style.path(target.path)}`,
-            `${icon.arrow()} ${style.cmd(`agear config set skillTargets +${target.alias}`)}`,
-          ],
-          { width, continuationIndent: `${indent}    ` },
-        ));
+        if (alignTargets) {
+          lines.push(
+            `${indent}  ${icon.bullet()} ${style.white(target.alias)}${aliasPad} ${style.dim(`(${target.tools}):`)} ${style.path(target.path)} ${icon.arrow()} ${style.cmd(`agear config set skillTargets +${target.alias}`)}`,
+          );
+        } else {
+          lines.push(...wrapTokenList(
+            `${indent}  ${icon.bullet()} `,
+            [
+              `${style.white(target.alias)} ${style.dim(`(${target.tools})`)}: ${style.path(target.path)}`,
+              `${icon.arrow()} ${style.cmd(`agear config set skillTargets +${target.alias}`)}`,
+            ],
+            { width, continuationIndent: `${indent}    ` },
+          ));
+        }
       } else {
         pushBullet(
           `${style.white(target.alias)} ${style.dim(`(${target.tools})`)}: ${style.path(target.path)} ${icon.arrow()} ${style.cmd(`agear config set skillTargets +${target.alias}`)}`
@@ -154,16 +178,45 @@ export function formatOnboardingNotices(radar, { includeTargets = true, includeP
     } else {
       pushWarn(style.yellow(`Env profile(s) missing required local variables (${radar.missingEnvProfiles.length} profile(s), ${totalMissingVars} var(s)):`));
     }
-    for (const r of radar.missingEnvProfiles) {
-      const leftPart = `${style.white(r.profile)} ${style.dim(`[${r.scope}]`)} ${style.yellow(`(missing ${r.missingRequired.length}/${r.requiredCount} required)`)}`;
-      if (width) {
-        lines.push(...wrapTokenList(
-          `${indent}  ${icon.bullet()} `,
-          [leftPart, `${icon.arrow()} ${style.cmd(r.setupCommand)}`],
-          { width, continuationIndent: `${indent}    ` },
-        ));
+    const envRows = radar.missingEnvProfiles.map(r => {
+      const scopeTag = `[${r.scope}]`;
+      const missingTag = `(missing ${r.missingRequired.length}/${r.requiredCount} required)`;
+      return { r, scopeTag, missingTag };
+    });
+    const profColWidth = envRows.length > 1
+      ? Math.min(28, Math.max(...envRows.map(e => e.r.profile.length)))
+      : 0;
+    const scopeColWidth = envRows.length > 1
+      ? Math.min(32, Math.max(...envRows.map(e => e.scopeTag.length)))
+      : 0;
+    const maxEnvAlignedLen = width && envRows.length > 1
+      ? Math.max(...envRows.map(({ r, scopeTag, missingTag }) =>
+          indent.length + 4
+          + Math.max(profColWidth, r.profile.length)
+          + 1 + Math.max(scopeColWidth, scopeTag.length)
+          + 1 + missingTag.length
+          + 2 + `→ ${r.setupCommand}`.length,
+        ))
+      : Infinity;
+    const alignEnv = Boolean(width) && envRows.length > 1 && maxEnvAlignedLen <= width;
+    for (const { r, scopeTag, missingTag } of envRows) {
+      if (alignEnv) {
+        const profPad = ' '.repeat(Math.max(0, profColWidth - r.profile.length));
+        const scopePad = ' '.repeat(Math.max(0, scopeColWidth - scopeTag.length));
+        lines.push(
+          `${indent}  ${icon.bullet()} ${style.white(r.profile)}${profPad} ${style.dim(scopeTag)}${scopePad} ${style.yellow(missingTag)}  ${icon.arrow()} ${style.cmd(r.setupCommand)}`,
+        );
       } else {
-        pushBullet(`${leftPart} ${icon.arrow()} ${style.cmd(r.setupCommand)}`);
+        const leftPart = `${style.white(r.profile)} ${style.dim(scopeTag)} ${style.yellow(missingTag)}`;
+        if (width) {
+          lines.push(...wrapTokenList(
+            `${indent}  ${icon.bullet()} `,
+            [leftPart, `${icon.arrow()} ${style.cmd(r.setupCommand)}`],
+            { width, continuationIndent: `${indent}    ` },
+          ));
+        } else {
+          pushBullet(`${leftPart} ${icon.arrow()} ${style.cmd(r.setupCommand)}`);
+        }
       }
     }
   }

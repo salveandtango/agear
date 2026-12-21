@@ -520,7 +520,7 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts) {
       id: 'workspace.remote',
       title: 'Git remote',
       status: 'pass',
-      detail: `${remoteName} -> ${safeRemoteUrl} (offline check, --no-fetch)`,
+      detail: `${remoteName} → ${safeRemoteUrl} (offline check, --no-fetch)`,
     });
   } else {
     try {
@@ -536,7 +536,7 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts) {
         id: 'workspace.remote',
         title: 'Git remote',
         status: 'pass',
-        detail: `${remoteName} -> ${safeRemoteUrl} (reachable)`,
+        detail: `${remoteName} → ${safeRemoteUrl} (reachable)`,
       });
     } catch (error) {
       const authErr = isGitAuthError(error.message, remoteUrl);

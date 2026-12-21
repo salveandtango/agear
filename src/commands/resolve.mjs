@@ -106,7 +106,7 @@ export async function runResolve(args = [], opts = {}) {
 
     if (!hasConflicts) {
       return {
-        text: `${icon.ok()} ${style.boldGreen('No unresolved conflicts.')}`,
+        text: `${icon.ok()} ${style.green('No unresolved conflicts.')}`,
         conflicts: [],
         exitCode,
       };
@@ -114,13 +114,13 @@ export async function runResolve(args = [], opts = {}) {
 
     const lines = [section(`Unresolved conflicts (${serialized.length}):`)];
     for (const c of serialized) {
-      const targetNote = c.localPaths?.length ? ` <-> ${c.localPaths.join(', ')}` : '';
-      lines.push(`  ${icon.warn()} ${style.bold(c.id)} ${style.dim(`[${c.kind}]`)}${style.dim(targetNote)}`);
+      const targetNote = c.localPaths?.length ? ` → ${c.localPaths.join(', ')}` : '';
+      lines.push(`  ${icon.err()} ${style.white(c.id)} ${style.dim(`[${c.kind}]`)}${style.dim(targetNote)}`);
     }
     lines.push(
       '',
       callout('Next steps', [
-        `${style.bold('Manual:')}  ${style.cmd(`agear resolve ${serialized[0].id}`)} ${style.dim('->')} ${style.cmd(`agear resolve ${serialized[0].id} local | repo | <file> | -`)}`,
+        `${style.dim('Manual:')}  ${style.cmd(`agear resolve ${serialized[0].id}`)} ${icon.arrow()} ${style.cmd(`agear resolve ${serialized[0].id} local | repo | <file> | -`)}`,
         aiPromptLine(
           mergeInProgress(cfg.repoPath)
             ? 'Run agear resolve -j, merge the conflicting changes, then run agear sync -j.'
@@ -149,7 +149,7 @@ export async function runResolve(args = [], opts = {}) {
     }
 
     const lines = [
-      kv('Conflict:', `${style.bold(conflict.id)} ${style.dim(`[${conflict.kind}]`)}`),
+      kv('Conflict:', `${style.white(conflict.id)} ${style.dim(`[${conflict.kind}]`)}`),
       kv('Repo path:', style.path(conflict.repoPath)),
       ...(conflict.localPaths?.length ? [kv('Local path(s):', conflict.localPaths.map(p => style.path(p)).join(', '))] : []),
       '',
@@ -188,7 +188,7 @@ export async function runResolve(args = [], opts = {}) {
     }
 
     const lines = [
-      `${icon.ok()} ${style.green(`Resolved ${result.id}`)} ${style.dim(`(${result.strategy} -> ${result.action})`)}`,
+      `${icon.ok()} ${style.green(`Resolved ${result.id}`)} ${style.dim(`(${result.strategy} → ${result.action})`)}`,
     ];
     if (remaining.length > 0) {
       lines.push(`  ${icon.warn()} ${style.yellow(`${remaining.length} conflict(s) still remain.`)} Run ${style.cmd('agear resolve')} to inspect.`);

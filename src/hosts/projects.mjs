@@ -216,7 +216,7 @@ function conflictDiff(destPath, sourcePath, sourceKind, label) {
   const st = safeLstat(destPath);
   const resolved = st?.isSymbolicLink() ? safeRealpath(destPath) : destPath;
   const targetStat = resolved ? safeLstat(resolved) : null;
-  if (!targetStat) return st?.isSymbolicLink() ? `    broken symlink -> ${readlinkSync(destPath)}` : '';
+  if (!targetStat) return st?.isSymbolicLink() ? `    broken symlink → ${readlinkSync(destPath)}` : '';
   if (sourceKind === 'dir' && targetStat.isDirectory()) {
     return formatDirectoryDiff(resolved, sourcePath, { localLabel: `local/${label}`, repoLabel: `repo/${label}` });
   }
@@ -1170,7 +1170,7 @@ export function applyProjects(repoDir, config, ledger, { dryRun = false, adopt =
             project: name,
             id: relTarget,
             action: 'skipped-legacy-dir',
-            hint: `Directory symlink -> ${readlinkSync(targetBase)}; run apply --adopt to convert to managed directory`,
+            hint: `Directory symlink → ${readlinkSync(targetBase)}; run apply --adopt to convert to managed directory`,
           });
           continue;
         }

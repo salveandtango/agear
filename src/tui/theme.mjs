@@ -1,4 +1,4 @@
-import { style } from '../core/ui.mjs';
+import { icon, style } from '../core/ui.mjs';
 
 // Restrained 4-color TUI visual language (white, red, green, yellow):
 // - yellow highlights the active cursor row and small accents
@@ -51,12 +51,12 @@ export function modeLabel(mode) {
 /** Lightweight block used in TUI detail/summary screens (no heavy bar or bold color). */
 export function panel(title, bodyLines = [], tone = 'info') {
   const mark = tone === 'err'
-    ? t.err('✗')
+    ? icon.err()
     : tone === 'warn'
-      ? t.warn('!')
+      ? icon.warn()
       : tone === 'ok'
-        ? t.ok('✓')
-        : t.accent('›');
+        ? icon.ok()
+        : icon.info();
   const out = [`${mark} ${t.heading(title)}`];
   for (const line of bodyLines) {
     out.push(line ? `  ${line}` : '');

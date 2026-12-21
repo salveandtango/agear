@@ -377,13 +377,22 @@ export const style = {
   boldRed: text => wrap(ANSI.red, text),
 };
 
+export const SYMBOLS = Object.freeze({
+  ok: '✓',
+  warn: '!',
+  err: '×',
+  info: '•',
+  bullet: '•',
+  arrow: '→',
+});
+
 export const icon = {
-  ok: () => style.ok('✓'),
-  warn: () => style.warn('!'),
-  err: () => style.err('✗'),
-  info: () => style.white('›'),
-  bullet: () => style.dim('•'),
-  arrow: () => style.dim('→'),
+  ok: () => style.ok(SYMBOLS.ok),
+  warn: () => style.warn(SYMBOLS.warn),
+  err: () => style.err(SYMBOLS.err),
+  info: () => style.white(SYMBOLS.info),
+  bullet: () => style.dim(SYMBOLS.bullet),
+  arrow: () => style.dim(SYMBOLS.arrow),
 };
 
 /**
@@ -469,7 +478,7 @@ export function callout(title, bodyLines, tone = 'info', { width = getTerminalWi
       const plain = stripAnsi(line);
       let hangingIndent = 0;
       const labelMatch = /^(\s*(?:Manual|Ask AI):\s+)/u.exec(plain)
-        ?? /^(\s*(?:[•\-→›]\s+|\d+\.\s+))/u.exec(plain)
+        ?? /^(\s*(?:[•!×✓→\-]\s+|\d+\.\s+))/u.exec(plain)
         ?? /^(\s+)/u.exec(plain);
       if (labelMatch && innerWidth - labelMatch[1].length >= 24) {
         hangingIndent = labelMatch[1].length;
@@ -512,6 +521,65 @@ export function formatSampleList(
   if (items.length <= limit) return head;
   const more = ` (+${items.length - limit} more)`;
   return `${head}${dimMore ? style.dim(more) : more}`;
+}
+
+/**
+ * Format upstream update entries as an aligned vertical list on wide terminals
+ * and clean 2-line hanging-indent entries on narrow terminals (hashes never split).
+ */
+export function formatUpstreamUpdateList(
+  updates,
+  { width = getTerminalWidth(), indent = '', limit = 10, formatLabel = id => id, showSource = false } = {},
+) {
+  if (!updates?.length) return [];
+  const shown = Number.isFinite(limit) ? updates.slice(0, limit) : updates;
+  const rows = shown.map(u => {
+    const label = stripControlChars(formatLabel(u.id));
+    const from = stripControlChars(u.from);
+    const to = stripControlChars(u.to);
+    const source = showSource && u.source ? stripControlChars(u.source) : '';
+    const revPlain = `${from} ${SYMBOLS.arrow} ${to}`;
+    const sourcePlain = source ? `(${source})` : '';
+    return { label, from, to, revPlain, sourcePlain };
+  });
+
+  const nameColWidth = Math.min(32, Math.max(...rows.map(r => r.label.length)));
+  const revColWidth = Math.max(...rows.map(r => r.revPlain.length));
+  const rowPrefixLen = indent.length + 4; // `${indent}  • `
+  const subIndent = `${indent}    `;
+  const maxAlignedRowLen = Math.max(...rows.map(r =>
+    rowPrefixLen
+      + Math.max(nameColWidth, r.label.length)
+      + 2
+      + (r.sourcePlain ? revColWidth + 2 + r.sourcePlain.length : r.revPlain.length),
+  ));
+  const useWideTable = maxAlignedRowLen <= width;
+  const lines = [];
+
+  for (const r of rows) {
+    const namePad = ' '.repeat(Math.max(0, nameColWidth - r.label.length));
+    const revPad = ' '.repeat(Math.max(0, revColWidth - r.revPlain.length));
+    const revStyled = `${style.dim(r.from)} ${icon.arrow()} ${style.yellow(r.to)}`;
+    if (useWideTable) {
+      const tail = r.sourcePlain ? `${revPad}  ${style.dim(r.sourcePlain)}` : '';
+      lines.push(`${indent}  ${icon.bullet()} ${style.white(r.label)}${namePad}  ${revStyled}${tail}`);
+    } else {
+      lines.push(...wrapIndented(`${indent}  ${icon.bullet()} `, style.white(r.label), {
+        width,
+        continuationIndent: subIndent,
+      }));
+      const detailTokens = [revStyled, ...(r.sourcePlain ? [style.dim(r.sourcePlain)] : [])];
+      lines.push(...wrapTokenList(subIndent, detailTokens, {
+        width,
+        continuationIndent: subIndent,
+      }));
+    }
+  }
+
+  if (updates.length > shown.length) {
+    lines.push(`${indent}  ${style.dim(`… (+${updates.length - shown.length} more)`)}`);
+  }
+  return lines;
 }
 
 export function formatActionTag(action) {
@@ -663,10 +731,10 @@ export function createProgress({ stream = process.stderr, enabled, onUpdate, int
     },
     stop,
     succeed(message) {
-      finishLine('✓', ANSI.green, message);
+      finishLine(SYMBOLS.ok, ANSI.green, message);
     },
     fail(message) {
-      finishLine('✗', ANSI.red, message);
+      finishLine(SYMBOLS.err, ANSI.red, message);
     },
   };
 }

@@ -13,7 +13,7 @@ import { planAdoption } from '../core/adopt.mjs';
 import { planLocalDeletions } from '../core/deletions.mjs';
 import { inspectDanglingProfileSkills, loadAllEnvProfiles } from '../core/env.mjs';
 import { inspectOnboarding } from '../core/onboarding.mjs';
-import { renderAsciiBrandLines } from '../core/ui.mjs';
+import { icon, renderAsciiBrandLines } from '../core/ui.mjs';
 import { getKnownUpstreamUpdates } from '../core/upstream.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { auditBoundProjects, discoverRepoProjects, inspectProjects } from '../hosts/projects.mjs';
@@ -489,9 +489,9 @@ export function renderDashboardHeader(state, version, opts = {}) {
 
   let statusValue;
   if (issues.length === 0) {
-    statusValue = `${t.ok('✓')} Everything synced and healthy`;
+    statusValue = `${icon.ok()} Everything synced and healthy`;
   } else {
-    const mark = severity === 'err' ? t.err('!') : t.warn('•');
+    const mark = severity === 'err' ? icon.err() : icon.warn();
     const shown = issues.slice(0, 2);
     if (issues.length > 2) {
       shown.push(t.muted(`+${issues.length - 2} more below`));

@@ -16,6 +16,7 @@ import { directoryHash } from '../src/core/safety.mjs';
 import {
   callout,
   createProgress,
+  formatUpstreamUpdateList,
   SPINNER_FRAMES,
   stripAnsi,
   style,
@@ -26,6 +27,7 @@ import {
 } from '../src/core/ui.mjs';
 import { refreshUpstreamUpdateCache, upstreamCheckCacheFile } from '../src/core/upstream.mjs';
 import { buildDashboardState, renderDashboardHeader } from '../src/tui/dashboard.mjs';
+import { panel } from '../src/tui/theme.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
@@ -298,8 +300,8 @@ test('wrapVisible, wrapIndented, wrapTokenList, and callout handle narrow widths
   assert.ok(ind.slice(1).every(l => l.startsWith('    ')));
 
   // wrapTokenList keeps indivisible tokens together
-  const toks = ['browser-skill (c92f519c -> e311bc6d),', 'ask-matt (61703f8f -> 6634aff3),', 'codebase-design (61703f8f -> 6634aff3)'];
-  const packed = wrapTokenList('  › Updates: ', toks, { width: 68, continuationIndent: '    ' });
+  const toks = ['browser-skill (c92f519c → e311bc6d),', 'ask-matt (61703f8f → 6634aff3),', 'codebase-design (61703f8f → 6634aff3)'];
+  const packed = wrapTokenList('  • Updates: ', toks, { width: 68, continuationIndent: '    ' });
   assert.ok(packed.length >= 2);
   assert.ok(packed.slice(1).every(l => l.startsWith('    ')));
   for (const tok of toks) {
@@ -352,18 +354,27 @@ test('agear status formats cleanly at 68, 72, 80, and 140 columns with intact ca
     'preview:',
     'update',
     'items,',
-    'browser-skill (61703f8f -> 6634aff3)',
-    'ask-matt (61703f8f -> 6634aff3)',
-    'codebase-design (61703f8f -> 6634aff3)',
-    'grill-with-docs (61703f8f -> 6634aff3)',
+    '61703f8f → 6634aff3',
   ];
 
   for (const cols of [68, 72, 80, 140]) {
     const res = await runStatus({ noFetch: true, columns: cols });
-    const lines = stripAnsi(res.text).split('\n');
+    const plain = stripAnsi(res.text);
+    const lines = plain.split('\n');
 
-    // No bogus suggestions for unrelated shared-prefix skills
-    assert.doesNotMatch(res.text, /did you mean|closest match/u, `unexpected fuzzy suggestion at ${cols} cols:\n${res.text}`);
+    // No bogus suggestions or legacy symbols
+    assert.doesNotMatch(plain, /did you mean|closest match/u, `unexpected fuzzy suggestion at ${cols} cols:\n${plain}`);
+    assert.doesNotMatch(plain, /->|›|✗|⚠/u, `unexpected legacy symbol at ${cols} cols:\n${plain}`);
+
+    // Upstream updates render as an aligned vertical list with `•` and `→`
+    const upStart = lines.findIndex(l => l.startsWith('Upstream updates available (10):'));
+    assert.ok(upStart >= 0, `expected vertical upstream updates heading at ${cols} cols:\n${plain}`);
+    const upEnd = lines.findIndex((l, idx) => idx > upStart && l.trim().startsWith('Run agear sync --with-updates'));
+    assert.ok(upEnd > upStart, `expected upstream footer hint at ${cols} cols:\n${plain}`);
+    const upRows = lines.slice(upStart + 1, upEnd).filter(l => l.startsWith('  • '));
+    assert.equal(upRows.length, 10, `expected 10 vertical upstream rows at ${cols} cols`);
+    const arrowCols = new Set(upRows.map(l => l.indexOf('→')));
+    assert.equal(arrowCols.size, 1, `expected aligned → column in upstream list at ${cols} cols:\n${upRows.join('\n')}`);
 
     // No orphaned leading commas or closing parens on any wrapped line
     for (const line of lines) {
@@ -381,17 +392,17 @@ test('agear status formats cleanly at 68, 72, 80, and 140 columns with intact ca
       assert.ok(lines[i].startsWith('│'), `callout continuation dropped │ at ${cols} cols: ${lines[i]}`);
     }
 
-    // Indivisible words / skill names / upstream entries stay unbroken on a single line
+    // Indivisible words / skill names / upstream revision pairs stay unbroken on a single line
     for (const tok of indivisibleTokens) {
       assert.ok(
         lines.some(l => l.includes(tok)),
-        `expected "${tok}" intact on a single line at ${cols} cols:\n${res.text}`,
+        `expected "${tok}" intact on a single line at ${cols} cols:\n${plain}`,
       );
     }
 
     // Dangling warning continuations are indented cleanly (never snapping to col 0)
     const danglingStart = lines.findIndex(l => l.startsWith('Env profiles pointing to missing skills'));
-    assert.ok(danglingStart >= 0, `missing redesigned dangling heading at ${cols} cols:\n${res.text}`);
+    assert.ok(danglingStart >= 0, `missing redesigned dangling heading at ${cols} cols:\n${plain}`);
     for (let i = danglingStart + 1; i < calloutIdx; i += 1) {
       if (!lines[i]) continue;
       assert.ok(lines[i].startsWith('  '), `dangling continuation snapped to col 0 at ${cols} cols: ${JSON.stringify(lines[i])}`);
@@ -462,7 +473,7 @@ test('createProgress is timer-driven, clears cleanly, respects non-TTY/NO_COLOR,
   finProg.fail('Boom');
   assertOnlyFourColorSgr(finChunks.join(''), 'spinner succeed/fail');
   assert.match(stripAnsi(finChunks.join('')), /✓ All good\n/);
-  assert.match(stripAnsi(finChunks.join('')), /✗ Boom\n/);
+  assert.match(stripAnsi(finChunks.join('')), /× Boom\n/);
 
   // NO_COLOR emits zero SGR color codes
   delete process.env.FORCE_COLOR;
@@ -865,4 +876,87 @@ test('inspectDanglingProfileSkills detects cross-scope skills and formats cleanl
       assert.match(line, /^\x1b\[1m\x1b\[37m/u, `unexpected bold styling in ${label}: ${JSON.stringify(line)}`);
     }
   }
+});
+
+test('formatUpstreamUpdateList aligns vertical rows, caps >10 items, and wraps cleanly at 70 cols', () => {
+  const four = [
+    { id: 'prototype', from: '0cf239c8', to: '6634aff3' },
+    { id: 'browser-skill', from: 'c92f519c', to: 'e311bc6d' },
+    { id: 'find-skills', from: '0598245d', to: 'fc7f47a4' },
+    { id: 'orca-cli', from: '5c0910f4', to: '4d9810de' },
+  ];
+  const wideLines = formatUpstreamUpdateList(four, { width: 120 }).map(stripAnsi);
+  assert.equal(wideLines.length, 4);
+  assert.ok(wideLines.every(l => l.startsWith('  • ')));
+  assert.equal(new Set(wideLines.map(l => l.indexOf('→'))).size, 1, `expected aligned → column:\n${wideLines.join('\n')}`);
+  assert.doesNotMatch(wideLines.join('\n'), /->|›|✗/u);
+
+  const many = Array.from({ length: 29 }, (_, idx) => ({
+    id: `skill-${String(idx + 1).padStart(2, '0')}`,
+    from: '61703f8f',
+    to: '6634aff3',
+  }));
+  const capped = formatUpstreamUpdateList(many, { width: 120, limit: 10 }).map(stripAnsi);
+  assert.equal(capped.length, 11);
+  assert.equal(capped[10], '  … (+19 more)');
+
+  const longRows = [
+    { id: 'project/FWDProject/fwd-very-long-skill-name-for-wrapping', from: '0cf239c8', to: '6634aff3', source: 'salveandtango/skills-monorepo' },
+    { id: 'orca-cli', from: '5c0910f4', to: '4d9810de', source: 'salveandtango/skills-monorepo' },
+  ];
+  const narrow = formatUpstreamUpdateList(longRows, { width: 70, showSource: true }).map(stripAnsi);
+  assert.ok(narrow.every(l => l.length <= 70), `narrow upstream line exceeded 70 cols:\n${narrow.join('\n')}`);
+  assert.ok(narrow.some(l => l.includes('0cf239c8 → 6634aff3')));
+  assert.ok(narrow.some(l => l.includes('5c0910f4 → 4d9810de')));
+  assert.ok(narrow.slice(1).every(l => l.startsWith('  ')), `expected indented rows:\n${narrow.join('\n')}`);
+  assert.doesNotMatch(narrow.join('\n'), /->|›|✗/u);
+});
+
+test('unified symbols and 4-color ANSI policy apply across CLI commands and TUI helpers', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-symbol-audit-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { home } = createOwnerScaleFixture(root);
+
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+    FORCE_COLOR: '1',
+    NO_COLOR: undefined,
+  });
+
+  const outputs = [
+    ['status', (await runStatus({ noFetch: true, columns: 100 })).text],
+    ['doctor', await runCli(['doctor', '--no-fetch'])],
+    ['list', await runCli(['list'])],
+    ['apply --dry-run', await runCli(['apply', '--dry-run'])],
+    ['diff', await runCli(['diff'])],
+    ['env list', await runCli(['env', 'list'])],
+    ['env check', await runCli(['env', 'check'])],
+    ['resolve', await runCli(['resolve'])],
+    ['config list', await runCli(['config', 'list'])],
+    ['project list', await runCli(['project', 'list'])],
+    ['upstream list', await runCli(['upstream', 'list'])],
+    ['ignore --list', await runCli(['ignore', '--list'])],
+    ['TUI header', renderDashboardHeader(buildDashboardState(), '0.1.1', { columns: 80 }).join('\n')],
+    ['TUI panel info', panel('Info', ['detail'], 'info')],
+    ['TUI panel ok', panel('OK', ['detail'], 'ok')],
+    ['TUI panel warn', panel('Warn', ['detail'], 'warn')],
+    ['TUI panel err', panel('Error', ['detail'], 'err')],
+  ];
+
+  for (const [label, output] of outputs) {
+    assertOnlyFourColorSgr(output, label);
+    const plain = stripAnsi(output);
+    assert.doesNotMatch(plain, /->|›|✗|⚠/u, `unexpected legacy symbol in ${label}:\n${plain}`);
+  }
+  assert.match(stripAnsi(panel('Info', ['detail'], 'info')), /^• Info/u);
+  assert.match(stripAnsi(panel('OK', ['detail'], 'ok')), /^✓ OK/u);
+  assert.match(stripAnsi(panel('Warn', ['detail'], 'warn')), /^! Warn/u);
+  assert.match(stripAnsi(panel('Error', ['detail'], 'err')), /^× Error/u);
 });

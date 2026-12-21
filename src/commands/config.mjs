@@ -47,14 +47,14 @@ const CONFIG_KEYS = [
 const CONFIG_KEY_WIDTH = Math.max(14, ...CONFIG_KEYS.map(k => k.key.length));
 
 function formatConfigKeyRows() {
-  return CONFIG_KEYS.map(k => `  ${icon.bullet()} ${style.bold(k.key.padEnd(CONFIG_KEY_WIDTH))} ${style.dim(k.desc)}`);
+  return CONFIG_KEYS.map(k => `  ${icon.bullet()} ${style.white(k.key.padEnd(CONFIG_KEY_WIDTH))} ${style.dim(k.desc)}`);
 }
 
 function formatDetectionRows(entries, minWidth) {
   const width = Math.max(minWidth, ...entries.map(e => e.name.length));
   return entries.map(({ name, detected }) => {
     const badge = detected ? style.ok('detected') : style.dim('not detected');
-    return `  ${icon.bullet()} ${style.bold(name.padEnd(width))} ${style.dim('[')}${badge}${style.dim(']')}`;
+    return `  ${icon.bullet()} ${style.white(name.padEnd(width))} ${style.dim('[')}${badge}${style.dim(']')}`;
   });
 }
 
@@ -172,13 +172,13 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
       const num = style.dim(`[${idx + 1}]`);
       const tagParts = [
         c.detected ? style.ok('detected') : style.dim('not found'),
-        active.has(c.id) ? style.cyan('active') : null,
+        active.has(c.id) ? style.green('active') : null,
       ].filter(Boolean);
       const extras = [c.projectRel ? `proj: ${c.projectRel}` : null, c.host ? `ext: ${c.host}` : null].filter(Boolean).join(', ');
-      return `  ${num} ${style.bold(c.id.padEnd(idWidth))} ${c.name.padEnd(nameWidth)} ${style.dim(`(${extras || 'global skills'})`)} ${style.dim('[')}${tagParts.join(style.dim(', '))}${style.dim(']')}`;
+      return `  ${num} ${style.white(c.id.padEnd(idWidth))} ${c.name.padEnd(nameWidth)} ${style.dim(`(${extras || 'global skills'})`)} ${style.dim('[')}${tagParts.join(style.dim(', '))}${style.dim(']')}`;
     });
     return [
-      kv('Active AI tools:', active.size ? style.bold([...active].join(', ')) : style.dim('auto')),
+      kv('Active AI tools:', active.size ? style.white([...active].join(', ')) : style.dim('auto')),
       style.dim('Selecting AI tools once automatically configures global skill dirs, project skill dirs, and extension hosts.'),
       '',
       section('Supported AI tools:'),
@@ -194,7 +194,7 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
   if (key === 'ignoredSkills') {
     const list = cfg.ignoredSkills ?? [];
     return [
-      kv('Current ignoredSkills:', list.length ? style.bold(list.join(', ')) : style.dim('(none)')),
+      kv('Current ignoredSkills:', list.length ? style.white(list.join(', ')) : style.dim('(none)')),
       style.dim('Machine-local only (never committed). Ignored skills are not adopted by `agear sync` or reported as untracked.'),
       '',
       section('Examples:'),
@@ -213,19 +213,19 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
     const pathWidth = Math.max(22, ...known.map(k => k.path.length));
     const rows = known.map((k, idx) => {
       const num = style.dim(`[${idx + 1}]`);
-      const alias = style.bold(k.alias.padEnd(aliasWidth));
+      const alias = style.white(k.alias.padEnd(aliasWidth));
       const targetPath = style.path(k.path.padEnd(pathWidth));
       const tools = style.dim(`(${k.tools})`);
       const tagParts = [
         k.detected ? style.ok('detected') : style.dim('not found'),
-        activeSet.has(k.path) ? style.cyan('active') : null,
+        activeSet.has(k.path) ? style.green('active') : null,
       ].filter(Boolean);
       const tags = `${style.dim('[')}${tagParts.join(style.dim(', '))}${style.dim(']')}`;
       return `  ${num} ${alias} ${targetPath}  ${tools} ${tags}`;
     });
     const exRow = (cmd, comment) => `  ${style.cmd(cmd.padEnd(49))}  ${style.dim(comment)}`;
     return [
-      kv('Current skillTargets:', style.bold(cfg.skillTargets.join(', '))),
+      kv('Current skillTargets:', style.white(cfg.skillTargets.join(', '))),
       '',
       section('Well-known & detected Agent Skill directories:'),
       ...rows,
@@ -244,12 +244,12 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
     const rawCur = isGitRepo(cfg.repoPath) ? getRemoteUrl(cfg.repoPath, cfg.remote) : null;
     const cur = rawCur ? redactGitCredentials(rawCur) : null;
     return [
-      kv(`Current remote (${cfg.remote}):`, cur ? style.cyan(cur) : style.yellow('(not set)')),
+      kv(`Current remote (${cfg.remote}):`, cur ? style.white(cur) : style.yellow('(not set)')),
       '',
       section('Supported Git remote formats:'),
-      `  ${icon.bullet()} ${style.bold('HTTPS:')} ${style.cyan('https://github.com/<user>/<repo>.git')}`,
-      `  ${icon.bullet()} ${style.bold('SSH:')}   ${style.cyan('git@github.com:<user>/<repo>.git')}  ${style.dim('or')}  ${style.cyan('ssh://user@host/path/repo.git')}`,
-      `  ${icon.bullet()} ${style.bold('Local:')} ${style.path('/absolute/path/to/bare-repo.git')} ${style.dim('(must already exist)')}`,
+      `  ${icon.bullet()} ${style.white('HTTPS:')} ${style.white('https://github.com/<user>/<repo>.git')}`,
+      `  ${icon.bullet()} ${style.white('SSH:')}   ${style.white('git@github.com:<user>/<repo>.git')}  ${style.dim('or')}  ${style.white('ssh://user@host/path/repo.git')}`,
+      `  ${icon.bullet()} ${style.white('Local:')} ${style.path('/absolute/path/to/bare-repo.git')} ${style.dim('(must already exist)')}`,
       '',
       section('Example:'),
       `  ${style.cmd('agear config set remote https://github.com/<user>/<repo>.git')}`,
@@ -262,7 +262,7 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
       9,
     );
     return [
-      kv('Current hosts:', style.bold(Array.isArray(cfg.hosts) ? cfg.hosts.join(',') : cfg.hosts)),
+      kv('Current hosts:', style.white(Array.isArray(cfg.hosts) ? cfg.hosts.join(',') : cfg.hosts)),
       '',
       section('Supported host extension projectors:'),
       ...rows,
@@ -276,14 +276,14 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
   const info = CONFIG_KEYS.find(k => k.key === key);
   if (!info) {
     return [
-      `${icon.warn()} ${style.boldYellow(`Unknown config key "${key}".`)}`,
+      `${icon.warn()} ${style.yellow(`Unknown config key "${key}".`)}`,
       '',
       section('Available keys:'),
       ...formatConfigKeyRows(),
     ].join('\n');
   }
   return [
-    `${style.bold(info.key)}${style.dim(':')} ${info.desc}`,
+    `${style.white(info.key)}${style.dim(':')} ${info.desc}`,
     kv('Usage:', style.cmd(`agear config set ${info.key} <value>`)),
   ].join('\n');
 }
@@ -293,7 +293,7 @@ export function formatConfigHelp(sub, key) {
   if (!sub) {
     const subRow = (cmd, desc) => `  ${style.cmd(cmd.padEnd(20))}  ${style.dim(desc)}`;
     return [
-      `${section('Usage:')} ${style.cmd('agear config')} ${style.cyan('<subcommand>')} ${style.dim('[args]')}`,
+      `${section('Usage:')} ${style.cmd('agear config')} ${style.white('<subcommand>')} ${style.dim('[args]')}`,
       '',
       section('Subcommands:'),
       subRow('list', 'Show all current settings'),
@@ -367,13 +367,13 @@ export async function runConfig(args, opts = {}) {
     }
     const lines = [
       section('Configuration:'),
-      `  ${kv('tools:', style.bold(Array.isArray(cfg.tools) && cfg.tools.length ? cfg.tools.join(',') : (inferSelectedAiTools(cfg).join(',') || 'auto')))}`,
+      `  ${kv('tools:', style.white(Array.isArray(cfg.tools) && cfg.tools.length ? cfg.tools.join(',') : (inferSelectedAiTools(cfg).join(',') || 'auto')))}`,
       `  ${kv('repo:', style.path(cfg.repoPath))}`,
-      `  ${kv('remote:', remoteUrl ? style.cyan(remoteUrl) : style.yellow('(not set)'))} ${style.dim(`(name: ${cfg.remote})`)}`,
-      `  ${kv('branch:', style.bold(cfg.branch))}`,
-      `  ${kv('hosts:', style.bold(Array.isArray(cfg.hosts) ? cfg.hosts.join(',') : cfg.hosts))}`,
+      `  ${kv('remote:', remoteUrl ? style.white(remoteUrl) : style.yellow('(not set)'))} ${style.dim(`(name: ${cfg.remote})`)}`,
+      `  ${kv('branch:', style.white(cfg.branch))}`,
+      `  ${kv('hosts:', style.white(Array.isArray(cfg.hosts) ? cfg.hosts.join(',') : cfg.hosts))}`,
       `  ${kv('skillTargets:', style.path(cfg.skillTargets.join(',')))}`,
-      `  ${kv('ignoredSkills:', cfg.ignoredSkills?.length ? style.bold(cfg.ignoredSkills.join(',')) : style.dim('(none)'))}`,
+      `  ${kv('ignoredSkills:', cfg.ignoredSkills?.length ? style.white(cfg.ignoredSkills.join(',')) : style.dim('(none)'))}`,
       callout('Tip', [
         `Run ${style.cmd('agear config set <key>')} without a value to see detected options and examples.`,
       ], 'info'),
@@ -477,7 +477,7 @@ export async function runConfig(args, opts = {}) {
       }
       return {
         text: [
-          `${icon.ok()} ${style.green(`Updated Git remote "${cfg.remote}"`)} ${icon.arrow()} ${style.cyan(safeValidated)}${style.dim('.')}`,
+          `${icon.ok()} ${style.green(`Updated Git remote "${cfg.remote}"`)} ${icon.arrow()} ${style.white(safeValidated)}${style.dim('.')}`,
           '',
           callout('Next steps', [
             `Run ${style.cmd('agear status')} or ${style.cmd('agear sync')} to verify connectivity.`,
@@ -531,7 +531,7 @@ export async function runConfig(args, opts = {}) {
       return { text: JSON.stringify(payload, null, 2), config: saved };
     }
     const lines = [
-      `${icon.ok()} ${style.green(`Saved ${key}`)} ${style.dim('=')} ${style.bold(displayVal)}`,
+      `${icon.ok()} ${style.green(`Saved ${key}`)} ${style.dim('=')} ${style.white(displayVal)}`,
     ];
     if (nextHint) {
       lines.push('', callout('Next steps', [nextHint], 'info'));

@@ -62,7 +62,7 @@ export function runImport(args, opts = {}) {
         },
       );
       const lines = [
-        `${icon.ok()} ${style.bold(`Imported ${imported.length} project skill(s)`)} ${style.dim('into')} ${style.path(repoSkillsDir)}.`,
+        `${icon.ok()} ${style.white(`Imported ${imported.length} project skill(s)`)} ${style.dim('into')} ${style.path(repoSkillsDir)}.`,
       ];
       if (skipped.length) {
         lines.push(`  ${style.dim(`Skipped ${skipped.length} skill(s):`)} ${skipped.slice(0, 5).map(s => `${s.id} (${s.reason})`).join(', ')}${skipped.length > 5 ? ', ...' : ''}`);
@@ -71,7 +71,7 @@ export function runImport(args, opts = {}) {
         lines.push(
           '',
           callout(`Skipped ${conflicts.length} conflicting project skill(s)`, [
-            conflicts.slice(0, 5).map(c => `${style.bold(c.id)} ${style.dim(`(${c.relDirs.join(' vs ')})`)}`).join(', '),
+            conflicts.slice(0, 5).map(c => `${style.white(c.id)} ${style.dim(`(${c.relDirs.join(' vs ')})`)}`).join(', '),
             style.dim('Local copies across project skill directories differ. Reconcile them before importing.'),
           ], 'warn'),
         );
@@ -94,7 +94,7 @@ export function runImport(args, opts = {}) {
         findings.push(...scanDirectoryTreeForSecrets(imp.to, `projects/${projectName}/skills/${imp.id}`, cfg.repoPath));
       }
       if (findings.length) {
-        lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`)}`);
+        lines.push('', `${icon.warn()} ${style.yellow(`Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`)}`);
         lines.push(formatSecretFindings(findings, { repoDir: cfg.repoPath }));
       }
       if (opts.link && boundDir && existsSync(boundDir)) {
@@ -123,7 +123,7 @@ export function runImport(args, opts = {}) {
     const repoSkillsDir = join(cfg.repoPath, 'skills');
     const upstreams = inheritUpstreamsFromLock(cfg.repoPath, imported.map(i => i.id), opts.skillLockFile);
     const lines = [
-      `${icon.ok()} ${style.bold(`Imported ${imported.length} skill(s)`)} ${style.dim('from')} ${style.path(sourceDir)} ${style.dim('into')} ${style.path(repoSkillsDir)}.`,
+      `${icon.ok()} ${style.white(`Imported ${imported.length} skill(s)`)} ${style.dim('from')} ${style.path(sourceDir)} ${style.dim('into')} ${style.path(repoSkillsDir)}.`,
     ];
     if (upstreams.length) {
       lines.push(`  ${style.dim('Tracked upstream from ~/.agents/.skill-lock.json:')} ${upstreams.map(u => `${u.id} (${u.source})`).join(', ')}`);
@@ -150,7 +150,7 @@ export function runImport(args, opts = {}) {
       findings.push(...scanDirectoryTreeForSecrets(imp.to, `skills/${imp.id}`, cfg.repoPath));
     }
     if (findings.length) {
-      lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`)}`);
+      lines.push('', `${icon.warn()} ${style.yellow(`Warning: ${findings.length} potential secret match(es) detected (will block sync until reviewed):`)}`);
       lines.push(formatSecretFindings(findings, { repoDir: cfg.repoPath }));
     }
     if (opts.link) {

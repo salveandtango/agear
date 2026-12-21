@@ -633,7 +633,7 @@ export async function runTui(opts = {}) {
                 `  ${t.muted(`Stored locally in ${lookup.primaryPath} (mode 0600, never committed to Git).`)}`,
                 `  ${t.muted('Press / to search, Space to mark items (a for all visible), then Enter twice to remove or configure.')}`,
                 ...(danglingProfileCount > 0
-                  ? [`  ${t.warn(`! ${danglingProfileCount} profile(s) reference skill(s) that were already removed — mark with Space (or search "removed" + a) and press Enter twice to clean up.`)}`]
+                  ? [`  ${icon.warn()} ${t.warn(`${danglingProfileCount} profile(s) reference skill(s) that were already removed — mark with Space (or search "removed" + a) and press Enter twice to clean up.`)}`]
                   : []),
               ],
               items: [
@@ -655,7 +655,7 @@ export async function runTui(opts = {}) {
                     ? 'All required variables present.'
                     : `Missing: ${r.missingRequired.join(', ')}.`;
                   const description = missingSkills.length
-                    ? `⚠ Skill removed: ${removedNames} (${r.scope}). ${baseDesc} Space marks to clean up, or Enter for actions.`
+                    ? `! Skill removed: ${removedNames} (${r.scope}). ${baseDesc} Space marks to clean up, or Enter for actions.`
                     : `${baseDesc} (${r.scope}) Space marks to remove, or Enter to ${r.ready ? 're-enter or remove' : 'setup or remove'}.`;
                   return {
                     value: `${r.scope}:${r.profile}`,
@@ -823,7 +823,7 @@ export async function runTui(opts = {}) {
             const profileHeader = [
               `  ${t.heading(`Env Profile "${r.profile}" (${r.scope})`)}`,
               ...(missingSkills.length
-                ? [`  ${t.warn(`! Referenced skill(s) already removed from repo: ${removedList}`)}`]
+                ? [`  ${icon.warn()} ${t.warn(`Referenced skill(s) already removed from repo: ${removedList}`)}`]
                 : []),
               ...(isSharedWithRemoved
                 ? [`  ${t.muted(`Active skill(s) still using this profile: ${remainingSkills.join(', ')}`)}`]

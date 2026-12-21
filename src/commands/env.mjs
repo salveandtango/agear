@@ -198,7 +198,7 @@ export async function runEnv(args = [], options = {}) {
     const keyNames = saved.keys.map(k => (typeof k === 'string' ? k : `${k.name}${k.required === false ? '?' : ''}`));
     return {
       text: [
-        `${icon.ok()} ${style.green(`Declared env for ${saved.profile}`)} ${style.dim(`[${saved.scope}]`)}: ${style.bold(keyNames.join(', '))}`,
+        `${icon.ok()} ${style.green(`Declared env for ${saved.profile}`)} ${style.dim(`[${saved.scope}]`)}: ${style.white(keyNames.join(', '))}`,
         `  ${kv('File:', style.path(saved.filePath))}`,
         '',
         callout('Next steps', [
@@ -451,7 +451,7 @@ export async function runEnv(args = [], options = {}) {
         exitCode: EXIT_CODES.OK,
       };
     }
-    const savedList = saved.length ? style.bold(saved.join(', ')) : style.dim('(none)');
+    const savedList = saved.length ? style.white(saved.join(', ')) : style.dim('(none)');
     const lines = [
       `${icon.ok()} ${style.green(`Saved ${saved.length} variable(s)`)} ${style.dim('to')} ${style.path(store.filePath)} ${style.dim(`${storageTag}:`)} ${savedList}`,
       ...(skipped.length ? [`${icon.warn()} ${style.yellow(`Skipped: ${skipped.join(', ')}`)}`] : []),
@@ -533,10 +533,10 @@ export async function runEnv(args = [], options = {}) {
       }
       return {
         text: [
-          `${icon.info()} ${style.boldYellow('Dry run — would clean env profile(s):')}`,
+          `${icon.info()} ${style.yellow('Dry run — would clean env profile(s):')}`,
           plan.previewText,
           ...(plan.keysToUnset.length
-            ? [`  ${style.bold('secrets.env')}: unset ${plan.keysToUnset.join(', ')}`]
+            ? [`  ${icon.bullet()} ${style.white('secrets.env')}: unset ${plan.keysToUnset.join(', ')}`]
             : []),
           ...(plan.sharedKeysKept.length
             ? [`  ${style.dim('shared keys kept:')} ${plan.sharedKeysKept.join(', ')}`]
@@ -562,9 +562,9 @@ export async function runEnv(args = [], options = {}) {
       return { text: JSON.stringify(jsonEnvelope(data), null, 2), data, exitCode: EXIT_CODES.OK };
     }
     const lines = [
-      `${icon.ok()} ${style.bold(res.summary)}`,
+      `${icon.ok()} ${style.green(res.summary)}`,
       ...(res.unsetKeys.length
-        ? [`  ${style.bold('secrets.env')}: ${style.dim('unset')} ${res.unsetKeys.join(', ')} ${style.dim(`(${res.secretsFile})`)}`]
+        ? [`  ${icon.bullet()} ${style.white('secrets.env')}: ${style.dim('unset')} ${res.unsetKeys.join(', ')} ${style.dim(`(${res.secretsFile})`)}`]
         : []),
       ...(res.sharedKeysKept.length
         ? [`  ${style.dim('shared keys kept:')} ${res.sharedKeysKept.join(', ')}`]

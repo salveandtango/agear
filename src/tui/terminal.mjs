@@ -902,23 +902,23 @@ export async function confirmAction({
 
   while (true) {
     const lines = [
-      `  ${dangerous ? t.err('!') : t.accent('›')} ${t.heading(title)}`,
+      `  ${dangerous ? icon.err() : icon.info()} ${t.heading(title)}`,
       '',
     ];
 
     if (willDo.length) {
       lines.push(`  ${t.muted('What will happen')}`);
-      for (const l of willDo) lines.push(`    ${t.muted('•')} ${l}`);
+      for (const l of willDo) lines.push(`    ${icon.bullet()} ${l}`);
       lines.push('');
     }
     if (willNotTouch.length) {
       lines.push(`  ${t.muted('What will NOT be touched')}`);
-      for (const l of willNotTouch) lines.push(`    ${t.ok('✓')} ${l}`);
+      for (const l of willNotTouch) lines.push(`    ${icon.ok()} ${l}`);
       lines.push('');
     }
     if (notices.length) {
       lines.push(`  ${t.muted('Notes')}`);
-      for (const l of notices) lines.push(`    ${t.warn('!')} ${l}`);
+      for (const l of notices) lines.push(`    ${icon.warn()} ${l}`);
       lines.push('');
     }
     if (previewLines.length) {

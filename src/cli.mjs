@@ -368,7 +368,7 @@ List all projects under <repo>/projects/ and show local bindings, custom skill d
 
 Declare a project from one pasted path. No questions are asked:
   - Project root: name = folder name; existing .agents/.claude/.opencode/.cursor skill dirs are detected
-    (none -> default .agents/skills).
+    (none → default .agents/skills).
   - Skill directory inside a project (e.g. <root>/.claude/skills or <root>/docs/ai-skills) or a single
     skill folder: the root is inferred (parent of .<tool>/skills, an already-bound project, or the nearest
     folder containing .git) and that directory is registered as a skill dir.
@@ -387,9 +387,9 @@ Options:
 
   'project bind': `Usage: agear project bind <name> <local-dir> [options]
 Bind <repo>/projects/<name> to <local-dir>. Then run \`agear apply --adopt\` to project in-workspace managed copies:
-  - projects/<name>/skills/*          -> configured project skill dirs (default .agents/skills + conditional .claude/skills)
-  - projects/<name>/extensions/omp/*  -> <local-dir>/.omp/extensions/*
-  - projects/<name>/files/**          -> <local-dir>/**
+  • projects/<name>/skills/*          → configured project skill dirs (default .agents/skills + conditional .claude/skills)
+  • projects/<name>/extensions/omp/*  → <local-dir>/.omp/extensions/*
+  • projects/<name>/files/**          → <local-dir>/**
 
 Options:
   --skill-dirs <dirs>       Comma-separated presets (agents,claude,opencode,cursor) or relative subdirs

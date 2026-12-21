@@ -196,7 +196,7 @@ export async function runAddProjectFlow({ io }) {
   const ok = await confirmAction({
     title: inferred.boundName ? `Update Project "${projectName}"` : `Add Project "${projectName}"`,
     willDo: [
-      inferred.boundName ? `Keep binding "${projectName}" -> ${resolvedDir}` : `Bind "${projectName}" -> ${resolvedDir} in local config`,
+      inferred.boundName ? `Keep binding "${projectName}" → ${resolvedDir}` : `Bind "${projectName}" → ${resolvedDir} in local config`,
       `Skill dirs: ${inferred.rels.join(', ')}`,
       toImport.length > 0
         ? `Import ${toImport.length} skill(s) into <repo>/projects/${projectName}/skills/ and mirror copies`
@@ -414,7 +414,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
       });
       if (namePrompt.cancelled || namePrompt.value === name) continue;
       const okRename = await confirmAction({
-        title: `Rename "${name}" -> "${namePrompt.value}"`,
+        title: `Rename "${name}" → "${namePrompt.value}"`,
         willDo: [
           `Move <repo>/projects/${name} to <repo>/projects/${namePrompt.value}`,
           'Update the local binding, skill dirs, ignore entries, and projection ledger',
@@ -427,7 +427,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         runProject(['rename', name, namePrompt.value]);
         return {
           quit: false,
-          statusBanner: `${icon.ok()} ${t.ok(`Renamed project "${name}" -> "${namePrompt.value}"`)}`,
+          statusBanner: `${icon.ok()} ${t.ok(`Renamed project "${name}" → "${namePrompt.value}"`)}`,
         };
       }
     } else if (pick.value === 'rebind-dir') {
@@ -452,7 +452,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
       const ok = await confirmAction({
         title: `Confirm Directory Update for "${name}"`,
         willDo: [
-          `Update binding "${name}": ${localDir} -> ${newDir}`,
+          `Update binding "${name}": ${localDir} → ${newDir}`,
           'Run `agear apply --adopt` to project managed files and skills',
         ],
         willNotTouch: ['Files in the previous directory', 'Differing local files (protected as conflicts)'],
@@ -677,7 +677,7 @@ export async function runProjectsManager({ io, envOpts = {} }) {
     );
     const importable = localScan.untrackedSkills.filter(s => !s.conflictingSources);
     const previewLines = [
-      `Project: ${projName} -> ${resolvedDir}`,
+      `Project: ${projName} → ${resolvedDir}`,
       `Skill dirs: ${dirPick.rels.join(', ')}`,
       ...(importable.length
         ? [`Untracked local skills to import (${importable.length}): ${importable.map(s => s.id).join(', ')}`]
@@ -687,7 +687,7 @@ export async function runProjectsManager({ io, envOpts = {} }) {
     const okBind = await confirmAction({
       title: `Confirm Binding "${projName}"`,
       willDo: [
-        `Bind "${projName}" -> ${resolvedDir}`,
+        `Bind "${projName}" → ${resolvedDir}`,
         `Configure skill subdirectories: ${dirPick.rels.join(', ')}`,
         ...(importable.length ? [`Import ${importable.length} local skill(s) into sync repo`] : []),
         'Run `agear apply --adopt` to project managed files & skills',

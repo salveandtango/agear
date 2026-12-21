@@ -14,7 +14,19 @@ import {
   scanDirectoryTreeForSecrets,
   scanFilesForSecrets,
 } from '../core/safety.mjs';
-import { aiPromptLine, callout, createProgress, createYielder, formatSampleList, icon, section, stripControlChars, style } from '../core/ui.mjs';
+import {
+  aiPromptLine,
+  callout,
+  createProgress,
+  createYielder,
+  formatSampleList,
+  formatUpstreamUpdateList,
+  getTerminalWidth,
+  icon,
+  section,
+  stripControlChars,
+  style,
+} from '../core/ui.mjs';
 import {
   copyUpstreamTree,
   discoverSkillsInClone,
@@ -694,6 +706,7 @@ export async function runUpdateSkills(args, opts = {}) {
       return cleanId.startsWith('project/') ? cleanId : `skill/${cleanId}`;
     };
 
+    const width = getTerminalWidth({ columns: opts.columns });
     const lines = [];
     if (opts.check) {
       const checkScope = builtinSelected.length > 0 && groups.size === 0
@@ -701,13 +714,20 @@ export async function runUpdateSkills(args, opts = {}) {
         : `${totalChecked} active upstream skill(s) across ${scopeNote}`;
       lines.push(`${icon.ok()} ${style.white(`Checked ${checkScope}`)}${archived.length ? style.dim(` (${archived.length} archived snapshot(s) skipped)`) : ''}:`);
       if (available.length) {
-        lines.push(`  ${style.yellow(`Updates available (${available.length}):`)}`);
-        for (const item of available) {
-          lines.push(`    ${icon.bullet()} ${style.white(formatSkillLabel(item.id))} ${style.dim(`(${stripControlChars(item.source)}: ${stripControlChars(item.from)} -> ${stripControlChars(item.to)})`)}`);
-        }
-        lines.push('', callout('Next steps', [
-          `Run ${style.cmd('agear update')} ${style.dim('(or')} ${style.cmd('agear update <skill-id>')}${style.dim(')')} to pull upstream updates.`,
-        ], 'info'));
+        lines.push(
+          '',
+          section(`Updates available (${available.length}):`),
+          ...formatUpstreamUpdateList(available, {
+            width,
+            limit: Infinity,
+            formatLabel: formatSkillLabel,
+            showSource: true,
+          }),
+          '',
+          callout('Next steps', [
+            `Run ${style.cmd('agear update')} ${style.dim('(or')} ${style.cmd('agear update <skill-id>')}${style.dim(')')} to pull upstream updates.`,
+          ], 'info', { width }),
+        );
       } else {
         lines.push(`  ${style.ok('All tracked upstream skills are up to date.')}`);
       }
@@ -733,14 +753,14 @@ export async function runUpdateSkills(args, opts = {}) {
       lines.push('', `${icon.warn()} ${style.yellow(`Skipped locally customized skill(s) (${skippedModified.length}) — protected from overwrite:`)}`);
       for (const item of skippedModified) {
         const fromShort = item.fromCommit ? item.fromCommit.slice(0, 8) : 'unpinned';
-        lines.push(`  ${icon.bullet()} ${style.white(stripControlChars(item.label))} ${style.dim(`(${stripControlChars(item.source)}: ${fromShort} -> ${item.toCommit.slice(0, 8)})`)}`);
+        lines.push(`  ${icon.bullet()} ${style.white(stripControlChars(item.label))} ${style.dim(`(${stripControlChars(item.source)}: ${fromShort} → ${item.toCommit.slice(0, 8)})`)}`);
       }
       const firstId = skippedModified[0].id;
       lines.push('', callout('Resolve upstream vs local customizations', [
         `${style.dim('Manual:')}  ${style.cmd(`agear update ${firstId} --force`)}   ${style.dim('(overwrite local customizations with upstream)')}`,
         `         ${style.cmd(`agear upstream pin ${firstId}`)}  ${style.dim('(keep local version and mark upstream current)')}`,
         aiPromptLine('Run agear update -j, merge upstream changes into skippedModified skills, then run agear upstream pin <id> <toCommit> and agear sync -j.'),
-      ], 'warn'));
+      ], 'warn', { width }));
     }
 
     if (!opts.check && updated.length > 0) {
@@ -759,7 +779,7 @@ export async function runUpdateSkills(args, opts = {}) {
       }));
       const findings = scanFilesForSecrets(cfg.repoPath, dirty, loadAllowSecretRules(cfg.repoPath));
       if (findings.length) {
-        lines.push('', `${icon.warn()} ${style.boldYellow(`Warning: ${findings.length} potential secret match(es) in updated skill(s):`)}`);
+        lines.push('', `${icon.warn()} ${style.yellow(`Warning: ${findings.length} potential secret match(es) in updated skill(s):`)}`);
         lines.push(formatSecretFindings(findings, { repoDir: cfg.repoPath }));
       }
       let syncResult = null;

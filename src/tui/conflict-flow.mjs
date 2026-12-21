@@ -431,7 +431,7 @@ function describeEntry(entry) {
 
 function buildHunkHeaderLines(conflict, hunk, index, total, io) {
   const lines = [
-    `  ${t.err('!')} ${t.heading(`Merge Conflicts › ${displayPath(conflict)}`)}`,
+    `  ${icon.err()} ${t.heading(`Merge Conflicts · ${displayPath(conflict)}`)}`,
     `  ${t.muted(`Hunk ${index + 1}/${total} · local: ${hunk.localLabel} · remote: ${hunk.remoteLabel}`)}`,
   ];
   if (hunk.contextBefore.length) {
@@ -580,7 +580,7 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
       ? 'Conflict markers are incomplete or malformed — resolve the whole file.'
       : 'No conflict markers detected — resolve the whole file.';
   const headerLines = [
-    `  ${t.err('!')} ${t.heading(`Merge Conflicts › ${displayPath(conflict)}`)}`,
+    `  ${icon.err()} ${t.heading(`Merge Conflicts · ${displayPath(conflict)}`)}`,
     `  ${t.muted(`[${conflict.kind}${conflict.subkind ? ` · ${conflict.subkind}` : ''}]`)}`,
     `  ${t.warn('!')} ${t.warn(reason)}`,
     '',
@@ -679,7 +679,7 @@ async function resolveDeleteModifyEntry(ctx, entry) {
       ? 'Deleted locally, modified on remote.'
       : 'Deleted on both sides.';
   const headerLines = [
-    `  ${t.err('!')} ${t.heading(`Merge Conflicts › ${displayPath(conflict)}`)}`,
+    `  ${icon.err()} ${t.heading(`Merge Conflicts · ${displayPath(conflict)}`)}`,
     `  ${t.warn('!')} ${t.warn(scenario)}`,
     '',
     ...conflictDiffBlock(conflict, hunkCalloutLimit(ctx.io, 8)).map(line => `  ${line}`),
@@ -765,7 +765,7 @@ async function resolveProjectionEntry(ctx, entry) {
     ? `Unmanaged local skill differs from repo: ${conflict.id}`
     : `Unmanaged local project item differs from repo: ${conflict.id}`;
   const headerLines = [
-    `  ${t.err('!')} ${t.heading(`${merging ? 'Merge Conflicts' : 'Projection Conflicts'} › ${displayPath(conflict)}`)}`,
+    `  ${icon.err()} ${t.heading(`${merging ? 'Merge Conflicts' : 'Projection Conflicts'} · ${displayPath(conflict)}`)}`,
     `  ${t.warn('!')} ${t.warn(kindLine)}`,
     ...(conflict.localPaths?.length
       ? [`  ${t.muted(`Local path(s): ${conflict.localPaths.map(shortenHomePath).join(', ')}`)}`]
@@ -817,7 +817,7 @@ async function resolveUnsupportedEntry(ctx, entry) {
   const conflict = entry.conflict;
   const merging = mergeInProgress(loadConfig().repoPath);
   const headerLines = [
-    `  ${t.err('!')} ${t.heading(`${merging ? 'Merge Conflicts' : 'Projection Conflicts'} › ${displayPath(conflict)}`)}`,
+    `  ${icon.err()} ${t.heading(`${merging ? 'Merge Conflicts' : 'Projection Conflicts'} · ${displayPath(conflict)}`)}`,
     `  ${t.warn('!')} ${t.warn('This conflict cannot be auto-resolved from the TUI.')}`,
     '',
     ...conflictDiffBlock(conflict, hunkCalloutLimit(ctx.io, 10)).map(line => `  ${line}`),
@@ -1011,8 +1011,8 @@ export async function runConflictResolver({
           : `  ${t.ok('✓')} ${t.heading(`Projection Conflicts Resolved (${resolvedCount}/${entries.length} applied)`)}`);
       } else {
         headerLines.push(merging
-          ? `  ${t.err('!')} ${t.heading(`Merge Conflicts (${resolvedCount}/${entries.length} resolved)`)}`
-          : `  ${t.err('!')} ${t.heading(`Projection Conflicts (${resolvedCount}/${entries.length} resolved)`)}`);
+          ? `  ${icon.err()} ${t.heading(`Merge Conflicts (${resolvedCount}/${entries.length} resolved)`)}`
+          : `  ${icon.err()} ${t.heading(`Projection Conflicts (${resolvedCount}/${entries.length} resolved)`)}`);
       }
       headerLines.push(
         merging

@@ -399,7 +399,7 @@ test('project add infers the project from one path: root, ".", .claude/skills, c
 
   // h) rename keeps binding, skill dirs, and repo folder in sync
   const renamed = await runCli(['project', 'rename', 'mono', 'monorepo']);
-  assert.match(renamed, /Renamed project "mono" -> "monorepo"/);
+  assert.match(renamed, /Renamed project "mono" → "monorepo"/);
   const cfg = loadConfig();
   assert.equal(cfg.projects.monorepo, mono);
   assert.equal(cfg.projects.mono, undefined);
