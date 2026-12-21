@@ -597,7 +597,7 @@ function collectManagedSkillIds(repoPath) {
   return { globalSkills, projectSkills, allSkills };
 }
 
-function levenshtein(a, b) {
+function damerauLevenshtein(a, b) {
   const m = a.length;
   const n = b.length;
   const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
@@ -606,39 +606,87 @@ function levenshtein(a, b) {
   for (let i = 1; i <= m; i++) {
     for (let j = 1; j <= n; j++) {
       const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      let best = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        best = Math.min(best, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = best;
     }
   }
   return dp[m][n];
 }
 
-function rankSkillCandidates(target, candidateIds) {
-  const targetTokens = new Set(target.toLowerCase().split(/[-_]+/u).filter(Boolean));
-  const threshold = Math.max(3, Math.floor(target.length * 0.45));
+export function rankSkillCandidates(target, candidateIds) {
+  const lowTarget = String(target ?? '').toLowerCase();
+  if (!lowTarget) return [];
+  const targetParts = lowTarget.split(/[-_]+/u).filter(Boolean);
   const scored = [];
+
   for (const cand of candidateIds) {
-    const lowTarget = target.toLowerCase();
-    const lowCand = cand.toLowerCase();
-    const dist = levenshtein(lowTarget, lowCand);
-    const contains = lowCand.includes(lowTarget) || lowTarget.includes(lowCand);
-    const candTokens = lowCand.split(/[-_]+/u).filter(Boolean);
-    const sharedTokens = candTokens.filter(tok => targetTokens.has(tok)).length;
-    if (contains || sharedTokens > 0 || dist <= threshold) {
+    const lowCand = String(cand ?? '').toLowerCase();
+    if (!lowCand || lowCand === lowTarget) continue;
+    const candParts = lowCand.split(/[-_]+/u).filter(Boolean);
+    const sharesLeadingPrefix = targetParts.length >= 2
+      && candParts.length >= 2
+      && targetParts[0] === candParts[0];
+
+    const targetStemParts = sharesLeadingPrefix ? targetParts.slice(1) : targetParts;
+    const candStemParts = sharesLeadingPrefix ? candParts.slice(1) : candParts;
+    const targetStem = targetStemParts.join('-');
+    const candStem = candStemParts.join('-');
+    if (!targetStem || !candStem) continue;
+
+    const minStemLen = Math.min(targetStem.length, candStem.length);
+    const maxStemLen = Math.max(targetStem.length, candStem.length);
+    const stemDist = damerauLevenshtein(targetStem, candStem);
+    const fullDist = sharesLeadingPrefix ? stemDist : damerauLevenshtein(lowTarget, lowCand);
+    const maxAllowedEdits = maxStemLen <= 4 ? 1 : maxStemLen <= 9 ? 2 : 3;
+    const normDist = stemDist / maxStemLen;
+
+    const isCloseTypo = minStemLen >= 3 && stemDist <= maxAllowedEdits && normDist <= 0.30;
+    const isStrongContains = minStemLen >= 4
+      && (candStem.includes(targetStem) || targetStem.includes(candStem))
+      && (minStemLen / maxStemLen) >= 0.50;
+
+    const targetSet = new Set(targetStemParts);
+    const candSet = new Set(candStemParts);
+    const sharedTokens = [...targetSet].filter(tok => candSet.has(tok));
+    const unionCount = new Set([...targetSet, ...candSet]).size;
+    const jaccard = unionCount > 0 ? sharedTokens.length / unionCount : 0;
+    const sharedCharLen = sharedTokens.reduce((sum, tok) => sum + tok.length, 0);
+    const isStrongTokenOverlap = sharedTokens.length >= 2 && jaccard >= 0.50 && sharedCharLen >= 4;
+
+    if (isCloseTypo || isStrongContains || isStrongTokenOverlap) {
+      const tier = isCloseTypo ? 0 : isStrongContains ? 1 : 2;
       scored.push({
         id: cand,
-        contains: contains ? 0 : 1,
-        sharedPenalty: -sharedTokens,
-        dist,
+        tier,
+        normDist,
+        stemDist,
+        jaccard,
+        fullDist,
       });
     }
   }
+
   scored.sort((a, b) =>
-    a.contains - b.contains
-    || a.sharedPenalty - b.sharedPenalty
-    || a.dist - b.dist
+    a.tier - b.tier
+    || a.normDist - b.normDist
+    || a.stemDist - b.stemDist
+    || b.jaccard - a.jaccard
+    || a.fullDist - b.fullDist
     || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   );
-  return scored.slice(0, 3).map(s => s.id);
+
+  if (
+    scored.length >= 2
+    && scored[0].tier === 0
+    && scored[0].stemDist <= 2
+    && (scored[1].tier > 0 || scored[1].stemDist > scored[0].stemDist + 1)
+  ) {
+    return [scored[0].id];
+  }
+  return scored.slice(0, 2).map(s => s.id);
 }
 
 /**
@@ -647,20 +695,40 @@ function rankSkillCandidates(target, candidateIds) {
  */
 export function inspectDanglingProfileSkills(repoPath, profilesMap = loadAllEnvProfiles(repoPath)) {
   if (!profilesMap || profilesMap.size === 0) return [];
-  const { projectSkills, allSkills } = collectManagedSkillIds(repoPath);
+  const { globalSkills, projectSkills, allSkills } = collectManagedSkillIds(repoPath);
   const allList = [...allSkills].sort();
   const dangling = [];
 
   for (const profile of profilesMap.values()) {
     if (!profile.skills.length) continue;
-    const scopeValid = profile.scope.startsWith('project/')
-      ? (projectSkills.get(profile.scope.slice('project/'.length)) ?? new Set())
+    const isProjectScope = profile.scope.startsWith('project/');
+    const projName = isProjectScope ? profile.scope.slice('project/'.length) : null;
+    const scopeValid = isProjectScope
+      ? (projectSkills.get(projName) ?? new Set())
       : allSkills;
+    const scopePool = isProjectScope ? [...scopeValid].sort() : allList;
+
     for (const skillId of profile.skills) {
       if (scopeValid.has(skillId)) continue;
-      const scopePool = profile.scope.startsWith('project/')
-        ? [...new Set([...scopeValid, ...allList])]
-        : allList;
+      if (isProjectScope) {
+        const foundInScopes = [];
+        if (globalSkills.has(skillId)) foundInScopes.push('global');
+        for (const [otherProj, set] of projectSkills.entries()) {
+          if (otherProj !== projName && set.has(skillId)) {
+            foundInScopes.push(`project/${otherProj}`);
+          }
+        }
+        if (foundInScopes.length > 0) {
+          dangling.push({
+            profile: profile.id,
+            scope: profile.scope,
+            skill_id: skillId,
+            candidates: [],
+            found_in_scopes: foundInScopes,
+          });
+          continue;
+        }
+      }
       dangling.push({
         profile: profile.id,
         scope: profile.scope,

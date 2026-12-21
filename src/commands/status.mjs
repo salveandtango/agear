@@ -19,7 +19,7 @@ import {
   redactGitCredentials,
   statusPorcelain,
 } from '../core/git.mjs';
-import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
+import { formatDanglingProfileNotices, formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
 import {
   aiPromptLine,
   callout,
@@ -625,14 +625,7 @@ export async function runStatus(opts = {}) {
   }
 
   if (danglingSkills.length) {
-    lines.push('', section(`Dangling env-profiles references (${danglingSkills.length}):`));
-    for (const d of danglingSkills) {
-      const cand = d.candidates?.length
-        ? ` ${style.dim('-> did you mean:')} ${style.white(d.candidates.map(c => stripControlChars(c)).join(', '))}`
-        : '';
-      const body = `${style.white(stripControlChars(d.profile))} ${style.dim(`[${stripControlChars(d.scope)}]`)} references missing skill ${style.yellow(stripControlChars(d.skill_id))}${cand}`;
-      lines.push(...wrapIndented(`  ${icon.warn()} `, body, { width, continuationIndent: '    ' }));
-    }
+    lines.push('', ...formatDanglingProfileNotices(danglingSkills, { width }));
   }
 
   const projectNeedsApply = projectReports.some(pr => pr.items.some(i => ['needs-copy', 'needs-update', 'stale-removed'].includes(i.status)));
@@ -682,7 +675,7 @@ export async function runStatus(opts = {}) {
       aiPromptLine('Run agear status --no-fetch -j, merge adopt_conflicts so local copies match, then run agear sync -j.'),
     ], 'warn', { width }));
   } else if (danglingSkills.length || secretPermissions.tooPermissive) {
-    lines.push(callout('Next', ['Review the warnings above (dangling skill refs or secrets.env permissions).'], 'warn', { width }));
+    lines.push(callout('Next', ['Review the warnings above (missing skill refs in env-profiles.json or secrets.env permissions).'], 'warn', { width }));
   } else {
     lines.push(`${icon.ok()} ${style.green('Everything is synced and projected.')}`);
   }

@@ -2,7 +2,16 @@ import { discoverRepoProjectNames } from '../hosts/projects.mjs';
 import { knownSkillTargets } from './config.mjs';
 import { buildEnvLookup, evaluateProfile, loadAllEnvProfiles } from './env.mjs';
 import { isGitRepo } from './git.mjs';
-import { formatSampleList, icon, style, wrapIndented, wrapTokenList } from './ui.mjs';
+import {
+  formatSampleList,
+  getTerminalWidth,
+  icon,
+  section,
+  stripControlChars,
+  style,
+  wrapIndented,
+  wrapTokenList,
+} from './ui.mjs';
 
 function isApplicableEnvScope(scope, boundProjects) {
   if (scope === 'global') return true;
@@ -159,5 +168,95 @@ export function formatOnboardingNotices(radar, { includeTargets = true, includeP
     }
   }
 
+  return lines;
+}
+
+/**
+ * Format env-profiles entries that reference missing skills using a calm, aligned layout
+ * on wide terminals and clean hanging indentation on narrow terminals.
+ */
+export function formatDanglingProfileNotices(dangling, { width = getTerminalWidth(), indent = '', heading = null } = {}) {
+  if (!dangling?.length) return [];
+  const entries = dangling.map(d => ({
+    profile: stripControlChars(d.profile),
+    scope: stripControlChars(d.scope),
+    scopeTag: `[${stripControlChars(d.scope)}]`,
+    skillId: stripControlChars(d.skill_id),
+    foundInScopes: Array.isArray(d.found_in_scopes)
+      ? d.found_in_scopes.map(s => stripControlChars(s)).filter(Boolean)
+      : [],
+    candidates: Array.isArray(d.candidates)
+      ? d.candidates.map(c => stripControlChars(c)).filter(Boolean)
+      : [],
+  }));
+
+  const profileColWidth = Math.min(28, Math.max(...entries.map(e => e.profile.length)));
+  const scopeColWidth = Math.min(32, Math.max(...entries.map(e => e.scopeTag.length)));
+  const rowPrefixLen = indent.length + 4; // `${indent}  ! `
+  const subIndent = `${indent}    `;
+  const maxHeaderLen = Math.max(...entries.map(e =>
+    rowPrefixLen + Math.max(profileColWidth, e.profile.length) + 1 + Math.max(scopeColWidth, e.scopeTag.length),
+  ));
+  const maxAlignedRowLen = Math.max(...entries.map(e =>
+    rowPrefixLen
+      + Math.max(profileColWidth, e.profile.length)
+      + 1
+      + Math.max(scopeColWidth, e.scopeTag.length)
+      + 2
+      + 'missing skill: '.length
+      + e.skillId.length,
+  ));
+  const useWideTable = maxAlignedRowLen <= width;
+  const useAlignedHeader = maxHeaderLen <= width;
+
+  const lines = [section(heading ?? `Env profiles pointing to missing skills (${entries.length}):`)];
+  for (const entry of entries) {
+    const profPad = ' '.repeat(Math.max(0, profileColWidth - entry.profile.length));
+    const scopePad = ' '.repeat(Math.max(0, scopeColWidth - entry.scopeTag.length));
+    if (useWideTable) {
+      lines.push(
+        `${indent}  ${icon.warn()} ${style.white(entry.profile)}${profPad} ${style.dim(entry.scopeTag)}${scopePad}  ${style.dim('missing skill:')} ${style.yellow(entry.skillId)}`,
+      );
+    } else {
+      if (useAlignedHeader) {
+        lines.push(`${indent}  ${icon.warn()} ${style.white(entry.profile)}${profPad} ${style.dim(entry.scopeTag)}`);
+      } else {
+        lines.push(...wrapTokenList(
+          `${indent}  ${icon.warn()} `,
+          [style.white(entry.profile), style.dim(entry.scopeTag)],
+          { width, continuationIndent: subIndent },
+        ));
+      }
+      lines.push(...wrapTokenList(
+        subIndent,
+        [style.dim('missing skill:'), style.yellow(entry.skillId)],
+        { width, continuationIndent: subIndent },
+      ));
+    }
+
+    if (entry.foundInScopes.length > 0) {
+      const formattedScopes = entry.foundInScopes.map(s => (s === 'global' ? 'global skills' : s)).join(', ');
+      lines.push(...wrapIndented(
+        `${subIndent}${icon.arrow()} `,
+        `${style.dim('exists in')} ${style.white(formattedScopes)} ${style.dim(`(not in ${entry.scope})`)}`,
+        { width, continuationIndent: `${subIndent}  ` },
+      ));
+    } else if (entry.candidates.length > 0) {
+      const candTokens = entry.candidates.map((c, idx) =>
+        `${style.white(c)}${idx < entry.candidates.length - 1 ? style.dim(',') : ''}`,
+      );
+      lines.push(...wrapTokenList(
+        `${subIndent}${icon.arrow()} ${style.dim('closest match:')} `,
+        candTokens,
+        { width, continuationIndent: `${subIndent}  ` },
+      ));
+    }
+  }
+
+  lines.push(...wrapIndented(
+    `${indent}  `,
+    style.dim('(Update or remove stale entries in env-profiles.json)'),
+    { width, continuationIndent: `${indent}  ` },
+  ));
   return lines;
 }

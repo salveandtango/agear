@@ -6,9 +6,12 @@ import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCli } from '../src/cli.mjs';
+import { runEnv } from '../src/commands/env.mjs';
 import { runStatus } from '../src/commands/status.mjs';
 import { runSync } from '../src/commands/sync.mjs';
+import { inspectDanglingProfileSkills, rankSkillCandidates } from '../src/core/env.mjs';
 import { runGit } from '../src/core/git.mjs';
+import { formatDanglingProfileNotices } from '../src/core/onboarding.mjs';
 import { directoryHash } from '../src/core/safety.mjs';
 import {
   callout,
@@ -346,9 +349,6 @@ test('agear status formats cleanly at 68, 72, 80, and 140 columns with intact ca
     'fwd-git-submit-workflow',
     'fwd-local-iconnect-startup',
     'fwd-sync-worklog-to-ecd',
-    'fwd-ur-generation',
-    'fwd-fds-generation',
-    'fwd-incident-diagnostic',
     'preview:',
     'update',
     'items,',
@@ -361,6 +361,9 @@ test('agear status formats cleanly at 68, 72, 80, and 140 columns with intact ca
   for (const cols of [68, 72, 80, 140]) {
     const res = await runStatus({ noFetch: true, columns: cols });
     const lines = stripAnsi(res.text).split('\n');
+
+    // No bogus suggestions for unrelated shared-prefix skills
+    assert.doesNotMatch(res.text, /did you mean|closest match/u, `unexpected fuzzy suggestion at ${cols} cols:\n${res.text}`);
 
     // No orphaned leading commas or closing parens on any wrapped line
     for (const line of lines) {
@@ -387,7 +390,8 @@ test('agear status formats cleanly at 68, 72, 80, and 140 columns with intact ca
     }
 
     // Dangling warning continuations are indented cleanly (never snapping to col 0)
-    const danglingStart = lines.findIndex(l => l.startsWith('Dangling env-profiles references'));
+    const danglingStart = lines.findIndex(l => l.startsWith('Env profiles pointing to missing skills'));
+    assert.ok(danglingStart >= 0, `missing redesigned dangling heading at ${cols} cols:\n${res.text}`);
     for (let i = danglingStart + 1; i < calloutIdx; i += 1) {
       if (!lines[i]) continue;
       assert.ok(lines[i].startsWith('  '), `dangling continuation snapped to col 0 at ${cols} cols: ${JSON.stringify(lines[i])}`);
@@ -732,5 +736,133 @@ test('agear status keeps bound-project pending (local-modified) summary unbroken
       matchLine.length <= cols,
       `expected summary line <= ${cols} cols (${matchLine.length}): ${matchLine}`,
     );
+  }
+});
+
+test('rankSkillCandidates rejects shared-prefix noise and keeps genuine typos and renames', () => {
+  const pool = [
+    'fwd-db-query',
+    'fwd-fds-generation',
+    'fwd-incident-diagnostic',
+    'fwd-ur-generation',
+    'fwd-git-identity',
+    'sec-skill',
+    'db-query',
+  ];
+
+  // Unrelated skills sharing only the `fwd-` (or `fwd-git-`) prefix must NOT match
+  for (const unrelated of [
+    'fwd-confluence',
+    'fwd-git-submit-workflow',
+    'fwd-local-iconnect-startup',
+    'fwd-sync-worklog-to-ecd',
+  ]) {
+    assert.deepEqual(
+      rankSkillCandidates(unrelated, pool),
+      [],
+      `expected no fuzzy suggestions for unrelated skill "${unrelated}"`,
+    );
+  }
+
+  // Genuine typos and minor renames must still match cleanly
+  assert.deepEqual(rankSkillCandidates('fwd-db-qurey', pool), ['fwd-db-query']);
+  assert.deepEqual(rankSkillCandidates('fwd-db-qury', pool), ['fwd-db-query']);
+  assert.deepEqual(rankSkillCandidates('db-qurey', pool), ['db-query']);
+  assert.deepEqual(rankSkillCandidates('sec-skil', pool), ['sec-skill']);
+  assert.deepEqual(rankSkillCandidates('fwe-db-query', pool), ['fwd-db-query']);
+  assert.deepEqual(rankSkillCandidates('db-query', ['fwd-db-query', 'fwd-ur-generation']), ['fwd-db-query']);
+  // Exact match is handled by cross-scope detection, never as a fuzzy typo suggestion
+  assert.ok(!rankSkillCandidates('fwd-db-query', pool).includes('fwd-db-query'));
+  assert.deepEqual(rankSkillCandidates('fwd-db-query', ['fwd-db-query', 'fwd-ur-generation']), []);
+});
+
+test('inspectDanglingProfileSkills detects cross-scope skills and formats cleanly at 120 and 70 cols across status and env', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-dangling-ux-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { home, repo } = createOwnerScaleFixture(root);
+
+  // Add a typo profile and a cross-scope profile (project profile pointing to a global skill `browser-skill`)
+  const projEnvPath = join(repo, 'projects', 'FWDProject', 'env-profiles.json');
+  const projEnv = JSON.parse(readFileSync(projEnvPath, 'utf8'));
+  projEnv.profiles['fwd-db-typo'] = { skills: ['fwd-db-qurey'], keys: [] };
+  projEnv.profiles['fwd-global-ref'] = { skills: ['browser-skill'], keys: [] };
+  writeFileSync(projEnvPath, JSON.stringify(projEnv));
+
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+    FORCE_COLOR: '1',
+    NO_COLOR: undefined,
+  });
+
+  const dangling = inspectDanglingProfileSkills(repo);
+  const byProfile = new Map(dangling.map(d => [d.profile, d]));
+
+  for (const id of ['fwd-confluence', 'fwd-git-pat', 'fwd-git-identity', 'fwd-local-db', 'fwd-worklog']) {
+    const item = byProfile.get(id);
+    assert.ok(item, `expected dangling entry for ${id}`);
+    assert.deepEqual(item.candidates, []);
+    assert.equal(item.found_in_scopes, undefined);
+  }
+  assert.deepEqual(byProfile.get('fwd-db-typo').candidates, ['fwd-db-query']);
+  assert.equal(byProfile.get('fwd-db-typo').found_in_scopes, undefined);
+  assert.deepEqual(byProfile.get('fwd-global-ref').candidates, []);
+  assert.deepEqual(byProfile.get('fwd-global-ref').found_in_scopes, ['global']);
+
+  // Wide (120 cols): aligned columns and clean sub-notes
+  const wideColored = formatDanglingProfileNotices(dangling, { width: 120 }).join('\n');
+  assertOnlyFourColorSgr(wideColored, 'formatDanglingProfileNotices(120)');
+  const wideBoldLines = wideColored.split('\n').filter(l => /\x1b\[1m/.test(l));
+  assert.equal(wideBoldLines.length, 1);
+  assert.match(wideBoldLines[0], /^\x1b\[1m\x1b\[37mEnv profiles pointing to missing skills \(7\):\x1b\[0m$/u);
+  const wideLines = stripAnsi(wideColored).split('\n');
+  const wideRows = wideLines.filter(l => l.startsWith('  ! '));
+  assert.equal(wideRows.length, 7);
+  const colPositions = new Set(wideRows.map(l => l.indexOf('missing skill:')));
+  assert.equal(colPositions.size, 1, `expected aligned "missing skill:" column at 120 cols:\n${wideRows.join('\n')}`);
+  assert.ok(wideLines.some(l => l.includes('→ closest match: fwd-db-query')));
+  assert.ok(wideLines.some(l => l.includes('→ exists in global skills (not in project/FWDProject)')));
+  assert.ok(wideLines.some(l => l.includes('(Update or remove stale entries in env-profiles.json)')));
+  assert.doesNotMatch(wideLines.join('\n'), /->|did you mean/u);
+
+  // Narrow (70 cols): wraps cleanly <= 70 cols with hanging indents
+  const narrowColored = formatDanglingProfileNotices(dangling, { width: 70 }).join('\n');
+  assertOnlyFourColorSgr(narrowColored, 'formatDanglingProfileNotices(70)');
+  const narrowLines = stripAnsi(narrowColored).split('\n');
+  for (let i = 1; i < narrowLines.length; i += 1) {
+    assert.ok(narrowLines[i].length <= 70, `narrow line exceeded 70 cols (${narrowLines[i].length}): ${narrowLines[i]}`);
+    assert.ok(narrowLines[i].startsWith('  '), `narrow continuation snapped to col 0: ${JSON.stringify(narrowLines[i])}`);
+    assert.ok(!/^\s*[,)]/u.test(narrowLines[i]), `orphaned punctuation: ${JSON.stringify(narrowLines[i])}`);
+  }
+  assert.ok(narrowLines.some(l => l.includes('fwd-local-iconnect-startup')));
+  assert.ok(narrowLines.some(l => l.includes('→ closest match: fwd-db-query')));
+  assert.ok(narrowLines.some(l => l.includes('exists in global skills')));
+  assert.doesNotMatch(narrowLines.join('\n'), /->|did you mean/u);
+
+  // Verify `agear status`, `agear env list`, and `agear env check` share the redesigned output & 4-color policy
+  const statusOut = await runStatus({ noFetch: true, columns: 120 });
+  const envListOut = await runEnv(['list'], { repoPath: repo, columns: 120 });
+  const envCheckOut = await runEnv(['check'], { repoPath: repo, columns: 120 });
+  for (const [label, output] of [
+    ['agear status', statusOut.text],
+    ['agear env list', envListOut.text],
+    ['agear env check', envCheckOut.text],
+  ]) {
+    assertOnlyFourColorSgr(output, label);
+    const plain = stripAnsi(output);
+    assert.match(plain, /Env profiles pointing to missing skills \(7\):/u, `missing heading in ${label}`);
+    assert.match(plain, /→ closest match: fwd-db-query/u, `missing closest match in ${label}`);
+    assert.match(plain, /→ exists in global skills \(not in project\/FWDProject\)/u, `missing cross-scope hint in ${label}`);
+    assert.doesNotMatch(plain, /did you mean/u, `unexpected legacy text in ${label}`);
+    const boldLines = output.split('\n').filter(l => /\x1b\[1m/.test(l));
+    for (const line of boldLines) {
+      assert.match(line, /^\x1b\[1m\x1b\[37m/u, `unexpected bold styling in ${label}: ${JSON.stringify(line)}`);
+    }
   }
 });
