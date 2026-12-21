@@ -16,7 +16,10 @@ import { directoryHash } from '../src/core/safety.mjs';
 import {
   callout,
   createProgress,
+  formatBulletList,
+  formatInlineOrBulletList,
   formatUpstreamUpdateList,
+  section,
   SPINNER_FRAMES,
   stripAnsi,
   style,
@@ -27,6 +30,7 @@ import {
 } from '../src/core/ui.mjs';
 import { refreshUpstreamUpdateCache, upstreamCheckCacheFile } from '../src/core/upstream.mjs';
 import { buildDashboardState, renderDashboardHeader } from '../src/tui/dashboard.mjs';
+import { createScriptedTuiIO, outputViewer } from '../src/tui/terminal.mjs';
 import { panel } from '../src/tui/theme.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -959,4 +963,100 @@ test('unified symbols and 4-color ANSI policy apply across CLI commands and TUI 
   assert.match(stripAnsi(panel('OK', ['detail'], 'ok')), /^✓ OK/u);
   assert.match(stripAnsi(panel('Warn', ['detail'], 'warn')), /^! Warn/u);
   assert.match(stripAnsi(panel('Error', ['detail'], 'err')), /^× Error/u);
+});
+
+test('formatBulletList and formatInlineOrBulletList render vertical capped lists without mid-hyphen splits', () => {
+  const names = [
+    'agear', 'answer-me-with-html', 'ask-matt', 'code-review',
+    'codebase-design', 'diagnosing-bugs', 'domain-modeling', 'grill-me',
+    ...Array.from({ length: 44 }, (_, i) => `extra-${i + 1}`),
+  ];
+
+  // Single item stays compact inline
+  const single = formatInlineOrBulletList('Unchanged / up to date (1):', ['grill-me'], { width: 70 }).map(stripAnsi);
+  assert.deepEqual(single, ['Unchanged / up to date (1): grill-me']);
+
+  // Multi-item (52) renders vertically, capped at 8 + `… (+44 more)`, keeping `grill-me` intact
+  const multi = formatInlineOrBulletList('Unchanged / up to date (52):', names, { width: 70, limit: 8 }).map(stripAnsi);
+  assert.equal(multi[0], 'Unchanged / up to date (52):');
+  assert.equal(multi.slice(1, 9).length, 8);
+  assert.ok(multi.slice(1, 9).every(l => l.startsWith('  • ')));
+  assert.ok(multi.includes('  • grill-me'));
+  assert.equal(multi.at(-1), '  … (+44 more)');
+  assert.doesNotMatch(multi.join('\n'), /grill\n|^-me/u);
+
+  const rawBullets = formatBulletList(['alpha-beta', 'gamma-delta'], { width: null, limit: 1 }).map(stripAnsi);
+  assert.deepEqual(rawBullets, ['  • alpha-beta', '  … (+1 more)']);
+});
+
+test('outputViewer aligns title, dividers, body lines, and callouts to a 2-space margin and matches content width', async t => {
+  const prevForce = process.env.FORCE_COLOR;
+  process.env.FORCE_COLOR = '1';
+  t.after(() => {
+    if (prevForce === undefined) delete process.env.FORCE_COLOR;
+    else process.env.FORCE_COLOR = prevForce;
+  });
+
+  const upToDate = [
+    'agear', 'answer-me-with-html', 'ask-matt', 'code-review',
+    'codebase-design', 'diagnosing-bugs', 'domain-modeling', 'grill-me',
+    ...Array.from({ length: 44 }, (_, i) => `extra-${i + 1}`),
+  ];
+
+  for (const cols of [100, 70]) {
+    const contentWidth = Math.max(24, Math.min(cols - 4, 140));
+    const body = [
+      style.dim('Upstream check complete (12 repo(s) + 1 built-in, 7 archived skipped)'),
+      '',
+      section('Unchanged / up to date (52):'),
+      ...formatBulletList(upToDate, { width: contentWidth, limit: 8 }),
+      '',
+      section('Errors:'),
+      ...formatBulletList(
+        ['prototype: invalid skill or project identifier in upstreams.json'],
+        { width: contentWidth, limit: Infinity, bullet: style.red('×'), formatItem: s => style.red(s) },
+      ),
+      '',
+      section('Skipped locally customized skill(s) (1) — protected from overwrite:'),
+      `  ${style.yellow('!')} ${style.white('skill/browser-skill')}  ${style.dim('c92f519c')} ${style.dim('→')} ${style.yellow('e311bc6d')}  ${style.dim('(Tencent/BrowserSkill)')}`,
+      '',
+      callout('Resolve upstream vs local customizations', [
+        `${style.dim('Manual:')}  ${style.cmd('agear update browser-skill --force')}  ${style.dim('(overwrite local customizations with upstream)')}`,
+        `         ${style.cmd('agear upstream pin browser-skill')}  ${style.dim('(keep local version and mark upstream current)')}`,
+        `${style.dim('Ask AI:')}  ${style.white('"Run agear update -j, merge upstream changes into skippedModified skills, then run agear upstream pin <id> <toCommit> and agear sync -j."')}`,
+      ], 'warn', { width: contentWidth }),
+    ].join('\n');
+
+    const io = createScriptedTuiIO(['enter'], { columns: cols, rows: 40 });
+    await outputViewer({
+      title: 'Upstream Update Result',
+      content: body,
+      tone: 'err',
+      backLabel: 'Back to settings',
+      io,
+    });
+    const rendered = io.frames[0];
+    assertOnlyFourColorSgr(rendered, `outputViewer(${cols})`);
+    const lines = stripAnsi(rendered).split('\n');
+
+    // Every non-empty line starts with the exact 2-space margin
+    for (const line of lines) {
+      if (!line) continue;
+      assert.ok(line.startsWith('  '), `expected 2-space margin at ${cols} cols: ${JSON.stringify(line)}`);
+      assert.ok(line.length <= cols, `line exceeded ${cols} cols (${line.length}): ${JSON.stringify(line)}`);
+    }
+
+    // Both dividers match contentWidth (96 at 100 cols — NOT clamped to 84!)
+    const dividers = lines.filter(l => /^  ─+$/.test(l));
+    assert.equal(dividers.length, 2);
+    assert.equal(dividers[0].trim().length, contentWidth, `divider width mismatch at ${cols} cols`);
+    assert.equal(dividers[1].trim().length, contentWidth, `bottom divider width mismatch at ${cols} cols`);
+
+    // `grill-me` stays intact on one bullet line and capped summary shows `… (+44 more)`
+    assert.ok(lines.some(l => l.trim() === '• grill-me'));
+    assert.ok(lines.some(l => l.trim() === '… (+44 more)'));
+    assert.doesNotMatch(lines.join('\n'), /grill\n\s*-me/u);
+    assert.ok(lines.some(l => l.startsWith('  │ Ask AI:')));
+    assert.ok(lines.filter(l => l.startsWith('  │')).length >= 4);
+  }
 });

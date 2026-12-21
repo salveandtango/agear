@@ -24,6 +24,7 @@ import {
   aiPromptLine,
   callout,
   createProgress,
+  formatInlineOrBulletList,
   formatUpstreamUpdateList,
   getTerminalWidth,
   icon,
@@ -414,24 +415,24 @@ export async function runStatus(opts = {}) {
         : style.yellow(syncState);
     lines.push(`  ${kv('State:', coloredState)}`);
     if (localUnits.length) {
-      lines.push(...wrapTokenList(
-        `  ${style.dim(`Local changes (${localUnits.length}):`)} `,
-        formatCommaTokens(localUnits, localUnits.length, u => style.white(stripControlChars(u))),
-        { width, continuationIndent: '    ' },
+      lines.push(...formatInlineOrBulletList(
+        style.dim(`Local changes (${localUnits.length}):`),
+        localUnits,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: u => style.white(stripControlChars(u)) },
       ));
     }
     if (remoteUnits.length) {
-      lines.push(...wrapTokenList(
-        `  ${style.dim(`Remote updates (${remoteUnits.length}):`)} `,
-        formatCommaTokens(remoteUnits, remoteUnits.length, u => style.yellow(stripControlChars(u))),
-        { width, continuationIndent: '    ' },
+      lines.push(...formatInlineOrBulletList(
+        style.dim(`Remote updates (${remoteUnits.length}):`),
+        remoteUnits,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: u => style.yellow(stripControlChars(u)) },
       ));
     }
     if (divergedUnits.length) {
-      lines.push(...wrapTokenList(
-        `  ${style.dim(`Potential conflicts (${divergedUnits.length}):`)} `,
-        formatCommaTokens(divergedUnits, divergedUnits.length, u => style.red(stripControlChars(u))),
-        { width, continuationIndent: '    ' },
+      lines.push(...formatInlineOrBulletList(
+        style.dim(`Potential conflicts (${divergedUnits.length}):`),
+        divergedUnits,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: u => style.red(stripControlChars(u)) },
       ));
     }
   }
@@ -508,19 +509,22 @@ export async function runStatus(opts = {}) {
       const projAud = projectAudit.byProject[pr.name];
       if (projAud && !projAud.missingLocalDir) {
         if (projAud.untrackedSkills.length) {
-          const tokens = formatCommaTokens(projAud.untrackedSkills, 5, s => style.white(s.id));
-          lines.push(...wrapTokenList(
-            `    ${icon.warn()} ${style.yellow(`Untracked local skills (${projAud.untrackedSkills.length}):`)} `,
-            [...tokens, `${style.dim('— adopted by')} ${style.cmd('agear sync')} ${style.dim('(or')} ${style.cmd(`agear ignore project/${pr.name}/<id>`)}${style.dim(')')}`],
+          lines.push(...formatInlineOrBulletList(
+            `${icon.warn()} ${style.yellow(`Untracked local skills (${projAud.untrackedSkills.length}):`)}`,
+            projAud.untrackedSkills,
+            { width, indent: '    ', limit: 6, inlineMax: 1, formatItem: s => style.white(s.id) },
+          ));
+          lines.push(...wrapIndented(
+            '      ',
+            `${style.dim('Adopted by')} ${style.cmd('agear sync')} ${style.dim('(or')} ${style.cmd(`agear ignore project/${pr.name}/<id>`)}${style.dim(')')}`,
             { width, continuationIndent: '      ' },
           ));
         }
         if (projAud.invalidEntries.length) {
-          const tokens = formatCommaTokens(projAud.invalidEntries, 4, e => `${style.white(e.name)} ${style.dim(`(${e.reason})`)}`);
-          lines.push(...wrapTokenList(
-            `    ${icon.warn()} ${style.yellow(`Messy project entries (${projAud.invalidEntries.length}):`)} `,
-            tokens,
-            { width, continuationIndent: '      ' },
+          lines.push(...formatInlineOrBulletList(
+            `${icon.warn()} ${style.yellow(`Messy project entries (${projAud.invalidEntries.length}):`)}`,
+            projAud.invalidEntries,
+            { width, indent: '    ', limit: 6, inlineMax: 1, formatItem: e => `${style.white(e.name)} ${style.dim(`(${e.reason})`)}` },
           ));
         }
       }
@@ -531,10 +535,10 @@ export async function runStatus(opts = {}) {
   if (uniqueUntracked.length || audit.invalidEntries.length) {
     lines.push('', section('Local skills audit:'));
     if (uniqueUntracked.length) {
-      lines.push(...wrapTokenList(
-        `  ${icon.warn()} ${style.yellow(`Untracked local skills (${uniqueUntracked.length}):`)} `,
-        formatCommaTokens(uniqueUntracked, 5, s => style.white(s.id)),
-        { width, continuationIndent: '    ' },
+      lines.push(...formatInlineOrBulletList(
+        `${icon.warn()} ${style.yellow(`Untracked local skills (${uniqueUntracked.length}):`)}`,
+        uniqueUntracked,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: s => style.white(s.id) },
       ));
       lines.push(...wrapIndented(
         '    ',
@@ -543,10 +547,10 @@ export async function runStatus(opts = {}) {
       ));
     }
     if (audit.invalidEntries.length) {
-      lines.push(...wrapTokenList(
-        `  ${icon.warn()} ${style.yellow(`Non-skill / messy entries (${audit.invalidEntries.length}):`)} `,
-        formatCommaTokens(audit.invalidEntries, 5, e => `${style.white(e.name)} ${style.dim(`(${e.reason})`)}`),
-        { width, continuationIndent: '    ' },
+      lines.push(...formatInlineOrBulletList(
+        `${icon.warn()} ${style.yellow(`Non-skill / messy entries (${audit.invalidEntries.length}):`)}`,
+        audit.invalidEntries,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: e => `${style.white(e.name)} ${style.dim(`(${e.reason})`)}` },
       ));
       lines.push(...wrapIndented(
         '    ',
@@ -559,24 +563,24 @@ export async function runStatus(opts = {}) {
   if (adoptItems.length || adoptPlan.conflicts.length || adoptPlan.skipped.length) {
     lines.push('', section('Next sync will adopt:'));
     if (adoptItems.length) {
-      lines.push(...wrapTokenList(
-        `  ${icon.bullet()} ${style.yellow(`${adoptItems.length} new skill(s):`)} `,
-        formatCommaTokens(adoptItems, 8, i => style.white(adoptionLabel(i))),
-        { width, continuationIndent: '    ' },
+      lines.push(...formatInlineOrBulletList(
+        `${icon.bullet()} ${style.yellow(`${adoptItems.length} new skill(s):`)}`,
+        adoptItems,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: i => style.white(adoptionLabel(i)) },
       ));
     }
     if (adoptPlan.conflicts.length) {
-      lines.push(...wrapTokenList(
-        `  ${icon.warn()} ${style.yellow(`Not adopted — local copies differ (${adoptPlan.conflicts.length}):`)} `,
-        formatCommaTokens(adoptPlan.conflicts, 4, c => style.white(adoptionLabel(c))),
-        { width, continuationIndent: '    ' },
+      lines.push(...formatInlineOrBulletList(
+        `${icon.warn()} ${style.yellow(`Not adopted — local copies differ (${adoptPlan.conflicts.length}):`)}`,
+        adoptPlan.conflicts,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: c => style.white(adoptionLabel(c)) },
       ));
     }
     if (adoptPlan.skipped.length) {
-      lines.push(...wrapTokenList(
-        `  ${icon.warn()} ${style.yellow(`Not adopted (${adoptPlan.skipped.length}):`)} `,
-        formatCommaTokens(adoptPlan.skipped, 4, c => `${style.white(adoptionLabel(c))} ${style.dim(`(${c.reason})`)}`),
-        { width, continuationIndent: '    ' },
+      lines.push(...formatInlineOrBulletList(
+        `${icon.warn()} ${style.yellow(`Not adopted (${adoptPlan.skipped.length}):`)}`,
+        adoptPlan.skipped,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: c => `${style.white(adoptionLabel(c))} ${style.dim(`(${c.reason})`)}` },
       ));
     }
     if (adoptPlan.ignored.length) {
@@ -586,10 +590,10 @@ export async function runStatus(opts = {}) {
 
   if (deletedItems.length) {
     lines.push('', section('Locally deleted (pending confirmation):'));
-    lines.push(...wrapTokenList(
-      `  ${icon.warn()} ${style.yellow(`${deletedItems.length} managed skill(s) deleted locally:`)} `,
-      formatCommaTokens(deletedItems, 8, i => style.white(deletionLabel(i))),
-      { width, continuationIndent: '    ' },
+    lines.push(...formatInlineOrBulletList(
+      `${icon.warn()} ${style.yellow(`${deletedItems.length} managed skill(s) deleted locally:`)}`,
+      deletedItems,
+      { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: i => style.white(deletionLabel(i)) },
     ));
     lines.push(...wrapIndented(
       '    ',

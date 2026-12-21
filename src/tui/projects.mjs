@@ -12,7 +12,7 @@ import {
 } from '../core/config.mjs';
 import { isGitRepo } from '../core/git.mjs';
 import { isValidProjectName } from '../core/safety.mjs';
-import { formatSampleList, icon } from '../core/ui.mjs';
+import { formatInlineOrBulletList, formatSampleList, icon } from '../core/ui.mjs';
 import {
   applyProjects,
   auditBoundProjects,
@@ -127,18 +127,34 @@ function buildImportPreviewLines({ resolvedDir, projectName, rels, scanAll, repo
     `Local root:   ${resolvedDir}`,
     `Skill dirs:   ${rels.join(', ')}`,
     '',
-    toImport.length
-      ? `Skills to import (${toImport.length}): ${toImport.map(s => `${s.id} [${s.relDirs.join(', ')}]`).join(', ')}`
-      : 'Skills to import: none (future skills placed here will be detected automatically)',
+    ...(toImport.length
+      ? formatInlineOrBulletList(
+          `Skills to import (${toImport.length}):`,
+          toImport,
+          { width: null, limit: 8, inlineMax: 1, formatItem: s => `${s.id} [${s.relDirs.join(', ')}]` },
+        )
+      : ['Skills to import: none (future skills placed here will be detected automatically)']),
   ];
   if (alreadyTracked.length) {
-    lines.push(`Already in repo (${alreadyTracked.length}): ${alreadyTracked.map(s => s.id).join(', ')}`);
+    lines.push(...formatInlineOrBulletList(
+      `Already in repo (${alreadyTracked.length}):`,
+      alreadyTracked,
+      { width: null, limit: 8, inlineMax: 1, formatItem: s => s.id },
+    ));
   }
   if (conflicting.length) {
-    lines.push(`Conflicting across local dirs (skipped, ${conflicting.length}): ${conflicting.map(c => `${c.id} (${c.relDirs.join(' vs ')})`).join(', ')}`);
+    lines.push(...formatInlineOrBulletList(
+      `Conflicting across local dirs (skipped, ${conflicting.length}):`,
+      conflicting,
+      { width: null, limit: 8, inlineMax: 1, formatItem: c => `${c.id} (${c.relDirs.join(' vs ')})` },
+    ));
   }
   if (scanAll.invalidEntries.length) {
-    lines.push(`Ignored messy entries (${scanAll.invalidEntries.length}): ${scanAll.invalidEntries.map(e => `${e.name} (${e.reason})`).join(', ')}`);
+    lines.push(...formatInlineOrBulletList(
+      `Ignored messy entries (${scanAll.invalidEntries.length}):`,
+      scanAll.invalidEntries,
+      { width: null, limit: 8, inlineMax: 1, formatItem: e => `${e.name} (${e.reason})` },
+    ));
   }
   return { lines, toImport, conflicting };
 }
@@ -321,8 +337,18 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
     if (pick.value === 'import-untracked') {
       const previewText = [
         `Project: ${name} (${localDir})`,
-        `Skills to import (${untracked.length}): ${untracked.map(s => `${s.id} [${s.relDirs.join(', ')}]`).join(', ')}`,
-        ...(invalid.length ? [`Messy entries ignored (${invalid.length}): ${invalid.map(e => `${e.name} (${e.reason})`).join(', ')}`] : []),
+        ...formatInlineOrBulletList(
+          `Skills to import (${untracked.length}):`,
+          untracked,
+          { width: null, limit: 8, inlineMax: 1, formatItem: s => `${s.id} [${s.relDirs.join(', ')}]` },
+        ),
+        ...(invalid.length
+          ? formatInlineOrBulletList(
+              `Messy entries ignored (${invalid.length}):`,
+              invalid,
+              { width: null, limit: 8, inlineMax: 1, formatItem: e => `${e.name} (${e.reason})` },
+            )
+          : []),
       ].join('\n');
       const ok = await confirmAction({
         title: `Import ${untracked.length} Skill(s) into Project "${name}"`,
@@ -363,7 +389,11 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         `Current dirs: ${effective.rels.join(', ')}`,
         `New dirs:     ${dirPick.rels.join(', ')}`,
         ...(scanAfter.untrackedSkills.length
-          ? [`Detected untracked skills in selected dirs (${scanAfter.untrackedSkills.length}): ${scanAfter.untrackedSkills.map(s => s.id).join(', ')}`]
+          ? formatInlineOrBulletList(
+              `Detected untracked skills in selected dirs (${scanAfter.untrackedSkills.length}):`,
+              scanAfter.untrackedSkills,
+              { width: null, limit: 8, inlineMax: 1, formatItem: s => s.id },
+            )
           : []),
       ];
       const ok = await confirmAction({
@@ -680,7 +710,11 @@ export async function runProjectsManager({ io, envOpts = {} }) {
       `Project: ${projName} → ${resolvedDir}`,
       `Skill dirs: ${dirPick.rels.join(', ')}`,
       ...(importable.length
-        ? [`Untracked local skills to import (${importable.length}): ${importable.map(s => s.id).join(', ')}`]
+        ? formatInlineOrBulletList(
+            `Untracked local skills to import (${importable.length}):`,
+            importable,
+            { width: null, limit: 8, inlineMax: 1, formatItem: s => s.id },
+          )
         : []),
     ];
 

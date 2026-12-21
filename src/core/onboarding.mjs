@@ -3,7 +3,7 @@ import { knownSkillTargets } from './config.mjs';
 import { buildEnvLookup, evaluateProfile, loadAllEnvProfiles } from './env.mjs';
 import { isGitRepo } from './git.mjs';
 import {
-  formatSampleList,
+  formatInlineOrBulletList,
   getTerminalWidth,
   icon,
   section,
@@ -139,24 +139,11 @@ export function formatOnboardingNotices(radar, { includeTargets = true, includeP
   }
 
   if (includeProjects && radar.unboundProjects.length > 0) {
-    if (width) {
-      const shown = radar.unboundProjects.slice(0, 8);
-      const tokens = shown.map((p, idx) => `${style.white(p.name)}${idx < shown.length - 1 ? style.dim(',') : ''}`);
-      if (radar.unboundProjects.length > 8) {
-        tokens.push(style.dim(`(+${radar.unboundProjects.length - 8} more)`));
-      }
-      lines.push(...wrapTokenList(
-        `${indent}${icon.warn()} ${style.yellow(`Unbound repo project(s) (${radar.unboundProjects.length}):`)} `,
-        tokens,
-        { width, continuationIndent: `${indent}  ` },
-      ));
-    } else {
-      const sample = formatSampleList(radar.unboundProjects, 8, p => style.white(p.name), {
-        separator: style.dim(', '),
-        dimMore: true,
-      });
-      pushWarn(`${style.yellow(`Unbound repo project(s) (${radar.unboundProjects.length}):`)} ${sample}`);
-    }
+    lines.push(...formatInlineOrBulletList(
+      `${icon.warn()} ${style.yellow(`Unbound repo project(s) (${radar.unboundProjects.length}):`)}`,
+      radar.unboundProjects,
+      { width: width ?? null, indent, limit: 8, inlineMax: 1, formatItem: p => style.white(p.name) },
+    ));
     if (radar.unboundProjects.length === 1) {
       pushHint(`${style.dim('Bind locally:')} ${style.cmd(`agear project bind ${radar.unboundProjects[0].name} <local-dir>`)}`);
     } else {

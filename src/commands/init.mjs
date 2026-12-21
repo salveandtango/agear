@@ -30,7 +30,7 @@ import {
   validateGitRemoteUrl,
 } from '../core/git.mjs';
 import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
-import { callout, formatSampleList, getTerminalWidth, icon, kv, style, wrapTokenList } from '../core/ui.mjs';
+import { callout, formatInlineOrBulletList, getTerminalWidth, icon, kv, style } from '../core/ui.mjs';
 import { auditLocalSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 import { runApply } from './apply.mjs';
 const DEFAULT_GITIGNORE = `# OS & editor noise
@@ -194,37 +194,32 @@ export async function runInit(opts = {}) {
     lines.push('', applyResult.text);
   }
   if (uniqueUntracked.length || audit.invalidEntries.length) {
+    const width = getTerminalWidth({ columns: opts.columns });
     const auditLines = [];
     if (uniqueUntracked.length) {
-      const sample = formatSampleList(uniqueUntracked, 5, s => style.white(s.id), {
-        separator: style.dim(', '),
-        dimMore: true,
-      });
       auditLines.push(
-        `${style.yellow(`Found ${uniqueUntracked.length} local skill(s) not yet in the sync repo:`)} ${sample}`,
+        ...formatInlineOrBulletList(
+          style.yellow(`Found ${uniqueUntracked.length} local skill(s) not yet in the sync repo:`),
+          uniqueUntracked,
+          { width: null, limit: 6, inlineMax: 1, formatItem: s => style.white(s.id) },
+        ),
         `  ${style.dim('The next')} ${style.cmd('agear sync')} ${style.dim('adopts them automatically (copies into the repo and links them back).')}`,
         `  ${style.dim('Keep any of them local-only with')} ${style.cmd('agear ignore <id>')} ${style.dim('first.')}`
       );
     }
     if (audit.invalidEntries.length) {
       if (auditLines.length) auditLines.push('');
-      const shown = audit.invalidEntries.slice(0, 5);
-      const messyTokens = shown.map((e, idx) => `${style.white(e.name)} ${style.dim(`(${e.reason})`)}${idx < shown.length - 1 ? style.dim(',') : ''}`);
-      if (audit.invalidEntries.length > 5) {
-        messyTokens.push(style.dim(`(+${audit.invalidEntries.length - 5} more)`));
-      }
-      const innerWidth = Math.max(20, getTerminalWidth({ columns: opts.columns }) - 2);
       auditLines.push(
-        ...wrapTokenList(
-          `${style.yellow(`Found ${audit.invalidEntries.length} non-skill / messy entry(s) in local skills dir:`)} `,
-          messyTokens,
-          { width: innerWidth, continuationIndent: '' },
+        ...formatInlineOrBulletList(
+          style.yellow(`Found ${audit.invalidEntries.length} non-skill / messy entry(s) in local skills dir:`),
+          audit.invalidEntries,
+          { width: null, limit: 6, inlineMax: 1, formatItem: e => `${style.white(e.name)} ${style.dim(`(${e.reason})`)}` },
         ),
         `${style.dim('agear skips entries without SKILL.md, broken symlinks, or invalid folder names.')}`,
         `${style.dim('Clean them up or move valid skills into')} ${style.path(repoSkillsDir)} ${style.dim('so they stay organized.')}`
       );
     }
-    lines.push('', callout('Local skills directory notice', auditLines, 'warn'));
+    lines.push('', callout('Local skills directory notice', auditLines, 'warn', { width }));
   }
 
   if (onboardingLines.length) {

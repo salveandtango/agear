@@ -85,7 +85,7 @@ test('sync auto-adopts new skills from every global skillTarget, links them back
   // Preview via status (human + JSON)
   const statusText = await runCli(['status', '--no-fetch']);
   assert.match(statusText, /Next sync will adopt/);
-  assert.match(statusText, /2 new skill\(s\): ai-made, npx-skill/);
+  assert.match(statusText, /2 new skill\(s\):[\s\S]*• ai-made[\s\S]*• npx-skill/);
   assert.match(statusText, /It will also adopt 2 new skill\(s\)/);
   const statusJson = JSON.parse(await runCli(['status', '--no-fetch', '-j']));
   assert.deepEqual(statusJson.will_adopt.map(w => w.id).sort(), ['ai-made', 'npx-skill']);

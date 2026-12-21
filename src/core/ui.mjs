@@ -524,6 +524,69 @@ export function formatSampleList(
 }
 
 /**
+ * Format items as a clean vertical bulleted list with optional truncation cap
+ * and hanging-indent wrapping. Pass `width: null` when feeding into `callout(...)`
+ * so lines wrap once without double-wrapping.
+ */
+export function formatBulletList(
+  items,
+  {
+    width = getTerminalWidth(),
+    indent = '',
+    limit = 10,
+    bullet = icon.bullet(),
+    formatItem = item => style.white(stripControlChars(item)),
+  } = {},
+) {
+  if (!items?.length) return [];
+  const shown = Number.isFinite(limit) ? items.slice(0, limit) : items;
+  const lines = [];
+  const prefix = `${indent}  ${bullet} `;
+  const cont = `${indent}    `;
+  for (const item of shown) {
+    const formatted = formatItem(item);
+    if (width === null) {
+      lines.push(`${prefix}${formatted}`);
+    } else {
+      lines.push(...wrapIndented(prefix, formatted, { width, continuationIndent: cont }));
+    }
+  }
+  if (items.length > shown.length) {
+    lines.push(`${indent}  ${style.dim(`… (+${items.length - shown.length} more)`)}`);
+  }
+  return lines;
+}
+
+/**
+ * Render single-item summaries inline (compact) and multi-item lists vertically
+ * with `•` bullets and a cap so hyphenated names never wrap into comma walls.
+ */
+export function formatInlineOrBulletList(
+  header,
+  items,
+  {
+    width = getTerminalWidth(),
+    indent = '',
+    limit = 8,
+    inlineMax = 1,
+    bullet = icon.bullet(),
+    formatItem = item => style.white(stripControlChars(item)),
+  } = {},
+) {
+  if (!items?.length) return [];
+  if (items.length <= inlineMax) {
+    const formatted = items.map(formatItem).join(style.dim(', '));
+    const head = `${indent}${header}`;
+    if (width === null) return [`${head} ${formatted}`];
+    return wrapIndented(`${head} `, formatted, { width, continuationIndent: `${indent}  ` });
+  }
+  return [
+    `${indent}${header}`,
+    ...formatBulletList(items, { width, indent, limit, bullet, formatItem }),
+  ];
+}
+
+/**
  * Format upstream update entries as an aligned vertical list on wide terminals
  * and clean 2-line hanging-indent entries on narrow terminals (hashes never split).
  */

@@ -478,7 +478,8 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
         const updateTargetId = current.kind === 'project-skill'
           ? `project/${current.project}/${current.id}`
           : current.id;
-        const chk = await runUpdateSkills([updateTargetId], { check: true, ...envOpts });
+        const viewerCols = Math.max(24, Math.min((io?.columns || 80) - 4, 140));
+        const chk = await runUpdateSkills([updateTargetId], { check: true, columns: viewerCols, ...envOpts });
         if (chk.available?.length > 0) {
           const okPull = await confirmAction({
             title: `Pull Upstream Update for ${current.label}`,
@@ -492,17 +493,20 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
             io,
           });
           if (okPull) {
-            const pulled = await runUpdateSkills([updateTargetId], { ...envOpts });
+            const pulled = await runUpdateSkills([updateTargetId], { columns: viewerCols, ...envOpts });
+            const pullTone = pulled.errors?.length ? 'err' : (pulled.skippedModified?.length ? 'warn' : 'ok');
             if (onMutated) onMutated();
             const v = await outputViewer({
-              title: `Updated ${current.label}`,
+              title: pulled.updated?.length ? `Updated ${current.label}` : `Upstream Update Result: ${current.label}`,
               content: pulled.text,
-              tone: 'ok',
+              tone: pullTone,
               backLabel: 'Back to search results',
               io,
             });
             if (v.action === 'quit') return { quit: true };
-            statusBanner = `${icon.ok()} ${t.ok(`Updated ${current.label}`)}`;
+            if (pulled.updated?.length) {
+              statusBanner = `${icon.ok()} ${t.ok(`Updated ${current.label}`)}`;
+            }
           }
         } else {
           const v = await outputViewer({

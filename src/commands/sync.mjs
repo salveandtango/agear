@@ -42,6 +42,7 @@ import {
   aiPromptLine,
   callout,
   createProgress,
+  formatInlineOrBulletList,
   formatSampleList,
   getTerminalWidth,
   icon,
@@ -144,29 +145,42 @@ function serializeAdoptResult(adoptResult) {
   };
 }
 
-function formatAdoptLines(adoptResult) {
+function formatAdoptLines(adoptResult, width = getTerminalWidth()) {
   const lines = [];
   if (!adoptResult) return lines;
   if (adoptResult.adopted.length) {
-    const items = formatSampleList(adoptResult.adopted, 6, adoptionLabel);
-    lines.push(`${icon.ok()} ${style.green(`Adopted ${adoptResult.adopted.length} new skill(s):`)} ${style.white(items)}`);
+    lines.push(...formatInlineOrBulletList(
+      `${icon.ok()} ${style.green(`Adopted ${adoptResult.adopted.length} new skill(s):`)}`,
+      adoptResult.adopted,
+      { width, limit: 8, inlineMax: 1, formatItem: a => style.white(adoptionLabel(a)) },
+    ));
   }
   if (adoptResult.upstreams.length) {
-    lines.push(`  ${style.dim('Tracked upstream from ~/.agents/.skill-lock.json:')} ${formatSampleList(adoptResult.upstreams, 4, u => `${u.id} (${u.source})`)}`);
+    lines.push(...formatInlineOrBulletList(
+      style.dim('Tracked upstream from ~/.agents/.skill-lock.json:'),
+      adoptResult.upstreams,
+      { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: u => `${style.white(u.id)} ${style.dim(`(${u.source})`)}` },
+    ));
   }
   if (adoptResult.copyFallbacks?.length) {
-    const items = formatSampleList(adoptResult.copyFallbacks, 4, f => adoptionLabel(f));
     lines.push(
-      `${icon.warn()} ${style.yellow(`Kept ${adoptResult.copyFallbacks.length} adopted skill(s) as managed copies (Windows junction unavailable):`)} ${items}`,
+      ...formatInlineOrBulletList(
+        `${icon.warn()} ${style.yellow(`Kept ${adoptResult.copyFallbacks.length} adopted skill(s) as managed copies (Windows junction unavailable):`)}`,
+        adoptResult.copyFallbacks,
+        { width, limit: 8, inlineMax: 1, formatItem: f => style.white(adoptionLabel(f)) },
+      ),
       `  ${style.dim('Managed copies stay in sync with the repo; local edits are protected from overwrite.')}`,
     );
   }
   if (adoptResult.conflicts.length) {
-    const items = formatSampleList(adoptResult.conflicts, 4, c => adoptionLabel(c));
-    lines.push(`${icon.warn()} ${style.yellow(`Not adopted — different local copies of the same skill (${adoptResult.conflicts.length}):`)} ${items}`);
+    lines.push(...formatInlineOrBulletList(
+      `${icon.warn()} ${style.yellow(`Not adopted — different local copies of the same skill (${adoptResult.conflicts.length}):`)}`,
+      adoptResult.conflicts,
+      { width, limit: 8, inlineMax: 1, formatItem: c => style.white(adoptionLabel(c)) },
+    ));
     for (const c of adoptResult.conflicts.slice(0, 3)) {
       if (c.paths?.length) {
-        lines.push(`  ${style.dim('-')} ${style.white(adoptionLabel(c))}: ${style.dim(c.paths.join(' vs '))}`);
+        lines.push(`  ${icon.bullet()} ${style.white(adoptionLabel(c))}: ${style.dim(c.paths.join(' vs '))}`);
       }
     }
     lines.push(
@@ -176,7 +190,11 @@ function formatAdoptLines(adoptResult) {
   }
   const notable = adoptResult.skipped.filter(s => s.reason !== 'already-in-repo');
   if (notable.length) {
-    lines.push(`${icon.warn()} ${style.yellow(`Not adopted (${notable.length}):`)} ${formatSampleList(notable, 4, s => `${adoptionLabel(s)} (${s.reason})`)}`);
+    lines.push(...formatInlineOrBulletList(
+      `${icon.warn()} ${style.yellow(`Not adopted (${notable.length}):`)}`,
+      notable,
+      { width, limit: 8, inlineMax: 1, formatItem: s => `${style.white(adoptionLabel(s))} ${style.dim(`(${s.reason})`)}` },
+    ));
   }
   return lines;
 }
@@ -197,7 +215,7 @@ async function promptConfirmLocalDeletions(deletedItems) {
   try {
     process.stdout.write(`\nLocally deleted skill(s) detected (${deletedItems.length}):\n`);
     for (const item of deletedItems) {
-      process.stdout.write(`  - ${deletionLabel(item)} (removed from ${item.deletedFrom.join(', ')})\n`);
+      process.stdout.write(`  ${icon.bullet()} ${deletionLabel(item)} (removed from ${item.deletedFrom.join(', ')})\n`);
     }
     const answer = await rl.question('Remove from sync repo and other machines? [y/N (No = restore locally)]: ');
     return /^y(?:es)?$/iu.test(answer.trim());
@@ -237,7 +255,11 @@ function formatConflictPauseResult(cfg, conflicts, logLines, { autoStaged = [], 
 
   const width = getTerminalWidth();
   logLines.push(
-    `${icon.err()} ${style.red(`Unresolved conflicts remain (${serialized.length}):`)} ${serialized.map(c => c.file).join(', ')}`,
+    ...formatInlineOrBulletList(
+      `${icon.err()} ${style.red(`Unresolved conflicts remain (${serialized.length}):`)}`,
+      serialized,
+      { width, limit: 8, inlineMax: 1, bullet: icon.err(), formatItem: c => style.white(c.file) },
+    ),
     '',
     callout('Next steps', [
       `${style.dim('Manual:')}  ${style.cmd(`agear resolve ${serialized[0]?.id ?? '<id>'} local | repo | <file>`)} ${style.dim('(or edit files and run')} ${style.cmd('agear sync')}${style.dim('; cancel with')} ${style.cmd('agear sync --abort')}${style.dim(')')}`,
@@ -299,7 +321,11 @@ export async function runSync(opts = {}) {
     if (mergeInProgress(repoDir)) {
       const autoStaged = autoStageResolvedTextConflicts(repoDir);
       if (autoStaged.length) {
-        logLines.push(`${icon.ok()} ${style.green(`Auto-staged ${autoStaged.length} resolved file(s):`)} ${autoStaged.join(', ')}`);
+        logLines.push(...formatInlineOrBulletList(
+          `${icon.ok()} ${style.green(`Auto-staged ${autoStaged.length} resolved file(s):`)}`,
+          autoStaged,
+          { width, limit: 8, inlineMax: 1 },
+        ));
       }
       const remaining = conflictFiles(repoDir);
       if (remaining.length > 0) {
@@ -377,10 +403,10 @@ export async function runSync(opts = {}) {
               exitCode: EXIT_CODES.ACTION_REQUIRED,
             };
           }
-          const labels = formatSampleList(deletedItems, 8, deletionLabel);
           const text = [
-            `${icon.warn()} ${style.yellow(`Locally deleted skill(s) detected (${deletedItems.length}):`)} ${style.white(labels)}`,
-            ...deletedItems.slice(0, 8).map(i => `  ${style.dim('-')} ${style.white(deletionLabel(i))} ${style.dim(`(removed from ${i.deletedFrom.join(', ')})`)}`),
+            `${icon.warn()} ${style.yellow(`Locally deleted skill(s) detected (${deletedItems.length}):`)}`,
+            ...deletedItems.slice(0, 8).map(i => `  ${icon.bullet()} ${style.white(deletionLabel(i))} ${style.dim(`(removed from ${i.deletedFrom.join(', ')})`)}`),
+            ...(deletedItems.length > 8 ? [`  ${style.dim(`… (+${deletedItems.length - 8} more)`)}`] : []),
             '',
             callout('Confirm before syncing', [
               `${style.dim('Manual:')}  ${style.cmd('agear sync --delete-removed')}   ${style.dim('Remove from repo and propagate deletion to other machines')}`,
@@ -420,13 +446,19 @@ export async function runSync(opts = {}) {
               currentCfg = saveConfig({ ...freshCfg, ignoredSkills: [...existingIgnored] });
             }
           }
-          const labels = formatSampleList(deletedFromRepo, 6, deletionLabel);
-          logLines.push(`${icon.ok()} ${style.green(`Removed ${deletedFromRepo.length} locally deleted skill(s) from repo:`)} ${style.white(labels)}`);
+          logLines.push(...formatInlineOrBulletList(
+            `${icon.ok()} ${style.green(`Removed ${deletedFromRepo.length} locally deleted skill(s) from repo:`)}`,
+            deletedFromRepo,
+            { width, limit: 8, inlineMax: 1, formatItem: i => style.white(deletionLabel(i)) },
+          ));
         }
         if (toRestore.length > 0) {
           restoredLocally = toRestore;
-          const labels = formatSampleList(restoredLocally, 6, deletionLabel);
-          logLines.push(`${icon.info()} ${style.yellow(`Restoring ${restoredLocally.length} locally deleted skill(s):`)} ${style.white(labels)}`);
+          logLines.push(...formatInlineOrBulletList(
+            `${icon.info()} ${style.yellow(`Restoring ${restoredLocally.length} locally deleted skill(s):`)}`,
+            restoredLocally,
+            { width, limit: 8, inlineMax: 1, formatItem: i => style.white(deletionLabel(i)) },
+          ));
         }
       }
 
@@ -438,7 +470,7 @@ export async function runSync(opts = {}) {
           lockFile: opts.skillLockFile,
           excludeLabels: deletedThisRun,
         });
-        logLines.push(...formatAdoptLines(adoptResult));
+        logLines.push(...formatAdoptLines(adoptResult, width));
       }
 
       // 0c. Harvest one-sided local edits from bound project directories (ledger update deferred until commit succeeds)
@@ -447,8 +479,11 @@ export async function runSync(opts = {}) {
         const { harvested, nextProjects } = harvestProjects(repoDir, currentCfg, loadApplied(), { persistLedger: false });
         if (harvested.length > 0) {
           pendingProjectsLedger = nextProjects;
-          const items = formatSampleList(harvested, 4, h => `project/${h.project}/${h.id}`);
-          logLines.push(`${icon.ok()} ${style.green('Harvested local project edits:')} ${style.white(items)}`);
+          logLines.push(...formatInlineOrBulletList(
+            `${icon.ok()} ${style.green('Harvested local project edits:')}`,
+            harvested,
+            { width, limit: 8, inlineMax: 1, formatItem: h => style.white(`project/${h.project}/${h.id}`) },
+          ));
         }
       }
 
@@ -466,13 +501,19 @@ export async function runSync(opts = {}) {
         updatedUpstreams = upRes.updated ?? [];
         skippedUpstreams = upRes.skippedModified ?? [];
         if (updatedUpstreams.length > 0) {
-          const labels = formatSampleList(updatedUpstreams, 6, u => u.id);
-          logLines.push(`${icon.ok()} ${style.green(`Updated ${updatedUpstreams.length} upstream skill(s):`)} ${style.white(labels)}`);
+          logLines.push(...formatInlineOrBulletList(
+            `${icon.ok()} ${style.green(`Updated ${updatedUpstreams.length} upstream skill(s):`)}`,
+            updatedUpstreams,
+            { width, limit: 8, inlineMax: 1, formatItem: u => style.white(u.id) },
+          ));
         }
         if (skippedUpstreams.length > 0) {
-          const labels = formatSampleList(skippedUpstreams, 6, u => u.id);
           logLines.push(
-            `${icon.warn()} ${style.yellow(`Skipped ${skippedUpstreams.length} customized upstream skill(s) (protected):`)} ${style.white(labels)}`,
+            ...formatInlineOrBulletList(
+              `${icon.warn()} ${style.yellow(`Skipped ${skippedUpstreams.length} customized upstream skill(s) (protected):`)}`,
+              skippedUpstreams,
+              { width, limit: 8, inlineMax: 1, formatItem: u => style.white(u.id) },
+            ),
             `  ${style.dim('Manual:')}  ${style.cmd(`agear update ${skippedUpstreams[0].id} --force`)} ${style.dim('or')} ${style.cmd(`agear upstream pin ${skippedUpstreams[0].id}`)}`,
             `  ${aiPromptLine('Run agear update -j, merge upstream changes into skippedModified skills, then run agear upstream pin <id> <toCommit> and agear sync -j.')}`,
           );
@@ -493,7 +534,11 @@ export async function runSync(opts = {}) {
         const summary = formatSampleList(units, 4);
         const message = opts.message || `sync(${hostname()}): update ${summary}`;
         commit(repoDir, message);
-        logLines.push(`${icon.ok()} ${style.green('Committed local changes:')} ${style.white(summary)}`);
+        logLines.push(...formatInlineOrBulletList(
+          `${icon.ok()} ${style.green('Committed local changes:')}`,
+          units,
+          { width, limit: 8, inlineMax: 1 },
+        ));
       }
       if (pendingProjectsLedger) {
         const latestLedger = loadApplied();
@@ -516,7 +561,11 @@ export async function runSync(opts = {}) {
                   : `${icon.ok()} ${style.green(`Auto-merged ${remoteName}/${branch} without conflicts.`)}`);
               }
             } else {
-              logLines.push(`${icon.warn()} ${style.yellow(`Merge conflicts detected in ${merged.conflicts.length} file(s):`)} ${merged.conflicts.join(', ')}`);
+              logLines.push(...formatInlineOrBulletList(
+                `${icon.warn()} ${style.yellow(`Merge conflicts detected in ${merged.conflicts.length} file(s):`)}`,
+                merged.conflicts,
+                { width, limit: 8, inlineMax: 1, bullet: icon.err() },
+              ));
               const conflicts = collectConflicts(cfg, loadApplied());
               return formatConflictPauseResult(cfg, conflicts, logLines, { json: Boolean(opts.json), adoptResult });
             }

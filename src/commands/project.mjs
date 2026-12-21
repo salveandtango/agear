@@ -13,7 +13,7 @@ import {
 } from '../core/config.mjs';
 import { dirtyPaths } from '../core/git.mjs';
 import { formatSecretFindings, isValidProjectName, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
-import { callout, formatSampleList, icon, kv, section, style } from '../core/ui.mjs';
+import { callout, formatInlineOrBulletList, getTerminalWidth, icon, kv, section, style } from '../core/ui.mjs';
 import { loadUpstreams, saveUpstreams } from '../core/upstream.mjs';
 import {
   applyProjects,
@@ -27,35 +27,49 @@ import {
 } from '../hosts/projects.mjs';
 import { removeWholeProject } from './remove.mjs';
 
-function formatProjectImportSummary(projectName, result, cfg) {
+function formatProjectImportSummary(projectName, result, cfg, opts = {}) {
+  const width = getTerminalWidth({ columns: opts.columns });
   const lines = [
     `${icon.ok()} ${style.white(`Imported ${result.imported.length} skill(s)`)} ${style.dim('into')} ${style.path(result.repoSkillsDir)}.`,
   ];
   if (result.imported.length) {
-    lines.push(`  ${style.dim('Imported:')} ${formatSampleList(result.imported, 6, s => style.white(s.id))}`);
+    lines.push(...formatInlineOrBulletList(
+      style.dim('Imported:'),
+      result.imported,
+      { width, indent: '  ', limit: 6, inlineMax: 1, formatItem: s => style.white(s.id) },
+    ));
   }
   if (result.skipped.length) {
-    lines.push(`  ${style.dim(`Skipped ${result.skipped.length} skill(s):`)} ${result.skipped.slice(0, 5).map(s => `${s.id} (${s.reason})`).join(', ')}${result.skipped.length > 5 ? ', ...' : ''}`);
+    lines.push(...formatInlineOrBulletList(
+      style.dim(`Skipped ${result.skipped.length} skill(s):`),
+      result.skipped,
+      { width, indent: '  ', limit: 6, inlineMax: 1, formatItem: s => `${style.white(s.id)} ${style.dim(`(${s.reason})`)}` },
+    ));
   }
   if (result.conflicts.length) {
-    const sample = result.conflicts.slice(0, 5).map(c => `${style.white(c.id)} ${style.dim(`(${c.relDirs.join(' vs ')})`)}`).join(', ');
     lines.push(
       '',
       callout(`Skipped ${result.conflicts.length} conflicting project skill(s)`, [
-        sample,
+        ...formatInlineOrBulletList(
+          style.yellow('Conflicting skills:'),
+          result.conflicts,
+          { width: null, limit: 6, inlineMax: 1, formatItem: c => `${style.white(c.id)} ${style.dim(`(${c.relDirs.join(' vs ')})`)}` },
+        ),
         style.dim('Local copies in multiple project skill directories differ. Reconcile them before re-running import.'),
-      ], 'warn'),
+      ], 'warn', { width }),
     );
   }
   if (result.ignored.length) {
-    const sample = result.ignored.slice(0, 5).map(i => `${style.white(i.name)} ${style.dim(`(${i.reason})`)}`).join(', ');
-    const more = result.ignored.length > 5 ? style.dim(` (+${result.ignored.length - 5} more)`) : '';
     lines.push(
       '',
       callout(`Ignored ${result.ignored.length} non-skill / messy entry(s)`, [
-        sample + more,
+        ...formatInlineOrBulletList(
+          style.yellow('Ignored entries:'),
+          result.ignored,
+          { width: null, limit: 6, inlineMax: 1, formatItem: i => `${style.white(i.name)} ${style.dim(`(${i.reason})`)}` },
+        ),
         style.dim(`Only valid skill directories containing SKILL.md are imported into projects/${projectName}/skills/.`),
-      ], 'warn'),
+      ], 'warn', { width }),
     );
   }
   const dirty = dirtyPaths(cfg.repoPath).filter(p => p.startsWith(`projects/${projectName}/skills/`));
@@ -217,7 +231,7 @@ export function runProject(args, opts = {}) {
 
     let findings = [];
     if (!opts.noImport) {
-      const imp = formatProjectImportSummary(projectName, importResult, cfg);
+      const imp = formatProjectImportSummary(projectName, importResult, cfg, opts);
       lines.push(...imp.lines);
       findings = imp.findings;
     }
@@ -322,7 +336,7 @@ export function runProject(args, opts = {}) {
         overwrite: Boolean(opts.overwrite),
       });
       ensureRepoProjectSkillsDir(cfg.repoPath, name);
-      const imp = formatProjectImportSummary(name, importResult, cfg);
+      const imp = formatProjectImportSummary(name, importResult, cfg, opts);
       lines.push(...imp.lines);
       findings = imp.findings;
       if (!opts.noApply) {
@@ -434,7 +448,7 @@ export function runProject(args, opts = {}) {
       configuredRels: cfg.projectSkillTargets?.[name] ?? null,
       overwrite: Boolean(opts.overwrite),
     });
-    const imp = formatProjectImportSummary(name, result, cfg);
+    const imp = formatProjectImportSummary(name, result, cfg, opts);
     const lines = [...imp.lines];
 
     if (!opts.noApply && boundDir && existsSync(boundDir)) {

@@ -9,7 +9,7 @@ import {
   callout,
   createProgress,
   formatActionTag,
-  formatSampleList,
+  formatInlineOrBulletList,
   getTerminalWidth,
   icon,
   style,
@@ -178,16 +178,26 @@ export async function runApply(opts = {}) {
   }
   if (copyFallbacks.length) {
     tips.push(
-      `${style.yellow(`Projected ${copyFallbacks.length} item(s) as managed copies because Windows junction creation is unavailable:`)} ${formatSampleList(copyFallbacks, 4, a => style.white(
-        a.kind === 'skill' ? `skill/${a.id}` : a.host ? `extension/${a.host}/${a.id}` : a.project ? `project/${a.project}/${a.id}` : a.id
-      ))}`,
+      ...formatInlineOrBulletList(
+        style.yellow(`Projected ${copyFallbacks.length} item(s) as managed copies because Windows junction creation is unavailable:`),
+        copyFallbacks,
+        {
+          width: null,
+          limit: 6,
+          inlineMax: 1,
+          formatItem: a => style.white(a.kind === 'skill' ? `skill/${a.id}` : a.host ? `extension/${a.host}/${a.id}` : a.project ? `project/${a.project}/${a.id}` : a.id),
+        },
+      ),
       `  ${style.dim('Managed copies stay in sync with the repo; local edits are protected and reported as conflicts.')}`
     );
   }
   if (projectLocalModified.length) {
-    const modifiedNames = projectLocalModified.map(m => style.white(`project/${m.project}/${m.id}`)).join(', ');
     tips.push(
-      `${style.yellow(`${projectLocalModified.length} bound project edit(s) pending harvest (not overwritten):`)} ${modifiedNames}`,
+      ...formatInlineOrBulletList(
+        style.yellow(`${projectLocalModified.length} bound project edit(s) pending harvest (not overwritten):`),
+        projectLocalModified,
+        { width: null, limit: 6, inlineMax: 1, formatItem: m => style.white(`project/${m.project}/${m.id}`) },
+      ),
       `  ${icon.bullet()} ${style.dim('Harvest & push local project edits:')} run ${style.cmd('agear sync')}`
     );
   }
@@ -195,9 +205,13 @@ export async function runApply(opts = {}) {
     const conflictNames = [
       ...skillConflicts.map(c => `skill/${c.id}`),
       ...projectConflicts.map(c => `project/${c.project}/${c.id}`),
-    ].map(n => style.white(n)).join(', ');
+    ];
     tips.push(
-      `${style.red(`${totalConflicts} conflict(s) protected (not overwritten):`)} ${conflictNames}`,
+      ...formatInlineOrBulletList(
+        style.red(`${totalConflicts} conflict(s) protected (not overwritten):`),
+        conflictNames,
+        { width: null, limit: 6, inlineMax: 1, bullet: icon.err() },
+      ),
       `  ${icon.bullet()} ${style.dim('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('or')} ${style.cmd('agear resolve <id> local | repo | <file>')} ${style.dim('(preview:')} ${style.cmd('agear apply --dry-run')}${style.dim(')')}`,
       `  ${icon.bullet()} ${aiPromptLine('Run agear resolve -j, merge the conflicting local and repo items, then run agear apply -j.')}`,
     );
@@ -205,47 +219,43 @@ export async function runApply(opts = {}) {
 
   const uniqueUntracked = uniqueUntrackedSkills(audit.untrackedSkills);
   if (uniqueUntracked.length) {
-    const sample = formatSampleList(uniqueUntracked, 4, s => style.white(s.id), {
-      separator: style.dim(', '),
-      dimMore: true,
-    });
     tips.push(
-      `${style.yellow(`${uniqueUntracked.length} untracked local skill(s) found:`)} ${sample}`,
+      ...formatInlineOrBulletList(
+        style.yellow(`${uniqueUntracked.length} untracked local skill(s) found:`),
+        uniqueUntracked,
+        { width: null, limit: 6, inlineMax: 1, formatItem: s => style.white(s.id) },
+      ),
       `  ${style.dim('Adopt them:')} ${style.cmd('agear sync')}  ${style.dim('|  Keep one out:')} ${style.cmd('agear ignore <id>')}`
     );
   }
   if (audit.invalidEntries.length) {
-    const sample = formatSampleList(
-      audit.invalidEntries,
-      4,
-      e => `${style.white(e.name)} ${style.dim(`(${e.reason})`)}`,
-      { dimMore: true },
-    );
     tips.push(
-      `${style.yellow(`${audit.invalidEntries.length} non-skill / messy local entry(s) ignored:`)} ${sample}`,
+      ...formatInlineOrBulletList(
+        style.yellow(`${audit.invalidEntries.length} non-skill / messy local entry(s) ignored:`),
+        audit.invalidEntries,
+        { width: null, limit: 6, inlineMax: 1, formatItem: e => `${style.white(e.name)} ${style.dim(`(${e.reason})`)}` },
+      ),
       `  ${style.dim('Valid skills must be directories containing SKILL.md inside')} ${style.path(join(cfg.repoPath, 'skills'))}`
     );
   }
   if (projectAudit.untrackedSkills.length) {
     const firstProj = projectAudit.untrackedSkills[0].project;
-    const sample = formatSampleList(projectAudit.untrackedSkills, 4, s => style.white(`${s.project}/${s.id}`), {
-      separator: style.dim(', '),
-      dimMore: true,
-    });
     tips.push(
-      `${style.yellow(`${projectAudit.untrackedSkills.length} untracked local project skill(s) found:`)} ${sample}`,
+      ...formatInlineOrBulletList(
+        style.yellow(`${projectAudit.untrackedSkills.length} untracked local project skill(s) found:`),
+        projectAudit.untrackedSkills,
+        { width: null, limit: 6, inlineMax: 1, formatItem: s => style.white(`${s.project}/${s.id}`) },
+      ),
       `  ${style.dim('Adopt them:')} ${style.cmd('agear sync')}  ${style.dim('|  Keep one out:')} ${style.cmd(`agear ignore project/${firstProj}/<id>`)}`
     );
   }
   if (projectAudit.invalidEntries.length) {
-    const sample = formatSampleList(
-      projectAudit.invalidEntries,
-      4,
-      e => `${style.white(`${e.project}/${e.name}`)} ${style.dim(`(${e.reason})`)}`,
-      { dimMore: true },
-    );
     tips.push(
-      `${style.yellow(`${projectAudit.invalidEntries.length} messy entry(s) in project skill dirs:`)} ${sample}`
+      ...formatInlineOrBulletList(
+        style.yellow(`${projectAudit.invalidEntries.length} messy entry(s) in project skill dirs:`),
+        projectAudit.invalidEntries,
+        { width: null, limit: 6, inlineMax: 1, formatItem: e => `${style.white(`${e.project}/${e.name}`)} ${style.dim(`(${e.reason})`)}` },
+      ),
     );
   }
 

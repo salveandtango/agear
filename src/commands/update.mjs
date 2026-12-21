@@ -19,7 +19,8 @@ import {
   callout,
   createProgress,
   createYielder,
-  formatSampleList,
+  formatBulletList,
+  formatInlineOrBulletList,
   formatUpstreamUpdateList,
   getTerminalWidth,
   icon,
@@ -732,28 +733,69 @@ export async function runUpdateSkills(args, opts = {}) {
         lines.push(`  ${style.ok('All tracked upstream skills are up to date.')}`);
       }
     } else {
-      lines.push(`${icon.ok()} ${style.white('Upstream check complete')} ${style.dim(`(${scopeNote}${archivedNote})`)}:`);
+      if (updated.length === 0 && errors.length === 0 && skippedModified.length === 0 && upToDate.length === 0) {
+        lines.push(`${icon.ok()} ${style.green('All tracked upstream skills are up to date.')} ${style.dim(`(${scopeNote}${archivedNote})`)}`);
+      } else {
+        lines.push(style.dim(`Upstream check complete (${scopeNote}${archivedNote})`));
+      }
       if (updated.length) {
-        lines.push(`  ${style.green(`Updated (${updated.length}):`)}`);
-        for (const item of updated) {
-          lines.push(`    ${icon.bullet()} ${style.white(formatSkillLabel(item.id))} ${style.dim(`(${stripControlChars(item.source)} @ ${stripControlChars(item.commit)})`)}`);
-        }
+        lines.push(
+          '',
+          section(`Updated (${updated.length}):`),
+          ...formatBulletList(updated, {
+            width,
+            limit: Infinity,
+            formatItem: item => `${style.white(formatSkillLabel(item.id))}  ${style.dim(`(${stripControlChars(item.source)} @ ${stripControlChars(item.commit)})`)}`,
+          }),
+        );
       }
       if (upToDate.length) {
-        lines.push(`  ${style.dim(`Unchanged / up to date (${upToDate.length}):`)} ${formatSampleList(upToDate, 8, x => stripControlChars(x), { dimMore: true })}`);
+        lines.push(
+          '',
+          section(`Unchanged / up to date (${upToDate.length}):`),
+          ...formatBulletList(upToDate, {
+            width,
+            limit: 8,
+            formatItem: x => style.white(stripControlChars(x)),
+          }),
+        );
       }
     }
 
     if (errors.length) {
-      lines.push('', `${icon.err()} ${style.red('Errors:')}`);
-      for (const err of errors) lines.push(`  ${icon.bullet()} ${style.red(stripControlChars(err))}`);
+      lines.push(
+        '',
+        section('Errors:'),
+        ...formatBulletList(errors, {
+          width: null,
+          limit: Infinity,
+          bullet: icon.err(),
+          formatItem: err => style.red(stripControlChars(err)),
+        }),
+      );
     }
 
     if (!opts.check && skippedModified.length > 0) {
-      lines.push('', `${icon.warn()} ${style.yellow(`Skipped locally customized skill(s) (${skippedModified.length}) — protected from overwrite:`)}`);
-      for (const item of skippedModified) {
-        const fromShort = item.fromCommit ? item.fromCommit.slice(0, 8) : 'unpinned';
-        lines.push(`  ${icon.bullet()} ${style.white(stripControlChars(item.label))} ${style.dim(`(${stripControlChars(item.source)}: ${fromShort} → ${item.toCommit.slice(0, 8)})`)}`);
+      const skippedRows = skippedModified.map(item => ({
+        label: stripControlChars(item.label),
+        from: item.fromCommit ? item.fromCommit.slice(0, 8) : 'unpinned',
+        to: item.toCommit.slice(0, 8),
+        source: stripControlChars(item.source),
+      }));
+      const nameColWidth = Math.min(32, Math.max(...skippedRows.map(r => r.label.length)));
+      const revColWidth = Math.max(...skippedRows.map(r => `${r.from} → ${r.to}`.length));
+      lines.push('', section(`Skipped locally customized skill(s) (${skippedModified.length}) — protected from overwrite:`));
+      for (const r of skippedRows) {
+        const revPlain = `${r.from} → ${r.to}`;
+        const namePad = ' '.repeat(Math.max(0, nameColWidth - r.label.length));
+        const revPad = ' '.repeat(Math.max(0, revColWidth - revPlain.length));
+        const rowLen = 4 + Math.max(nameColWidth, r.label.length) + 2 + revColWidth + 2 + r.source.length + 2;
+        if (rowLen <= width) {
+          lines.push(`  ${icon.warn()} ${style.white(r.label)}${namePad}  ${style.dim(r.from)} ${icon.arrow()} ${style.yellow(r.to)}${revPad}  ${style.dim(`(${r.source})`)}`);
+        } else {
+          lines.push(`  ${icon.warn()} ${style.white(r.label)}`);
+          lines.push(`    ${style.dim(r.from)} ${icon.arrow()} ${style.yellow(r.to)}  ${style.dim(`(${r.source})`)}`);
+        }
       }
       const firstId = skippedModified[0].id;
       lines.push('', callout('Resolve upstream vs local customizations', [
@@ -909,8 +951,16 @@ export function runUpstream(args, opts = {}) {
       `${icon.ok()} ${style.white(`Imported ${imported.length} upstream source(s)`)} ${style.dim('from')} ${style.path(lockPath)} ${style.dim('into upstreams.json.')}`,
     ];
     if (skipped.length) {
-      const sample = skipped.slice(0, 5).map(s => `${s.id}: ${s.reason}`).join(', ');
-      lines.push(`  ${icon.warn()} ${style.yellow(`Skipped ${skipped.length} entry/entries`)} ${style.dim(`(${sample}${skipped.length > 5 ? ', ...' : ''}).`)}`);
+      lines.push(...formatInlineOrBulletList(
+        `${icon.warn()} ${style.yellow(`Skipped ${skipped.length} entry/entries:`)}`,
+        skipped,
+        {
+          indent: '  ',
+          limit: 6,
+          inlineMax: 1,
+          formatItem: s => `${style.white(stripControlChars(s.id))} ${style.dim(`(${stripControlChars(s.reason)})`)}`,
+        },
+      ));
     }
     lines.push('', callout('Next steps', [
       `Run ${style.cmd('agear update --check')} to check for upstream GitHub updates, then ${style.cmd('agear sync')}.`,

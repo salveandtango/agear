@@ -499,7 +499,7 @@ test('agear update --check and update --sync run concurrently with multi-skill d
   writeFileSync(gitLog, '');
   const syncOut = await runCli(['update', '--sync']);
   assert.match(syncOut, /Updated \(3\)/);
-  assert.match(syncOut, /Unchanged \/ up to date \(2\): b-multi-2, c-third/);
+  assert.match(syncOut, /Unchanged \/ up to date \(2\):[\s\S]*• b-multi-2[\s\S]*• c-third/);
   assert.match(syncOut, /Pushed main to origin/);
 
   const updateOrder = [

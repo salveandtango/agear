@@ -25,7 +25,7 @@ import {
   loadAllEnvProfiles,
   planEnvProfileRemoval,
 } from '../core/env.mjs';
-import { icon } from '../core/ui.mjs';
+import { formatInlineOrBulletList, icon } from '../core/ui.mjs';
 import { auditLocalSkills } from '../hosts/skills.mjs';
 import { runSkillBrowser } from './browser.mjs';
 import { runConflictResolver } from './conflict-flow.mjs';
@@ -68,6 +68,7 @@ export async function runTui(opts = {}) {
     checkGhAuth: opts.checkGhAuth,
   };
 
+  const viewerCols = Math.max(24, Math.min((io?.columns || 80) - 4, 140));
   let pendingSubAction = null;
   let returnToSettings = false;
   let settingsCursor = 0;
@@ -125,7 +126,7 @@ export async function runTui(opts = {}) {
         }
 
         if (action === 'inspect-conflicts') {
-          const res = await runApply({ dryRun: true, ...envOpts });
+          const res = await runApply({ dryRun: true, columns: viewerCols, ...envOpts });
           const v = await outputViewer({ title: 'Unmanaged Conflicts Preview (Read-Only)', content: res.text, tone: 'warn', io });
           if (v.action === 'quit') return { text: '' };
           continue;
@@ -235,6 +236,7 @@ export async function runTui(opts = {}) {
             dryRun: true,
             adopt: useAdopt,
             migrateLegacy: useAdopt,
+            columns: viewerCols,
             ...envOpts,
           });
           const ok = await confirmAction({
@@ -252,7 +254,7 @@ export async function runTui(opts = {}) {
             io,
           });
           if (ok) {
-            const res = await runApply({ adopt: useAdopt, migrateLegacy: useAdopt, ...envOpts });
+            const res = await runApply({ adopt: useAdopt, migrateLegacy: useAdopt, columns: viewerCols, ...envOpts });
             const v = await outputViewer({ title: 'Apply Result', content: res.text, tone: 'ok', io });
             if (v.action === 'quit') return { text: '' };
           }
@@ -267,7 +269,7 @@ export async function runTui(opts = {}) {
 
         if (action === 'update') {
           io.render(`  ${t.heading('Checking Upstream GitHub Skills')}\n\n  ${t.muted('Fetching latest commit hashes from tracked repositories...')}`);
-          const checkRes = await runUpdateSkills([], { check: true, ...envOpts });
+          const checkRes = await runUpdateSkills([], { check: true, columns: viewerCols, ...envOpts });
           if (checkRes.available?.length > 0) {
             const okPull = await confirmAction({
               title: `Pull ${checkRes.available.length} Upstream Skill Update(s)`,
@@ -285,21 +287,23 @@ export async function runTui(opts = {}) {
             });
             if (okPull) {
               io.render(`  ${t.heading('Pulling Upstream Updates')}\n\n  ${t.muted('Cloning updated upstream repositories...')}`);
-              const pulled = await runUpdateSkills([], { ...envOpts });
+              const pulled = await runUpdateSkills([], { columns: viewerCols, ...envOpts });
+              const pullTone = pulled.errors?.length ? 'err' : (pulled.skippedModified?.length ? 'warn' : 'ok');
               const v = await outputViewer({
-                title: 'Upstream Updates Pulled',
+                title: pulled.updated?.length ? 'Upstream Updates Pulled' : 'Upstream Update Result',
                 content: pulled.text,
-                tone: 'ok',
+                tone: pullTone,
                 backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
                 io,
               });
               if (v.action === 'quit') return { text: '' };
             }
           } else {
+            const checkTone = checkRes.errors?.length ? 'err' : 'ok';
             const v = await outputViewer({
               title: 'Upstream Update Check',
               content: checkRes.text,
-              tone: 'ok',
+              tone: checkTone,
               backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
               io,
             });
@@ -340,7 +344,7 @@ export async function runTui(opts = {}) {
           });
           if (ok) {
             io.render(`  ${t.heading('Adding...')}\n\n  ${t.muted(isBuiltin ? 'Copying built-in agear skill...' : `Processing ${rawInput}...`)}`);
-            const res = await runAddSkill([rawInput], { ...envOpts });
+            const res = await runAddSkill([rawInput], { columns: viewerCols, ...envOpts });
             const v = await outputViewer({ title: 'Added', content: res.text, tone: 'ok', io });
             if (v.action === 'quit') return { text: '' };
           }
@@ -354,12 +358,20 @@ export async function runTui(opts = {}) {
             `Source directory: ${sourceDir}`,
             `Target sync repo: ${join(state.cfg.repoPath, 'skills')}`,
             '',
-            audit.untrackedSkills.length
-              ? `Valid untracked skills (${audit.untrackedSkills.length}): ${audit.untrackedSkills.map(s => s.id).join(', ')}`
-              : 'Valid untracked skills: none (all valid skills are already in the sync repo)',
+            ...(audit.untrackedSkills.length
+              ? formatInlineOrBulletList(
+                  `Valid untracked skills (${audit.untrackedSkills.length}):`,
+                  audit.untrackedSkills,
+                  { width: null, limit: 8, inlineMax: 1, formatItem: s => s.id },
+                )
+              : ['Valid untracked skills: none (all valid skills are already in the sync repo)']),
             ...(audit.invalidEntries.length
               ? [
-                  `Skipped / messy entries (${audit.invalidEntries.length}): ${audit.invalidEntries.map(e => `${e.name} (${e.reason})`).join(', ')}`,
+                  ...formatInlineOrBulletList(
+                    `Skipped / messy entries (${audit.invalidEntries.length}):`,
+                    audit.invalidEntries,
+                    { width: null, limit: 8, inlineMax: 1, formatItem: e => `${e.name} (${e.reason})` },
+                  ),
                   `To keep any skipped folder, place a SKILL.md inside ${join(state.cfg.repoPath, 'skills')}/<name>/.`,
                 ]
               : []),
@@ -579,7 +591,7 @@ export async function runTui(opts = {}) {
           if (modePick.value === 'online') {
             io.render(`  ${t.heading('Running Full Health Check')}\n\n  ${t.muted('Probing Git remote reachability and local environment...')}`);
           }
-          const doc = runDoctor({ noFetch: modePick.value === 'offline', noExitCode: true, ...envOpts });
+          const doc = runDoctor({ noFetch: modePick.value === 'offline', noExitCode: true, columns: viewerCols, ...envOpts });
           const tone = doc.summary.fail > 0 ? 'err' : doc.summary.warn > 0 ? 'warn' : 'ok';
           const v = await outputViewer({
             title: 'agear doctor',
@@ -876,6 +888,7 @@ export async function runTui(opts = {}) {
             const checkOut = await runEnv(['check', r.profile], {
               ...envOpts,
               ...(scopedProject ? { project: scopedProject } : {}),
+              columns: viewerCols,
               noExitCode: true,
             });
             const okSetup = await confirmAction({
@@ -1054,7 +1067,7 @@ export async function runTui(opts = {}) {
                     skillTargets: derived.skillTargets,
                     hosts: derived.hosts,
                   });
-                  const applied = await runApply({ ...envOpts });
+                  const applied = await runApply({ columns: viewerCols, ...envOpts });
                   const v = await outputViewer({ title: 'AI Tools Updated', content: applied.text, tone: 'ok', io });
                   if (v.action === 'quit') return { text: '' };
                 }
