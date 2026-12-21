@@ -327,9 +327,18 @@ test('sync --with-updates and TUI Sync Complete surface upstream update errors i
   );
   assert.match(resultFrame, /\x1b\[33m!\x1b\[0m \x1b\[1m\x1b\[37mSync Complete \(with upstream errors\)\x1b\[0m/);
   assert.match(resultFrame, /\x1b\[31m×\x1b\[0m \x1b\[31mFailed to update 1 upstream skill\(s\):\x1b\[0m/);
-  assert.match(resultFrame, /\x1b\[31mskill\/broken-skill: upstream subpath "skills\/broken-skill" no longer\x1b\[0m/);
-  assert.match(resultFrame, /\x1b\[31mcontains SKILL\.md in /);
-  assert.match(stripAnsi(resultFrame).replace(/\s+/gu, ' '), /no longer contains SKILL\.md/);
+  const resultLines = resultFrame.split('\n');
+  const errStart = resultLines.findIndex(l => /Failed to update 1 upstream skill\(s\):/.test(stripAnsi(l)));
+  const errEnd = resultLines.findIndex((l, idx) => idx > errStart && !l.trim());
+  assert.ok(errStart >= 0 && errEnd > errStart, 'expected wrapped error block before Applied workspace projection');
+  const errLines = resultLines.slice(errStart, errEnd);
+  for (const line of errLines) {
+    assert.match(line, /^\s*(?:\x1b\[31m[^\x1b]+\x1b\[0m\s*)+$/, `expected strictly red ANSI styling on error line: ${JSON.stringify(line)}`);
+  }
+  assert.match(
+    stripAnsi(errLines.join('\n')).replace(/\s+/gu, ' '),
+    /Failed to update 1 upstream skill\(s\): skill\/broken-skill: upstream subpath "skills\/broken-skill" no longer contains SKILL\.md in /,
+  );
 
   // JSON sync surfaces upstreamErrors in payload and warnings without ANSI codes.
   const jsonRes = await runSync({ withUpdates: true, json: true });
