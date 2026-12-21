@@ -485,10 +485,17 @@ export async function runStatus(opts = {}) {
     } else {
       const synced = pr.items.filter(i => i.status === 'synced').length;
       const pending = pr.items.filter(i => i.status !== 'synced');
-      const summary = pending.length
-        ? `${style.ok(`${synced} synced`)}, ${style.yellow(`${pending.length} pending (${[...new Set(pending.map(i => i.status))].join(', ')})`)}`
-        : style.ok(`${synced} synced`);
-      lines.push(...wrapIndented(`  ${style.white(`project/${pr.name}`)} `, `${style.dim(`(${pr.localDir}):`)} ${summary}`, { width, continuationIndent: '    ' }));
+      const summaryTokens = pending.length
+        ? [
+            style.dim(`(${pr.localDir}):`),
+            `${style.ok(`${synced} synced`)}${style.dim(',')}`,
+            style.yellow(`${pending.length} pending (${[...new Set(pending.map(i => i.status))].join(', ')})`),
+          ]
+        : [
+            style.dim(`(${pr.localDir}):`),
+            style.ok(`${synced} synced`),
+          ];
+      lines.push(...wrapTokenList(`  ${style.white(`project/${pr.name}`)} `, summaryTokens, { width, continuationIndent: '    ' }));
       if (pending.length) {
         const tokens = formatCommaTokens(
           pending,

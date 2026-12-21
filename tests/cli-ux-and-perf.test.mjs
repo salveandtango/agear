@@ -688,3 +688,49 @@ else finish();
   }
   assert.ok(maxOverlap <= 2, `expected bounded concurrency <= 2, observed overlap ${maxOverlap}`);
 });
+
+test('agear status keeps bound-project pending (local-modified) summary unbroken across OS path lengths and widths', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-proj-wrap-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { home, repo, projDir } = createOwnerScaleFixture(root);
+
+  // Edit 1 project skill copy and pin projectSkillTargets to the 2 populated dirs so status reports `1 pending (local-modified)`
+  const cfgPath = join(home, '.config', 'agear', 'v2-config.json');
+  const cfg = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  cfg.projectSkillTargets = { FWDProject: ['.agents/skills', '.claude/skills'] };
+  writeFileSync(cfgPath, JSON.stringify(cfg));
+  const localFile = join(projDir, '.agents', 'skills', 'fwd-db-query', 'SKILL.md');
+  writeFileSync(localFile, '---\nname: fwd-db-query\n---\n# local edit\n');
+
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+    NO_COLOR: '1',
+    FORCE_COLOR: undefined,
+  });
+
+  // Reproduce the exact Ubuntu CI wrap boundary (where `<prefix> (<path>): N synced, M pending` fits
+  // inside width while `(local-modified)` overflows by a few columns), plus 68/80/140 cols.
+  const fullLineLen = `  project/FWDProject (${projDir}): 7 synced, 1 pending (local-modified)`.length;
+  const ciBoundaryCols = fullLineLen - 12;
+
+  for (const cols of [68, 80, ciBoundaryCols, 140]) {
+    const res = await runStatus({ noFetch: true, columns: cols });
+    const lines = stripAnsi(res.text).split('\n');
+    const matchLine = lines.find(l => /\b1 pending \(local-modified\)/.test(l));
+    assert.ok(
+      matchLine,
+      `expected "1 pending (local-modified)" unbroken on one line at ${cols} cols:\n${res.text}`,
+    );
+    assert.ok(
+      matchLine.length <= cols,
+      `expected summary line <= ${cols} cols (${matchLine.length}): ${matchLine}`,
+    );
+  }
+});
