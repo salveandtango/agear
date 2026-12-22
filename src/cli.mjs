@@ -562,6 +562,11 @@ Rules:
   - Missing required keys fail fast before starting the command; optional keys leave parent env untouched
   - Child stdout, stderr, TTY, signals, and exit code pass through transparently (agear diagnostics stay on stderr)
 
+Security boundary:
+  Per-profile / per-skill injection reduces accidental credential exposure surface (logs, crash
+  dumps, unrelated child processes); it is not a privilege isolation sandbox against an agent
+  that can already execute arbitrary shell commands.
+
 Options:
   -p, --profile <name>      Explicit env profile to inject (repeatable)
   --skill <skill-id>        Explicit skill ID matching a single env profile
