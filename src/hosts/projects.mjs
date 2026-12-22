@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { isSkillIgnored, normalizeProjectSkillTargetRel, PROJECT_SKILL_TARGET_PRESETS, saveApplied, userHome } from '../core/config.mjs';
 import { formatDirectoryDiff, formatUnifiedDiff } from '../core/diff.mjs';
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
@@ -253,6 +253,12 @@ function dirContainsValidSkill(dirPath) {
   return false;
 }
 
+function globalSkillTargetMatches(target, suffix) {
+  if (typeof target !== 'string') return false;
+  const normalized = target.replace(/\\/gu, '/').replace(/\/+$/u, '');
+  return normalized.endsWith(suffix);
+}
+
 /**
  * Return known project-scoped skill directory presets with local detection status.
  */
@@ -262,10 +268,10 @@ export function knownProjectSkillTargets(localDir, globalSkillTargets = []) {
     const detectPath = join(localDir, preset.detectDir);
     let detected = existsSync(detectPath);
     if (!detected && preset.alias === 'claude') {
-      detected = globalSkillTargets.some(t => t.endsWith('/.claude/skills'));
+      detected = globalSkillTargets.some(t => globalSkillTargetMatches(t, '/.claude/skills'));
     }
     if (!detected && preset.alias === 'opencode') {
-      detected = globalSkillTargets.some(t => t.endsWith('/opencode/skills'));
+      detected = globalSkillTargets.some(t => globalSkillTargetMatches(t, '/opencode/skills'));
     }
     return {
       ...preset,
@@ -284,15 +290,15 @@ export function effectiveProjectSkillTargetRels(localDir, globalSkillTargets = [
     return { mode: 'custom', rels: [...new Set(configuredRels)] };
   }
   const rels = ['.agents/skills'];
-  const wantsClaude = globalSkillTargets.some(t => t.endsWith('/.claude/skills')) || existsSync(join(localDir, '.claude'));
+  const wantsClaude = globalSkillTargets.some(t => globalSkillTargetMatches(t, '/.claude/skills')) || existsSync(join(localDir, '.claude'));
   if (wantsClaude) {
     rels.push('.claude/skills');
   }
-  const wantsOpencode = globalSkillTargets.some(t => t.endsWith('/opencode/skills')) || existsSync(join(localDir, '.opencode'));
+  const wantsOpencode = globalSkillTargets.some(t => globalSkillTargetMatches(t, '/opencode/skills')) || existsSync(join(localDir, '.opencode'));
   if (wantsOpencode) {
     rels.push('.opencode/skills');
   }
-  const wantsCursor = globalSkillTargets.some(t => t.endsWith('/.cursor/skills')) || existsSync(join(localDir, '.cursor'));
+  const wantsCursor = globalSkillTargets.some(t => globalSkillTargetMatches(t, '/.cursor/skills')) || existsSync(join(localDir, '.cursor'));
   if (wantsCursor) {
     rels.push('.cursor/skills');
   }
@@ -315,9 +321,23 @@ function realOrResolved(p) {
   return safeRealpath(p) ?? resolve(p);
 }
 
+/**
+ * True when a `path.relative()` result is a non-empty relative path strictly below the base.
+ * Handles platform-specific separators and Windows drive/UNC forms: on Windows a sibling
+ * yields `..\Sibling`, a child uses backslashes, and a different drive yields `D:\...`.
+ */
+export function isSafeChildRelativePath(rel) {
+  if (typeof rel !== 'string' || !rel) return false;
+  const normalized = rel.replace(/\\/gu, '/');
+  if (normalized === '.' || normalized === '..' || normalized.startsWith('../') || normalized.startsWith('/')) {
+    return false;
+  }
+  if (isAbsolute(rel) || /^[A-Za-z]:\//u.test(normalized)) return false;
+  return true;
+}
+
 function isStrictAncestor(ancestor, child) {
-  const rel = relative(ancestor, child);
-  return Boolean(rel) && rel !== '..' && !rel.startsWith('../') && !rel.startsWith('/');
+  return isSafeChildRelativePath(relative(ancestor, child));
 }
 
 /** `<root>/.<tool>/skills` (e.g. `.claude/skills`, `.windsurf/skills`). */
