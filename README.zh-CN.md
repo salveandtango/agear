@@ -75,7 +75,7 @@ agear sync                    # 纳入、确认、同步并应用
 1. **一个可编辑的 Git 工作区**（默认 `~/.local/state/agear/repo`）作为唯一事实源：`skills/<id>/` 以符号链接挂到各工具技能目录，`extensions/<host>/<id>/` 存放各工具专属扩展，`projects/<name>/` 存放项目专属技能与文件。
 2. **`agear sync`** 自动纳入受管目录中的新技能、双向回采绑定项目的修改、提交前执行密钥扫描，然后提交/合并/推送并在本机应用。遇到冲突或本地删除时会暂停并展示清晰 diff——绝不静默覆盖或复活。
 3. **`agear resolve`** 把 Git 合并冲突与未受管的本地投影分歧统一到同一个查看/解决流程——在交互式 TTY 中打开两层嵌套交互式冲突解决器，在脚本与 AI Agent 场景下保持严格的 `-j` JSON 与非交互契约。
-4. **密钥只留在本地。** 用 `agear env add <skill> KEY1 'KEY2?'` 声明变量名；真实值只存于本机 `~/.config/agear/secrets.env`（`0600` 权限，永不提交）。技能脚本只读标准环境变量，通过 `agear run --skill <skill-id> -- <cmd>` 运行。提交、自动纳入与冲突解决前都会扫描并拦截明文 Token、`.env`、私钥与凭证文件（已核实的示例可用 `agear:allow-secret` 显式放行）。
+4. **密钥只留在本地。** 用 `agear env add <skill> KEY1 'KEY2?'` 声明变量名；真实值只存于本机 `~/.config/agear/secrets.env`（`0600` 权限，永不提交）。技能脚本只读标准环境变量，通过 `agear run --skill <skill-id> -- <cmd>` 运行。按 profile / 按技能的 `agear run` 注入用于缩小凭证意外暴露面（日志、崩溃转储、无关子进程），而非针对已能执行任意 Shell 命令的 Agent 的权限隔离沙箱。提交、自动纳入与冲突解决前都会扫描并拦截明文 Token、`.env`、私钥与凭证文件（已核实的示例可用 `agear:allow-secret` 显式放行）。
 5. **同样为 AI Agent 设计。** `agear add agear` 安装内置 companion skill；核心命令支持 `-j / --json`（`schema_version: 1`）与语义化退出码：`0` 成功，`1` 错误，`2` 需要处理，`3` 密钥拦截，`4` 未初始化。非交互调用永不阻塞在 TTY 确认提示上。
 
 ### 交互式冲突解决器

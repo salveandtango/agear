@@ -319,3 +319,63 @@ test('high-entropy sentinel values never leak across status, env, wide-permissio
   assert.equal(stJson.dangling_skills[0].skill_id, 'sec-skil');
   assert.ok(stJson.dangling_skills[0].candidates.includes('sec-skill'));
 });
+
+test('agear status -j resolves current_project using longest-prefix match for nested bound projects', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-nested-proj-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  const env = makeMachineEnv(home);
+  withIsolatedEnv(t, env);
+
+  await runCli(['init']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+
+  // Case 1: inner sorts before outer alphabetically in saved config
+  const outerDir = join(root, 'outer');
+  const innerDir = join(outerDir, 'inner');
+  const innerSubDir = join(innerDir, 'sub', 'deep');
+  const outerOnlySubDir = join(outerDir, 'other');
+  mkdirSync(innerSubDir, { recursive: true });
+  mkdirSync(outerOnlySubDir, { recursive: true });
+  mkdirSync(join(repo, 'projects', 'outer', 'skills', 'outer-skill'), { recursive: true });
+  writeFileSync(join(repo, 'projects', 'outer', 'skills', 'outer-skill', 'SKILL.md'), '---\nname: outer-skill\n---\n');
+  mkdirSync(join(repo, 'projects', 'inner', 'skills', 'inner-skill'), { recursive: true });
+  writeFileSync(join(repo, 'projects', 'inner', 'skills', 'inner-skill', 'SKILL.md'), '---\nname: inner-skill\n---\n');
+  await runCli(['project', 'bind', 'outer', outerDir]);
+  await runCli(['project', 'bind', 'inner', innerDir]);
+
+  // Case 2: a-outer sorts before z-inner alphabetically in saved config
+  const aOuterDir = join(root, 'a-outer');
+  const zInnerDir = join(aOuterDir, 'z-inner');
+  const zInnerSubDir = join(zInnerDir, 'pkg');
+  mkdirSync(zInnerSubDir, { recursive: true });
+  mkdirSync(join(repo, 'projects', 'a-outer', 'skills', 'ao-skill'), { recursive: true });
+  writeFileSync(join(repo, 'projects', 'a-outer', 'skills', 'ao-skill', 'SKILL.md'), '---\nname: ao-skill\n---\n');
+  mkdirSync(join(repo, 'projects', 'z-inner', 'skills', 'zi-skill'), { recursive: true });
+  writeFileSync(join(repo, 'projects', 'z-inner', 'skills', 'zi-skill', 'SKILL.md'), '---\nname: zi-skill\n---\n');
+  await runCli(['project', 'bind', 'a-outer', aOuterDir]);
+  await runCli(['project', 'bind', 'z-inner', zInnerDir]);
+
+  const insideInner = await runCliResult(['status', '--no-fetch', '-j'], { cwd: innerSubDir });
+  assert.equal(insideInner.exitCode, 0);
+  const insideInnerJson = JSON.parse(insideInner.text);
+  assert.equal(insideInnerJson.schema_version, 1);
+  assert.equal(insideInnerJson.current_project.name, 'inner');
+  assert.equal(insideInnerJson.current_project.localDir, innerDir);
+
+  const insideZInner = await runCliResult(['status', '--no-fetch', '-j'], { cwd: zInnerSubDir });
+  assert.equal(insideZInner.exitCode, 0);
+  const insideZInnerJson = JSON.parse(insideZInner.text);
+  assert.equal(insideZInnerJson.current_project.name, 'z-inner');
+  assert.equal(insideZInnerJson.current_project.localDir, zInnerDir);
+
+  const insideOuterOnly = await runCliResult(['status', '--no-fetch', '-j'], { cwd: outerOnlySubDir });
+  assert.equal(insideOuterOnly.exitCode, 0);
+  assert.equal(JSON.parse(insideOuterOnly.text).current_project.name, 'outer');
+
+  const outsideAll = await runCliResult(['status', '--no-fetch', '-j'], { cwd: root });
+  assert.equal(outsideAll.exitCode, 0);
+  assert.equal(JSON.parse(outsideAll.text).current_project, null);
+});

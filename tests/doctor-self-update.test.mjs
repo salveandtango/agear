@@ -592,6 +592,7 @@ test('agear self-update (npm mode) compares semver, handles --check, upgrades vi
     currentVersion: '2.0.2',
     runner: () => ({ status: 0, stdout: '2.1.0\n', stderr: '' }),
   }));
+  assert.equal(jsonOut.schema_version, 1);
   assert.equal(jsonOut.mode, 'npm');
   assert.equal(jsonOut.status, 'update-available');
   assert.equal(jsonOut.currentVersion, '2.0.2');

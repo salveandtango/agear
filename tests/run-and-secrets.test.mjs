@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { constants as osConstants, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -258,4 +258,98 @@ test('agear run enforces 4-tier env merge, pure stdout, exit-code passthrough, s
   assert.equal(missingBin.status, 127);
   assert.equal(missingBin.stdout, '');
   assert.match(missingBin.stderr, /failed to execute/);
+});
+
+test('agear run forwards SIGTERM to child process and exits 128 + sigNum without leaking sentinels', { skip: process.platform === 'win32' }, async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-run-signal-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const secretsFile = join(home, '.config', 'agear', 'secrets.env');
+  const sentinelStore = 'AGEAR_SIG_SENTINEL_STORE_99112233';
+  const sentinelInherit = 'AGEAR_SIG_SENTINEL_INHERIT_44556677';
+  mkdirSync(home, { recursive: true });
+  const env = makeMachineEnv(home, { SIG_INHERIT_KEY: sentinelInherit });
+
+  const initRes = runBin(['init'], env);
+  assert.equal(initRes.status, 0, initRes.stderr);
+
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  mkdirSync(join(repo, 'skills', 'sig-tool'), { recursive: true });
+  writeFileSync(join(repo, 'skills', 'sig-tool', 'SKILL.md'), '---\nname: sig-tool\n---\n');
+  writeFileSync(join(repo, 'env-profiles.json'), JSON.stringify({
+    version: 1,
+    profiles: {
+      sigprof: {
+        skills: ['sig-tool'],
+        keys: ['SIG_STORE_KEY', 'SIG_INHERIT_KEY'],
+      },
+    },
+  }), 'utf8');
+
+  const setRes = runBin(['env', 'set', 'SIG_STORE_KEY', '--stdin'], env, { input: `${sentinelStore}\n` });
+  assert.equal(setRes.status, 0, setRes.stderr);
+  chmodSync(secretsFile, 0o644);
+
+  const markerFile = join(root, 'sig-marker.txt');
+  const childScript = join(root, 'sig-child.mjs');
+  writeFileSync(childScript, [
+    "import { writeFileSync } from 'node:fs';",
+    `const markerFile = ${JSON.stringify(markerFile)};`,
+    "if (!process.env.SIG_STORE_KEY || !process.env.SIG_INHERIT_KEY) process.exit(99);",
+    "process.once('SIGTERM', () => {",
+    "  writeFileSync(markerFile, 'CHILD_GOT_SIGTERM', 'utf8');",
+    "  process.kill(process.pid, 'SIGTERM');",
+    "});",
+    "const keepAlive = setInterval(() => {}, 1000);",
+    "process.stdout.write('READY\\n');",
+    "setTimeout(() => { clearInterval(keepAlive); process.exit(98); }, 10000);",
+  ].join('\n'), 'utf8');
+
+  const result = await new Promise((resolvePromise, rejectPromise) => {
+    const proc = spawn(
+      process.execPath,
+      [BIN_PATH, 'run', '--skill', 'sig-tool', '--', process.execPath, childScript],
+      {
+        env: buildSubprocessEnv(env),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    let stdout = '';
+    let stderr = '';
+    let sent = false;
+    const safetyTimer = setTimeout(() => {
+      try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+      rejectPromise(new Error(`Timed out waiting for SIGTERM exit.\nstdout: ${stdout}\nstderr: ${stderr}`));
+    }, 10000);
+
+    proc.stdout.on('data', chunk => {
+      stdout += chunk.toString('utf8');
+      if (!sent && stdout.includes('READY\n')) {
+        sent = true;
+        proc.kill('SIGTERM');
+      }
+    });
+    proc.stderr.on('data', chunk => {
+      stderr += chunk.toString('utf8');
+    });
+    proc.once('error', err => {
+      clearTimeout(safetyTimer);
+      rejectPromise(err);
+    });
+    proc.once('close', (code, signal) => {
+      clearTimeout(safetyTimer);
+      resolvePromise({ code, signal, stdout, stderr });
+    });
+  });
+
+  const expectedExit = 128 + (osConstants.signals.SIGTERM ?? 15);
+  assert.equal(expectedExit, 143);
+  assert.equal(result.signal, null);
+  assert.equal(result.code, expectedExit, `expected exit ${expectedExit}, got ${result.code}; stderr: ${result.stderr}`);
+  assert.equal(readFileSync(markerFile, 'utf8'), 'CHILD_GOT_SIGTERM');
+  assert.equal(result.stdout.trim(), 'READY');
+  assert.match(result.stderr, /inherited required key\(s\).*SIG_INHERIT_KEY/);
+  assert.match(result.stderr, /wider than 0600/);
+  assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, new RegExp(`${sentinelStore}|${sentinelInherit}`));
 });
