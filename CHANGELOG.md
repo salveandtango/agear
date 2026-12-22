@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-22
+
+### Changed
+
+- Sped up `agear status` by ~2x (offline median ~576ms -> ~294ms) via a shared per-pass `directoryHash` cache, lightweight non-hashing discovery helpers, direct JS `PATH` lookups, single-call `git rev-list --left-right --count`, parallel remote/upstream checks, and deduplicated `gh auth status` checks per pass, paired with a `stderr`-only TTY loading spinner (#20).
+- Upgraded `agear sync`, `agear apply`, and `agear update` progress indicators to a smooth 80ms timer-driven spinner with cooperative event-loop yielding (#20).
+- Standardized CLI and TUI output onto a strict 4-color ANSI palette (`white`, `red`, `green`, `yellow`, with bold reserved for section headings), unified CLI/TUI symbols (`✓`, `!`, `×`, `•`, `→`, `│`) and vertical bullet lists, tighter dangling-skill matching with a redesigned missing-skill section, unbroken bound-project pending summaries, and clean narrow-terminal (68–80 col) wrapping with hanging indents and `│` callout box alignment (#20).
+
+### Fixed
+
+- Preserved 4-color ANSI styling in TUI `Sync Complete` and result viewers running inside Node.js `worker_threads` across all platforms by forwarding the main thread's resolved TTY color state into the worker (where `process.stdout.isTTY` is `undefined`), while keeping non-TTY, `NO_COLOR`, and `-j` output plain (#21).
+- Supported `prototype` as a valid skill ID without false upstream blocks, surfaced broken upstream subpath errors in `agear sync` and TUI `Sync Complete` without spuriously rewriting or committing `upstreams.json` for unchanged `builtin:agear`, and fixed singular/plural badge labels (#21).
+- Normalized Windows backslash path separators and rejected cross-drive and UNC paths in `isSafeChildRelativePath` / `isStrictAncestor` (`src/hosts/projects.mjs`) so sibling project directories are not misclassified during `agear project add`, and normalized backslash separators when matching global skill target presets (`knownProjectSkillTargets` / `effectiveProjectSkillTargetRels`) for Claude Code, OpenCode, and Cursor (#22).
+
 ## [0.1.1] - 2026-12-19
 
 ### Added
