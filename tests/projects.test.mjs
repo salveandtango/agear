@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { runCli } from '../src/cli.mjs';
 import { loadApplied, loadConfig } from '../src/core/config.mjs';
 import { runGit } from '../src/core/git.mjs';
+import { effectiveProjectSkillTargetRels, inferProjectFromPath, isSafeChildRelativePath, knownProjectSkillTargets } from '../src/hosts/projects.mjs';
 
 function withIsolatedEnv(t, overrides) {
   const keys = [
@@ -25,6 +26,58 @@ function withIsolatedEnv(t, overrides) {
     }
   });
 }
+
+test('isSafeChildRelativePath rejects Windows sibling/drive-absolute relative paths and accepts nested paths', () => {
+  for (const good of ['sub', 'sub/file', '.agents\\skills', 'a\\b\\c', 'nested/dir\\leaf']) {
+    assert.equal(isSafeChildRelativePath(good), true, `expected child relative path: ${good}`);
+  }
+  for (const bad of [
+    '', '.', '..', '../x', '..\\NewProj', '..\\..\\NewProj', '../..\\x',
+    '/abs', '\\abs', '//server/share', '\\\\server\\share', 'C:\\Other', 'C:/Other', 'D:\\B',
+  ]) {
+    assert.equal(isSafeChildRelativePath(bad), false, `expected non-child relative path: ${bad}`);
+  }
+});
+
+test('inferProjectFromPath treats a sibling of a bound project as a new root on every platform', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-project-sibling-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const acme = join(root, 'AcmeApp');
+  mkdirSync(join(acme, '.agents', 'skills', 'acme-skill'), { recursive: true });
+  writeFileSync(join(acme, '.agents', 'skills', 'acme-skill', 'SKILL.md'), '---\nname: acme-skill\n---\n# acme\n', 'utf8');
+  const newProj = join(root, 'NewProj');
+  mkdirSync(join(newProj, '.agents', 'skills', 'newproj-skill'), { recursive: true });
+  writeFileSync(join(newProj, '.agents', 'skills', 'newproj-skill', 'SKILL.md'), '---\nname: newproj-skill\n---\n# newproj\n', 'utf8');
+  const resolved = inferProjectFromPath(newProj, {
+    projects: { AcmeApp: acme },
+    skillTargets: [join(root, 'home', '.agents', 'skills')],
+  });
+  assert.equal(resolved.kind, 'root');
+  assert.equal(realpathSync(resolved.root), realpathSync(newProj));
+  assert.equal(resolved.name, 'NewProj');
+  assert.equal(resolved.addedRel, null);
+  assert.deepEqual(resolved.rels, ['.agents/skills']);
+});
+
+test('global skill targets match claude/opencode/cursor presets with Windows backslash paths', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-project-targets-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const localDir = join(root, 'DemoProj');
+  mkdirSync(localDir, { recursive: true });
+  const winTargets = [
+    'C:\\Users\\me\\.agents\\skills',
+    'C:\\Users\\me\\.claude\\skills',
+    'C:\\Users\\me\\opencode\\skills',
+    'C:\\Users\\me\\.cursor\\skills',
+  ];
+  assert.deepEqual(
+    effectiveProjectSkillTargetRels(localDir, winTargets).rels,
+    ['.agents/skills', '.claude/skills', '.opencode/skills', '.cursor/skills'],
+  );
+  const detected = knownProjectSkillTargets(localDir, winTargets);
+  assert.equal(detected.find(p => p.alias === 'claude').detected, true);
+  assert.equal(detected.find(p => p.alias === 'opencode').detected, true);
+});
 
 test('project bind/apply converts legacy symlinks into in-workspace managed copies (agy-compatible), updates, and prunes', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-project-')));
