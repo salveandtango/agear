@@ -13,7 +13,7 @@ import { planAdoption } from '../core/adopt.mjs';
 import { planLocalDeletions } from '../core/deletions.mjs';
 import { inspectDanglingProfileSkills, loadAllEnvProfiles } from '../core/env.mjs';
 import { inspectOnboarding } from '../core/onboarding.mjs';
-import { icon, renderAsciiBrandLines } from '../core/ui.mjs';
+import { icon, renderAsciiBrandLines, style, SYMBOLS } from '../core/ui.mjs';
 import { getKnownUpstreamUpdates } from '../core/upstream.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { auditBoundProjects, discoverRepoProjects, inspectProjects } from '../hosts/projects.mjs';
@@ -404,6 +404,12 @@ export function renderDashboardHeader(state, version, opts = {}) {
     t.muted(`${version}  ·  Interactive Control Center`),
     t.muted('Git-backed AI Skills & Extensions Sync'),
   ], { columns: opts.columns });
+  const updateLine = opts.updateInfo?.latestVersion
+    ? row(
+      'Update',
+      `${t.muted(`v${String(opts.updateInfo.currentVersion ?? version).replace(/^v/i, '')} ${SYMBOLS.arrow}`)} ${t.accent(`v${String(opts.updateInfo.latestVersion).replace(/^v/i, '')}`)} ${t.muted('· run')} ${style.cmd('agear self-update')}`,
+    )
+    : null;
 
   if (!state.initialized) {
     return [
@@ -411,6 +417,7 @@ export function renderDashboardHeader(state, version, opts = {}) {
       '',
       `  ${t.warn('!')} Status: Not Initialized${dot}${t.muted('Run the Setup Wizard below')}`,
       row('Repo', t.muted(shortenHome(state.cfg.repoPath))),
+      ...(updateLine ? [updateLine] : []),
     ];
   }
 
@@ -505,6 +512,7 @@ export function renderDashboardHeader(state, version, opts = {}) {
     row('Repo', `${repoName}  ${t.muted(repoMeta)}`),
     row('Overview', overview),
     row('Status', statusValue),
+    ...(updateLine ? [updateLine] : []),
   ];
 }
 
