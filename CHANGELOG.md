@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-23
+
+### Added
+
+- Fresh `agear init` (`initialized` and `cloned-empty`) and `agear onboard` now auto-install the bundled `builtin:agear` companion skill (`skills/agear/SKILL.md` with canonical `upstreams.json` metadata committed cleanly and zero spurious rewrites on `agear update`), while leaving populated cloned remotes and existing workspaces untouched; added `--no-agear-skill` opt-out (`init` / `onboard` / `tui`) and `companion_skill_installed` in `init -j`, with guaranteed non-resurrection after `agear remove skill/agear` or `agear ignore agear` (#25).
+- Added a non-blocking `agear status` Onboarding Radar notice (`missingCompanionSkill` in `status -j`) guiding existing repositories missing `skills/agear/SKILL.md` to run `agear add agear`, following the 4-color palette and narrow-terminal wrapping rules and suppressing itself once installed or ignored (#25).
+
+### Changed
+
+- Restored the `agear run` security boundary note across `README.md`, `README.zh-CN.md`, and `SUBCOMMAND_HELP.run` (`src/cli.mjs`), and added regression test coverage for POSIX `SIGTERM` forwarding in `agear run`, nested bound-project longest-prefix tie-breaking, and `self-update -j` `schema_version` (#24).
+
 ## [0.1.2] - 2026-12-22
 
 ### Changed
