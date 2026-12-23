@@ -32,6 +32,7 @@ import {
   runGhAuthLogin,
   setRemoteUrl,
   stageAll,
+  validateGitRefName,
   validateGitRemoteUrl,
 } from '../core/git.mjs';
 import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
@@ -89,7 +90,7 @@ export async function runInit(opts = {}) {
   const isFreshConfig = !existsSync(configFile());
   const cfg = loadConfig();
   const repoPath = opts.path ? resolvePathArg(opts.path) : cfg.repoPath;
-  const branch = opts.branch || cfg.branch || 'main';
+  const branch = opts.branch ? validateGitRefName(opts.branch, 'Git branch') : (cfg.branch || 'main');
   const remoteUrl = opts.remoteUrl ? validateGitRemoteUrl(opts.remoteUrl) : null;
   let action;
 
