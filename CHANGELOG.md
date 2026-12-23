@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-23
+
+### Added
+
+- Non-blocking startup version update check with 24-hour XDG state cache (`update-check.json`), detached background npm registry refresh, TUI header update indicator, and automatic skip for JSON/pipes/`run`/`path`/`self-update`/`CI`/`AGEAR_NO_UPDATE_CHECK=1`/local Git checkouts (#30).
+
+### Fixed
+
+- `agear add` P0 fixes: local directory/absolute path handling, `--branch` / `--branch=<ref>` support, symlink preservation/handling, inline `--flag=value` parsing, and path edge cases (#27).
+- Reject unsupported `agear sync --dry-run` with explicit guidance (`UNSUPPORTED_OPTION`), enforce per-command option validation across CLI commands, and support `agear init -b <branch>` short flag (#29).
+
+### Docs
+
+- Polish Chinese prose in `README.zh-CN.md` (#28) and document `AGEAR_NO_UPDATE_CHECK=1` (#30).
+
 ## [0.1.3] - 2026-12-23
 
 ### Added
