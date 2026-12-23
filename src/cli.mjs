@@ -456,6 +456,10 @@ that differ are reported and skipped; ids already in the repo are never overwrit
 If a merge is in progress, re-running \`agear sync\` auto-stages files without conflict markers
 and finishes the sync (or pauses with unresolved conflict details).
 
+\`agear sync\` always performs real workspace, Git, and host changes and does not support \`--dry-run\`.
+Use \`agear status --no-fetch\` (or the interactive TUI sync preview) to inspect pending changes, or
+\`agear apply --dry-run\` for a read-only projection preview.
+
 Options:
   -m, --message <msg>       Custom commit message
   --no-push                 Commit and merge locally without pushing
@@ -642,6 +646,91 @@ const HELP_ALIASES = {
   setup: 'onboard',
 };
 
+const COMMON_FLAG_KEYS = ['help', 'version'];
+
+const COMMAND_CANONICAL = Object.freeze({
+  ls: 'list',
+  find: 'search',
+  rm: 'remove',
+  setup: 'onboard',
+  upgrade: 'self-update',
+});
+
+// Command-level allowlist: every command only accepts the flags it actually consumes.
+const COMMAND_FLAG_KEYS = Object.freeze({
+  tui: ['noAgearSkill'],
+  onboard: ['noAgearSkill'],
+  init: ['path', 'branch', 'noApply', 'noAgearSkill', 'json'],
+  import: ['overwrite', 'link', 'project', 'json'],
+  // Keep harmless pasted-npx passthrough flags accepted for unquoted `agear add npx skills add ...` commands.
+  add: ['subpath', 'name', 'skill', 'project', 'ref', 'branch', 'exclude', 'noApply', 'host', 'json', 'agent', 'global', 'all', 'copy'],
+  update: ['check', 'sync', 'overwrite', 'host', 'json'],
+  upstream: ['project', 'json'],
+  ignore: ['list', 'json'],
+  unignore: ['json'],
+  remove: ['dryRun', 'project', 'overwrite', 'json'],
+  list: ['host', 'project', 'json', 'issues'],
+  search: ['host', 'project', 'json', 'issues'],
+  project: ['name', 'skillDirs', 'importProjectSkills', 'noImport', 'overwrite', 'noApply', 'dryRun', 'json'],
+  env: ['json', 'all', 'stdin', 'dryRun', 'overwrite', 'skill', 'project', 'profiles'],
+  status: ['noFetch', 'host', 'json'],
+  diff: ['json'],
+  path: ['json'],
+  apply: ['dryRun', 'host', 'adopt', 'noAdopt', 'migrateLegacy', 'noMigrateLegacy', 'noPrune', 'json'],
+  sync: ['message', 'noPush', 'noApply', 'noPrune', 'noAdoptNew', 'deleteRemoved', 'restoreRemoved', 'withUpdates', 'adopt', 'noAdopt', 'migrateLegacy', 'noMigrateLegacy', 'continueMerge', 'abort', 'host', 'json'],
+  resolve: ['json', 'dryRun', 'abort'],
+  // `run` accepts -j only so the handler can emit its explicit "does not accept -j/--json" error.
+  run: ['profiles', 'skill', 'json'],
+  config: ['json'],
+  doctor: ['noFetch', 'json'],
+  'self-update': ['check', 'json'],
+});
+
+function canonicalCommandName(command) {
+  return COMMAND_CANONICAL[command] ?? command;
+}
+
+function assertFlagsAllowed(command, usedOptions) {
+  const canonical = canonicalCommandName(command);
+  const allowed = COMMAND_FLAG_KEYS[canonical];
+  if (!allowed) return;
+  const dryRunOpt = canonical === 'sync' ? usedOptions.find(opt => opt.key === 'dryRun') : null;
+  if (dryRunOpt) {
+    throw new AgearError(
+      `Unknown option: ${dryRunOpt.token} — \`agear sync ${dryRunOpt.token}\` is not supported because sync performs real workspace, Git, and host changes. Use \`agear status --no-fetch\` (or the interactive TUI sync preview) to inspect pending changes, or \`agear apply --dry-run\` for a read-only projection preview.`,
+      {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'UNSUPPORTED_OPTION',
+        nextActions: [
+          { command: 'agear status --no-fetch', reason: 'Read-only preview of pending sync changes' },
+          { command: 'agear apply --dry-run', reason: 'Read-only preview of local projection changes' },
+        ],
+      },
+    );
+  }
+  const allowedKeys = new Set([...COMMON_FLAG_KEYS, ...allowed]);
+  for (const opt of usedOptions) {
+    if (!allowedKeys.has(opt.key)) {
+      throw new AgearError(
+        `Unknown option: ${opt.token} (not supported by this command \`agear ${command}\`). Run \`agear ${canonical} --help\` to see supported options.`,
+        { exitCode: EXIT_CODES.ERROR, code: 'UNKNOWN_OPTION' },
+      );
+    }
+    if (opt.valueOnBoolean) {
+      throw new AgearError(
+        `Unknown option: ${opt.token} (option does not accept a value). Run \`agear ${canonical} --help\` to see supported options.`,
+        { exitCode: EXIT_CODES.ERROR, code: 'INVALID_OPTION_VALUE' },
+      );
+    }
+  }
+}
+
+export function validateCommandFlags(command, argv = []) {
+  const { usedOptions } = parseFlags(argv);
+  assertFlagsAllowed(command, usedOptions);
+  return true;
+}
+
 function resolveHelp(parts) {
   if (!parts.length) return renderMainHelp();
   if (parts[0] === 'config') {
@@ -674,9 +763,52 @@ const LONG_VALUE_FLAGS = new Set([
   '--exclude',
 ]);
 
+const BOOLEAN_LONG_FLAGS = new Set([
+  '--no-adopt-new',
+  '--delete-removed',
+  '--restore-removed',
+  '--with-updates',
+  '--list',
+  '--import',
+  '--no-import',
+  '--global',
+  '--yes',
+  '--check',
+  '--sync',
+  '--json',
+  '--issues',
+  '--all',
+  '--stdin',
+  '--dry-run',
+  '--overwrite',
+  '--force',
+  '--link',
+  '--adopt',
+  '--no-adopt',
+  '--no-fetch',
+  '--no-push',
+  '--no-apply',
+  '--no-agear-skill',
+  '--no-prune',
+  '--migrate-legacy',
+  '--no-migrate-legacy',
+  '--continue',
+  '--abort',
+  '--copy',
+]);
+
 function parseFlags(argv) {
   const positionals = [];
   const preDashPositionals = [];
+  const usedOptions = [];
+  let currentRawArg = '';
+  let currentInlineValueOnBoolean = false;
+  const mark = (token, key) => {
+    const recordedToken = currentRawArg || token;
+    usedOptions.push(currentInlineValueOnBoolean
+      ? { token: recordedToken, key, valueOnBoolean: true }
+      : { token: recordedToken, key });
+  };
   const flags = {
     hasDoubleDash: false,
     afterDash: [],
@@ -692,6 +824,8 @@ function parseFlags(argv) {
 
   for (let i = 0; i < argv.length; i++) {
     const rawArg = argv[i];
+    currentRawArg = rawArg;
+    currentInlineValueOnBoolean = false;
     if (rawArg === '--') {
       flags.hasDoubleDash = true;
       flags.afterDash = argv.slice(i + 1);
@@ -709,6 +843,11 @@ function parseFlags(argv) {
           inlineValue = arg.slice(eqIdx + 1);
           arg = candidate;
           hasInlineValue = true;
+        } else if (BOOLEAN_LONG_FLAGS.has(candidate)) {
+          inlineValue = arg.slice(eqIdx + 1);
+          arg = candidate;
+          hasInlineValue = true;
+          currentInlineValueOnBoolean = true;
         }
       }
     }
@@ -716,91 +855,141 @@ function parseFlags(argv) {
 
     if (arg === '-h' || arg === '--help') {
       flags.help = true;
+      mark(arg, 'help');
     } else if (arg === '-v' || arg === '--version') {
       flags.version = true;
+      mark(arg, 'version');
     } else if (arg === '-m' || arg === '--message') {
       flags.message = valueFor(arg);
+      mark(arg, 'message');
     } else if (arg === '--path') {
       flags.path = valueFor(arg);
-    } else if (arg === '--branch') {
-      flags.branch = valueFor(arg);
+      mark(arg, 'path');
+    } else if (arg === '--branch' || arg === '-b') {
+      const val = valueFor(arg);
+      if (!hasInlineValue && val.startsWith('-') && val !== '-') {
+        throw new AgearError(`Missing value for option: ${arg}`);
+      }
+      flags.branch = val;
+      mark(arg, 'branch');
     } else if (arg === '--host') {
       flags.host = valueFor(arg);
+      mark(arg, 'host');
     } else if (arg === '--project') {
       flags.project = valueFor(arg);
+      mark(arg, 'project');
     } else if (arg === '--skill-dirs' || arg === '--targets') {
       flags.skillDirs = valueFor(arg);
+      mark(arg, 'skillDirs');
     } else if (arg === '--no-adopt-new') {
       flags.noAdoptNew = true;
+      mark(arg, 'noAdoptNew');
     } else if (arg === '--delete-removed') {
       flags.deleteRemoved = true;
+      mark(arg, 'deleteRemoved');
     } else if (arg === '--restore-removed') {
       flags.restoreRemoved = true;
+      mark(arg, 'restoreRemoved');
     } else if (arg === '--with-updates') {
       flags.withUpdates = true;
+      mark(arg, 'withUpdates');
     } else if (arg === '--list') {
       flags.list = true;
+      mark(arg, 'list');
     } else if (arg === '--import') {
       flags.importProjectSkills = true;
+      mark(arg, 'importProjectSkills');
     } else if (arg === '--no-import') {
       flags.noImport = true;
+      mark(arg, 'noImport');
     } else if (arg === '-p' || arg === '--profile') {
       flags.profiles.push(valueFor(arg));
+      mark(arg, 'profiles');
     } else if (arg === '--skill' || arg === '-s') {
       flags.skill = valueFor(arg);
+      mark(arg, 'skill');
     } else if (arg === '-a' || arg === '--agent') {
       flags.agent = valueFor(arg);
+      mark(arg, 'agent');
     } else if (arg === '-g' || arg === '--global' || arg === '-y' || arg === '--yes') {
       flags.global = true;
+      mark(arg, 'global');
     } else if (arg === '--subpath') {
       flags.subpath = valueFor(arg);
+      mark(arg, 'subpath');
     } else if (arg === '--name') {
       flags.name = valueFor(arg);
+      mark(arg, 'name');
     } else if (arg === '--ref') {
       flags.ref = valueFor(arg);
+      mark(arg, 'ref');
     } else if (arg === '--exclude') {
       const next = valueFor(arg);
       flags.exclude = [...(flags.exclude ?? []), ...next.split(',').map(s => s.trim()).filter(Boolean)];
+      mark(arg, 'exclude');
     } else if (arg === '--check') {
       flags.check = true;
+      mark(arg, 'check');
     } else if (arg === '--sync') {
       flags.sync = true;
+      mark(arg, 'sync');
     } else if (arg === '-j' || arg === '--json') {
       flags.json = true;
+      mark(arg, 'json');
     } else if (arg === '--issues') {
       flags.issues = true;
+      mark(arg, 'issues');
     } else if (arg === '--all') {
       flags.all = true;
+      mark(arg, 'all');
     } else if (arg === '--stdin') {
       flags.stdin = true;
+      mark(arg, 'stdin');
     } else if (arg === '--dry-run') {
       flags.dryRun = true;
+      mark(arg, 'dryRun');
     } else if (arg === '--overwrite' || arg === '--force' || arg === '-f') {
       flags.overwrite = true;
+      mark(arg, 'overwrite');
     } else if (arg === '--link') {
       flags.link = true;
+      mark(arg, 'link');
     } else if (arg === '--adopt') {
       flags.adopt = true;
+      mark(arg, 'adopt');
     } else if (arg === '--no-adopt') {
       flags.noAdopt = true;
+      mark(arg, 'noAdopt');
     } else if (arg === '--no-fetch') {
       flags.noFetch = true;
+      mark(arg, 'noFetch');
     } else if (arg === '--no-push') {
       flags.noPush = true;
+      mark(arg, 'noPush');
     } else if (arg === '--no-apply') {
       flags.noApply = true;
+      mark(arg, 'noApply');
     } else if (arg === '--no-agear-skill') {
       flags.noAgearSkill = true;
+      mark(arg, 'noAgearSkill');
     } else if (arg === '--no-prune') {
       flags.noPrune = true;
+      mark(arg, 'noPrune');
     } else if (arg === '--migrate-legacy') {
       flags.migrateLegacy = true;
+      mark(arg, 'migrateLegacy');
     } else if (arg === '--no-migrate-legacy') {
       flags.noMigrateLegacy = true;
+      mark(arg, 'noMigrateLegacy');
     } else if (arg === '--continue') {
       flags.continueMerge = true;
+      mark(arg, 'continueMerge');
     } else if (arg === '--abort') {
       flags.abort = true;
+      mark(arg, 'abort');
+    } else if (arg === '--copy') {
+      flags.copy = true;
+      mark(arg, 'copy');
     } else if (arg.startsWith('-') && arg !== '-') {
       throw new AgearError(`Unknown option: ${rawArg}`);
     } else {
@@ -808,7 +997,7 @@ function parseFlags(argv) {
       preDashPositionals.push(arg);
     }
   }
-  return { positionals, preDashPositionals, flags };
+  return { positionals, preDashPositionals, flags, usedOptions };
 }
 
 export function detectJsonMode(argv = []) {
@@ -853,7 +1042,7 @@ function wrapGenericJson(res) {
 }
 
 export async function runCliResult(argv, deps = {}) {
-  const { positionals, preDashPositionals, flags } = parseFlags(argv);
+  const { positionals, preDashPositionals, flags, usedOptions } = parseFlags(argv);
   const [command, ...rest] = positionals;
 
   if (flags.version && !command) {
@@ -873,6 +1062,7 @@ export async function runCliResult(argv, deps = {}) {
   if (flags.help) {
     return { text: resolveHelp(positionals), exitCode: EXIT_CODES.OK };
   }
+  assertFlagsAllowed(command, usedOptions);
 
   if (command !== 'doctor' && command !== 'self-update' && command !== 'tui' && !checkGitInstalled(deps.env)) {
     throw new AgearError('git is required on PATH.');

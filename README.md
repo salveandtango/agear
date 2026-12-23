@@ -130,6 +130,8 @@ Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](h
 
 Run `agear <command> --help` for flags and examples.
 
+`agear sync` intentionally has no `--dry-run`: it always adopts, commits, fetches/merges, pushes, and applies for real. Passing `agear sync --dry-run` exits with status 1 and guidance. Use `agear status --no-fetch` (or the TUI sync preview) to inspect pending changes, or `agear apply --dry-run` for a read-only projection preview. Unknown or unsupported flags for any command are rejected with an error instead of being silently ignored.
+
 ## Supported tools
 
 Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw, plus custom paths. Choose your tools once with `agear config set tools claude,codex,opencode,cursor,omp,pi,dsh-tui,openclaw` and Agear derives global skill directories, project subdirectories, and extension hosts automatically.
