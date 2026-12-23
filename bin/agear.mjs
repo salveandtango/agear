@@ -5,9 +5,10 @@ if (major < 20) {
   process.exit(1);
 }
 
-const { detectJsonMode, runCliResult } = await import('../src/cli.mjs');
+const { detectJsonMode, runCliResult, VERSION } = await import('../src/cli.mjs');
 const { SCHEMA_VERSION } = await import('../src/core/errors.mjs');
 const { style, icon } = await import('../src/core/ui.mjs');
+const { runCliUpdateCheck } = await import('../src/core/update-check.mjs');
 
 const argv = process.argv.slice(2);
 const { jsonMode, isRunCommand } = detectJsonMode(argv);
@@ -18,6 +19,7 @@ try {
   if (typeof res.exitCode === 'number') {
     process.exitCode = res.exitCode;
   }
+  runCliUpdateCheck(argv, { currentVersion: VERSION, stderr: process.stderr });
 } catch (error) {
   const msg = error instanceof Error ? error.message : String(error);
   const exitCode = Number.isInteger(error?.exitCode) ? error.exitCode : 1;

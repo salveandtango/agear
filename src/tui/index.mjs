@@ -26,6 +26,7 @@ import {
   planEnvProfileRemoval,
 } from '../core/env.mjs';
 import { formatInlineOrBulletList, icon } from '../core/ui.mjs';
+import { checkForStartupUpdate, getCachedUpdate, readUpdateCheckCache } from '../core/update-check.mjs';
 import { auditLocalSkills } from '../hosts/skills.mjs';
 import { runSkillBrowser } from './browser.mjs';
 import { runConflictResolver } from './conflict-flow.mjs';
@@ -73,6 +74,16 @@ export async function runTui(opts = {}) {
   let returnToSettings = false;
   let settingsCursor = 0;
   let attemptedAutoSetup = false;
+  const updateEnv = opts.env ?? process.env;
+  const updateCurrentVersion = opts.updateCheck?.currentVersion ?? pkg.version;
+  const startupUpdate = checkForStartupUpdate({
+    argv: ['tui'],
+    mode: 'tui',
+    currentVersion: updateCurrentVersion,
+    env: updateEnv,
+    stderr: opts.stderr ?? process.stderr,
+    ...(opts.updateCheck ?? {}),
+  });
   try {
     while (true) {
       const state = buildDashboardState(envOpts);
@@ -89,7 +100,13 @@ export async function runTui(opts = {}) {
         enteredFromSettings = action !== 'settings' && returnToSettings;
         if (action === 'settings') returnToSettings = false;
       } else {
-        const headerLines = renderDashboardHeader(state, pkg.version, { columns: io.columns });
+        const updateInfo = startupUpdate.skipped
+          ? null
+          : getCachedUpdate(
+            readUpdateCheckCache({ cacheFile: opts.updateCheck?.cacheFile, env: updateEnv }),
+            updateCurrentVersion,
+          );
+        const headerLines = renderDashboardHeader(state, pkg.version, { columns: io.columns, updateInfo });
         const items = buildDashboardMenuItems(state);
         const pick = await selectMenu({
           headerLines,

@@ -132,6 +132,8 @@ Run `agear <command> --help` for flags and examples.
 
 `agear sync` intentionally has no `--dry-run`: it always adopts, commits, fetches/merges, pushes, and applies for real. Passing `agear sync --dry-run` exits with status 1 and guidance. Use `agear status --no-fetch` (or the TUI sync preview) to inspect pending changes, or `agear apply --dry-run` for a read-only projection preview. Unknown or unsupported flags for any command are rejected with an error instead of being silently ignored.
 
+**Automatic update checks:** When installed from npm and running in an interactive terminal, `agear` checks npm in the background at most once every 24 hours (cached in `~/.local/state/agear/update-check.json`) without blocking startup and shows a one-line notice on `stderr` (or in the TUI header) when a newer version is available. Checks are skipped automatically in non-TTY/piped execution, CI (`CI=1`/`true`), `-j`/`--json`, `run`, `path`, `self-update`, `--help`/`--version`, and local Git checkouts. Set `AGEAR_NO_UPDATE_CHECK=1` to opt out explicitly.
+
 ## Supported tools
 
 Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw, plus custom paths. Choose your tools once with `agear config set tools claude,codex,opencode,cursor,omp,pi,dsh-tui,openclaw` and Agear derives global skill directories, project subdirectories, and extension hosts automatically.
