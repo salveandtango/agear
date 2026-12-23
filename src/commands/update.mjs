@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, sep } from 'node:path';
 import { getBuiltinAgearSkill, isBuiltinAgearSpec, isBuiltinSkillMeta } from '../core/builtin-skill.mjs';
 import { assertWorkspaceInitialized, loadConfig, resolvePathArg } from '../core/config.mjs';
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
@@ -299,14 +299,41 @@ function isBareGitDir(dir) {
   return existsSync(join(dir, 'HEAD')) && existsSync(join(dir, 'objects'));
 }
 
+function looksLikeLocalPath(spec) {
+  if (typeof spec !== 'string') return false;
+  const trimmed = spec.trim();
+  if (!trimmed) return false;
+  return (
+    trimmed.startsWith('/')
+    || trimmed === '~'
+    || trimmed.startsWith('~/')
+    || trimmed.startsWith('~\\')
+    || /^\.\.?[\\/]/u.test(trimmed)
+    || /^[A-Za-z]:[\\/]/u.test(trimmed)
+    || /^(?:\\\\|\/\/)/u.test(trimmed)
+  );
+}
+
 function listDirectSkillSubdirs(dir) {
   const out = [];
+  const rootReal = safeRealpath(dir);
+  if (!rootReal) return out;
+  const rootPrefix = rootReal.endsWith(sep) ? rootReal : rootReal + sep;
   for (const entry of readdirSync(dir).sort()) {
     if (entry.startsWith('.')) continue;
     const child = join(dir, entry);
-    if (safeLstat(child)?.isDirectory() && existsSync(join(child, 'SKILL.md'))) {
-      out.push({ id: entry, dir: child });
+    const childStat = safeLstat(child);
+    if (!childStat) continue;
+    if (childStat.isSymbolicLink()) {
+      const resolved = safeRealpath(child);
+      if (!resolved) continue;
+      if (resolved === rootReal || !resolved.startsWith(rootPrefix)) continue;
+      if (!safeLstat(resolved)?.isDirectory()) continue;
+    } else if (!childStat.isDirectory()) {
+      continue;
     }
+    if (!existsSync(join(child, 'SKILL.md'))) continue;
+    out.push({ id: entry, dir: child });
   }
   return out;
 }
@@ -320,6 +347,7 @@ async function runAddLocalSkills({ cfg, resolvedPath, skillEntries, project, opt
     : join(cfg.repoPath, 'skills');
   mkdirSync(targetBase, { recursive: true, mode: 0o755 });
 
+  const exclude = opts.exclude ?? [];
   const added = [];
   const prefix = project ? `projects/${project}/skills/` : 'skills/';
   for (let i = 0; i < skillEntries.length; i++) {
@@ -340,7 +368,7 @@ async function runAddLocalSkills({ cfg, resolvedPath, skillEntries, project, opt
     const dstReal = safeRealpath(dest);
     if (!srcReal || !dstReal || srcReal !== dstReal) {
       rmSync(dest, { recursive: true, force: true });
-      copyTreeDereference(entry.dir, dest);
+      copyTreeDereference(entry.dir, dest, exclude);
     }
     added.push({ id, from: entry.dir });
     await maybeYield();
@@ -377,6 +405,18 @@ export async function runAddSkill(args, opts = {}) {
   const localTargetIsDir = Boolean(localStat && (() => {
     try { return statSync(resolvedLocal).isDirectory(); } catch { return false; }
   })());
+  if (looksLikeLocalPath(trimmedSpec) && !localTargetIsDir) {
+    if (existsSync(resolvedLocal)) {
+      throw new AgearError(`Local path is not a directory: ${trimmedSpec}`, {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'LOCAL_PATH_NOT_DIRECTORY',
+      });
+    }
+    throw new AgearError(`Local path does not exist: ${trimmedSpec}`, {
+      exitCode: EXIT_CODES.ERROR,
+      code: 'LOCAL_PATH_NOT_FOUND',
+    });
+  }
   const cwdExists = Boolean(localStat);
   const progress = opts.progress ?? createProgress({
     onUpdate: opts.onProgress,
@@ -413,7 +453,7 @@ export async function runAddSkill(args, opts = {}) {
             resolvedPath: resolvedLocal,
             skillEntries: [{ id: basename(resolvedLocal), dir: resolvedLocal }],
             project: effProject,
-            opts: { ...opts, name: effName },
+            opts: { ...opts, name: effName, exclude: effExclude },
             progress,
           });
         }
@@ -435,7 +475,7 @@ export async function runAddSkill(args, opts = {}) {
             resolvedPath: resolvedLocal,
             skillEntries: selected,
             project: effProject,
-            opts: { ...opts, name: effName },
+            opts: { ...opts, name: effName, exclude: effExclude },
             progress,
           });
         }

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { runCli } from '../src/cli.mjs';
+import { runCli, runCliResult } from '../src/cli.mjs';
 import { runGit } from '../src/core/git.mjs';
 import { normalizeRepoSpec, parseAddCommandInput } from '../src/core/upstream.mjs';
 
@@ -90,6 +90,16 @@ test('parseAddCommandInput parses pasted npx skills add commands (quoted or unqu
 
   const unquoted = parseAddCommandInput(['npx', 'skills', 'add', 'https://github.com/o/r/tree/main/skills/foo']);
   assert.equal(unquoted.spec, 'https://github.com/o/r/tree/main/skills/foo');
+
+  const equals = parseAddCommandInput([
+    'npx -y skills add owner/repo --skill=eq-skill --branch=dev --subpath=skills/eq --project=EqProj --exclude=assets,tmp',
+  ]);
+  assert.equal(equals.spec, 'owner/repo');
+  assert.equal(equals.name, 'eq-skill');
+  assert.equal(equals.ref, 'dev');
+  assert.equal(equals.subpath, 'skills/eq');
+  assert.equal(equals.project, 'EqProj');
+  assert.deepEqual(equals.exclude, ['assets', 'tmp']);
 });
 
 test('agear init <remote-url> auto-applies skills onto a fresh machine in one command', async t => {
@@ -185,4 +195,156 @@ test('re-adding an already-linked skill preserves files and re-adding modified l
   await runCli(['add', src]);
   assert.equal(existsSync(join(repo, 'skills', 'my-tool', 'stale.txt')), false);
   assert.match(readFileSync(join(repo, 'skills', 'my-tool', 'SKILL.md'), 'utf8'), /# v2/);
+});
+
+test('agear add local directories honor --exclude, --project=name, and --key=value parsing', async t => {
+  const { root, repo } = setupEnv(t, 'agear-add-local-exclude-');
+  await runCli(['init']);
+
+  const singleDir = join(root, 'excluded-local');
+  mkdirSync(join(singleDir, 'assets'), { recursive: true });
+  mkdirSync(join(singleDir, 'docs'), { recursive: true });
+  writeFileSync(join(singleDir, 'SKILL.md'), '---\nname: excluded-local\n---\n# Local\n');
+  writeFileSync(join(singleDir, 'assets', 'skip.txt'), 'skip me');
+  writeFileSync(join(singleDir, 'docs', 'keep.txt'), 'keep me');
+
+  const singleRes = await runCliResult(['add', singleDir, '--exclude', 'assets', '-j']);
+  assert.equal(singleRes.exitCode, 0, singleRes.text);
+  assert.ok(existsSync(join(repo, 'skills', 'excluded-local', 'SKILL.md')));
+  assert.ok(existsSync(join(repo, 'skills', 'excluded-local', 'docs', 'keep.txt')));
+  assert.equal(existsSync(join(repo, 'skills', 'excluded-local', 'assets')), false);
+
+  const packDir = join(root, 'excluded-pack');
+  mkdirSync(join(packDir, 'pack-a', 'assets'), { recursive: true });
+  writeFileSync(join(packDir, 'pack-a', 'SKILL.md'), '---\nname: pack-a\n---\n# Pack A\n');
+  writeFileSync(join(packDir, 'pack-a', 'assets', 'skip.txt'), 'skip me');
+
+  const projectRes = await runCliResult(['add', packDir, '--project=myproj', '--exclude=assets', '-j']);
+  assert.equal(projectRes.exitCode, 0, projectRes.text);
+  assert.ok(existsSync(join(repo, 'projects', 'myproj', 'skills', 'pack-a', 'SKILL.md')));
+  assert.equal(existsSync(join(repo, 'projects', 'myproj', 'skills', 'pack-a', 'assets')), false);
+
+  await assert.rejects(
+    () => runCliResult(['add', singleDir, '--name=bad=id', '--no-apply']),
+    /Invalid skill id "bad=id"/,
+  );
+  await assert.rejects(
+    () => runCliResult(['list', '--json=1']),
+    /Unknown option: --json=1/,
+  );
+  await assert.rejects(
+    () => runCliResult(['list', '--unknown=value']),
+    /Unknown option: --unknown=value/,
+  );
+});
+
+test('agear add forwards --branch to remote and local Git upstreams', async t => {
+  const { root, repo } = setupEnv(t, 'agear-add-branch-');
+  await runCli(['init']);
+
+  const bare = join(root, 'branch-remote.git');
+  const seed = join(root, 'branch-seed');
+  runGit(['init', '--bare', '-b', 'main', bare], { cwd: root });
+  runGit(['clone', bare, seed], { cwd: root });
+  runGit(['config', 'user.name', 'tester'], { cwd: seed });
+  runGit(['config', 'user.email', 't@example.com'], { cwd: seed });
+  mkdirSync(join(seed, 'skills', 'branch-skill'), { recursive: true });
+  writeFileSync(join(seed, 'skills', 'branch-skill', 'SKILL.md'), '---\nname: branch-skill\n---\n# main\n');
+  runGit(['add', '-A'], { cwd: seed });
+  runGit(['commit', '-m', 'main'], { cwd: seed });
+  runGit(['push', '-u', 'origin', 'main'], { cwd: seed });
+  runGit(['checkout', '-b', 'dev'], { cwd: seed });
+  writeFileSync(join(seed, 'skills', 'branch-skill', 'SKILL.md'), '---\nname: branch-skill\n---\n# dev\n');
+  writeFileSync(join(seed, 'skills', 'branch-skill', 'dev-marker.txt'), 'dev only');
+  runGit(['add', '-A'], { cwd: seed });
+  runGit(['commit', '-m', 'dev'], { cwd: seed });
+  runGit(['push', '-u', 'origin', 'dev'], { cwd: seed });
+
+  const remoteRes = await runCliResult(['add', bare, '--branch', 'dev', '--no-apply', '-j']);
+  assert.equal(remoteRes.exitCode, 0, remoteRes.text);
+  assert.match(readFileSync(join(repo, 'skills', 'branch-skill', 'SKILL.md'), 'utf8'), /# dev/);
+  assert.ok(existsSync(join(repo, 'skills', 'branch-skill', 'dev-marker.txt')));
+  assert.equal(JSON.parse(readFileSync(join(repo, 'upstreams.json'), 'utf8')).skills['branch-skill'].ref, 'dev');
+
+  const localRepo = join(root, 'local-upstream-repo');
+  runGit(['init', '-b', 'main', localRepo], { cwd: root });
+  runGit(['config', 'user.name', 'tester'], { cwd: localRepo });
+  runGit(['config', 'user.email', 't@example.com'], { cwd: localRepo });
+  writeFileSync(join(localRepo, 'SKILL.md'), '---\nname: local-branch-skill\n---\n# main\n');
+  runGit(['add', '-A'], { cwd: localRepo });
+  runGit(['commit', '-m', 'main'], { cwd: localRepo });
+  runGit(['checkout', '-b', 'dev'], { cwd: localRepo });
+  writeFileSync(join(localRepo, 'SKILL.md'), '---\nname: local-branch-skill\n---\n# dev\n');
+  writeFileSync(join(localRepo, 'dev-marker.txt'), 'dev only');
+  runGit(['add', '-A'], { cwd: localRepo });
+  runGit(['commit', '-m', 'dev'], { cwd: localRepo });
+
+  const localRes = await runCliResult(['add', localRepo, '--branch', 'main', '--no-apply', '-j']);
+  assert.equal(localRes.exitCode, 0, localRes.text);
+  assert.match(readFileSync(join(repo, 'skills', 'local-branch-skill', 'SKILL.md'), 'utf8'), /# main/);
+  assert.equal(existsSync(join(repo, 'skills', 'local-branch-skill', 'dev-marker.txt')), false);
+  assert.equal(JSON.parse(readFileSync(join(repo, 'upstreams.json'), 'utf8')).skills['local-branch-skill'].ref, 'main');
+});
+
+test('agear add batch folders follow safe in-tree symlinked skill dirs and skip escaping or cyclic ones', async t => {
+  const { root, repo } = setupEnv(t, 'agear-add-symlink-pack-');
+  await runCli(['init']);
+
+  const packDir = join(root, 'symlink-pack');
+  const realSkill = join(packDir, 'real-skill');
+  mkdirSync(realSkill, { recursive: true });
+  writeFileSync(join(realSkill, 'SKILL.md'), '---\nname: real-skill\n---\n# Real\n');
+
+  const outsideSkill = join(root, 'outside-skill');
+  mkdirSync(outsideSkill, { recursive: true });
+  writeFileSync(join(outsideSkill, 'SKILL.md'), '---\nname: outside-skill\n---\n# Outside\n');
+
+  symlinkSync(realSkill, join(packDir, 'linked-skill'));
+  symlinkSync(outsideSkill, join(packDir, 'escaped-skill'));
+  symlinkSync(packDir, join(packDir, 'loop-skill'));
+
+  const res = await runCliResult(['add', packDir, '--no-apply', '-j']);
+  assert.equal(res.exitCode, 0, res.text);
+  const payload = JSON.parse(res.text);
+  assert.deepEqual(payload.added.map(a => a.id).sort(), ['linked-skill', 'real-skill']);
+  assert.ok(existsSync(join(repo, 'skills', 'linked-skill', 'SKILL.md')));
+  assert.ok(existsSync(join(repo, 'skills', 'real-skill', 'SKILL.md')));
+  assert.equal(existsSync(join(repo, 'skills', 'escaped-skill')), false);
+  assert.equal(existsSync(join(repo, 'skills', 'loop-skill')), false);
+});
+
+test('agear add reports clear errors for missing or non-directory local path shapes', async t => {
+  const { root } = setupEnv(t, 'agear-add-missing-path-');
+  await runCli(['init']);
+
+  const suffix = `${process.pid}-${Date.now()}`;
+  const missingSpecs = [
+    `/missing-agear/skill-${suffix}`,
+    `./agear-missing-relative-${suffix}`,
+    `../agear-missing-parent-${suffix}`,
+    '~/agear-missing-home',
+    'C:\\Users\\nobody\\agear-missing',
+    'C:/Users/nobody/agear-missing',
+  ];
+  for (const spec of missingSpecs) {
+    await assert.rejects(
+      () => runCliResult(['add', spec, '--no-apply']),
+      err => err.exitCode === 1 && err.code === 'LOCAL_PATH_NOT_FOUND' && /Local path does not exist/.test(err.message),
+      `Expected LOCAL_PATH_NOT_FOUND for ${spec}`,
+    );
+  }
+
+  const filePath = join(root, 'not-a-directory.txt');
+  writeFileSync(filePath, 'plain file');
+  await assert.rejects(
+    () => runCliResult(['add', filePath, '--no-apply']),
+    err => err.exitCode === 1 && err.code === 'LOCAL_PATH_NOT_DIRECTORY' && /Local path is not a directory/.test(err.message),
+  );
+
+  const brokenLink = join(root, 'broken-skill-link');
+  symlinkSync(join(root, 'missing-target'), brokenLink);
+  await assert.rejects(
+    () => runCliResult(['add', brokenLink, '--no-apply']),
+    err => err.exitCode === 1 && err.code === 'LOCAL_PATH_NOT_FOUND' && /Local path does not exist/.test(err.message),
+  );
 });
