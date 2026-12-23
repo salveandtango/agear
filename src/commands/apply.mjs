@@ -259,7 +259,10 @@ export async function runApply(opts = {}) {
     );
   }
 
-  const onboardingLines = formatOnboardingNotices(onboarding, { width: Math.max(20, width - 2) });
+  const onboardingLines = formatOnboardingNotices(onboarding, {
+    width: Math.max(20, width - 2),
+    includeCompanionSkill: false,
+  });
   if (onboardingLines.length) {
     tips.push(...onboardingLines);
   }

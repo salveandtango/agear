@@ -76,7 +76,7 @@ agear sync                    # 纳入、确认、同步并应用
 2. **`agear sync`** 自动纳入受管目录中的新技能、双向回采绑定项目的修改、提交前执行密钥扫描，然后提交/合并/推送并在本机应用。遇到冲突或本地删除时会暂停并展示清晰 diff——绝不静默覆盖或复活。
 3. **`agear resolve`** 把 Git 合并冲突与未受管的本地投影分歧统一到同一个查看/解决流程——在交互式 TTY 中打开两层嵌套交互式冲突解决器，在脚本与 AI Agent 场景下保持严格的 `-j` JSON 与非交互契约。
 4. **密钥只留在本地。** 用 `agear env add <skill> KEY1 'KEY2?'` 声明变量名；真实值只存于本机 `~/.config/agear/secrets.env`（`0600` 权限，永不提交）。技能脚本只读标准环境变量，通过 `agear run --skill <skill-id> -- <cmd>` 运行。按 profile / 按技能的 `agear run` 注入用于缩小凭证意外暴露面（日志、崩溃转储、无关子进程），而非针对已能执行任意 Shell 命令的 Agent 的权限隔离沙箱。提交、自动纳入与冲突解决前都会扫描并拦截明文 Token、`.env`、私钥与凭证文件（已核实的示例可用 `agear:allow-secret` 显式放行）。
-5. **同样为 AI Agent 设计。** `agear add agear` 安装内置 companion skill；核心命令支持 `-j / --json`（`schema_version: 1`）与语义化退出码：`0` 成功，`1` 错误，`2` 需要处理，`3` 密钥拦截，`4` 未初始化。非交互调用永不阻塞在 TTY 确认提示上。
+5. **同样为 AI Agent 设计。** 全新 `agear init` 默认安装内置 `agear` companion skill（传入 `--no-agear-skill` 可跳过，之后也可随时移除或忽略且不会复活）；缺少它的已有仓库会在 `agear status` 中显示一条非阻塞提示引导运行 `agear add agear`。核心命令支持 `-j / --json`（`schema_version: 1`）与语义化退出码：`0` 成功，`1` 错误，`2` 需要处理，`3` 密钥拦截，`4` 未初始化。非交互调用永不阻塞在 TTY 确认提示上。
 
 ### 交互式冲突解决器
 
@@ -97,7 +97,7 @@ agear sync                    # 纳入、确认、同步并应用
 | 命令 | 作用 |
 | --- | --- |
 | `agear` / `agear tui` | 打开交互式 TUI 控制面板 |
-| `agear init [owner/repo \| git-url]` | 初始化或克隆同步仓库，识别并启用本机已安装的 AI 工具 |
+| `agear init [owner/repo \| git-url] [--no-agear-skill]` | 初始化或克隆同步仓库，识别本机 AI 工具，并在全新初始化时安装内置 `agear` 技能 |
 | `agear status [-j]` | 预览 Git 状态、待纳入技能、本地删除、绑定项目与上游更新 |
 | `agear diff [filter]` | 查看工作区与绑定项目的统一 diff |
 | `agear sync` | 自动纳入、回采、密钥扫描、提交、合并、推送并在本机应用 |

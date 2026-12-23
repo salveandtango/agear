@@ -76,7 +76,7 @@ Each screen's footer always shows the keys available on that screen. In the sing
 2. **`agear sync`** adopts new skills from managed directories, harvests bound-project edits (bidirectional), runs a secret scan before committing, commits/merges/pushes, and applies locally. Conflicts and local deletions pause with a clear diff—nothing is silently overwritten or resurrected.
 3. **`agear resolve`** unifies Git merge conflicts and unmanaged local projection conflicts under one inspect/resolve interface—opening an interactive two-level resolver in a TTY while preserving the strict `-j` JSON and non-interactive CLI contract for scripts and AI agents.
 4. **Secrets stay local.** Declare variable names with `agear env add <skill> KEY1 'KEY2?'`; values live only in `~/.config/agear/secrets.env` (`0600`, never committed). Skill scripts read standard environment variables and run via `agear run --skill <skill-id> -- <cmd>`. Per-profile / per-skill `agear run` injection reduces accidental credential exposure surface (logs, crash dumps, unrelated child processes) rather than acting as a privilege isolation sandbox against an agent that can already execute arbitrary shell commands. Before commits, adoption, and conflict resolution, Agear blocks plaintext tokens, `.env` files, private keys, and credential files (`agear:allow-secret` can allowlist verified fixtures).
-5. **Built for AI agents too.** `agear add agear` installs the bundled companion skill; core commands support `-j / --json` (`schema_version: 1`) and semantic exit codes: `0` success, `1` error, `2` action required, `3` secret blocked, `4` not initialized. Non-interactive calls never block on TTY prompts.
+5. **Built for AI agents too.** Fresh `agear init` installs the bundled `agear` companion skill by default (pass `--no-agear-skill` to opt out, or remove/ignore it anytime without resurrection). Existing repos without it see a non-blocking `agear status` hint pointing to `agear add agear`. Core commands support `-j / --json` (`schema_version: 1`) and semantic exit codes: `0` success, `1` error, `2` action required, `3` secret blocked, `4` not initialized. Non-interactive calls never block on TTY prompts.
 
 ### Interactive conflict resolver
 
@@ -106,7 +106,7 @@ Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](h
 | Command | Purpose |
 | --- | --- |
 | `agear` / `agear tui` | Open the interactive TUI dashboard |
-| `agear init [owner/repo \| git-url]` | Initialize or clone the sync repo; detect and enable installed AI tools |
+| `agear init [owner/repo \| git-url] [--no-agear-skill]` | Initialize or clone the sync repo, detect AI tools, and install the built-in `agear` skill on fresh init |
 | `agear status [-j]` | Preview Git state, pending adoptions, deletions, bindings, and upstream updates |
 | `agear diff [filter]` | Show unified diffs for workspace and bound-project changes |
 | `agear sync` | Adopt, harvest, secret-scan, commit, merge, push, and apply |

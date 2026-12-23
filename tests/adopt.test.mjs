@@ -55,7 +55,7 @@ test('sync auto-adopts new skills from every global skillTarget, links them back
   const { root, home, repo } = setup(t, 'agear-adopt-global-');
   const remote = join(root, 'remote.git');
   runGit(['init', '--bare', '-b', 'main', remote]);
-  await runCli(['init', remote]);
+  await runCli(['init', remote, '--no-agear-skill']);
   await runCli(['config', 'set', 'skillTargets', 'agents,claude']);
 
   const agents = join(home, '.agents', 'skills');

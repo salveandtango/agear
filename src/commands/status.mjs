@@ -770,6 +770,7 @@ export async function runStatus(opts = {}) {
           missingRequired: m.missingRequired,
           owner_guidance: m.owner_guidance,
         })),
+        missingCompanionSkill: Boolean(onboarding.missingCompanionSkill),
       },
       {
         ok: !hasConflicts,

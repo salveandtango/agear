@@ -34,6 +34,7 @@ import {
   defaultSkillLockPath,
   getKnownUpstreamUpdates,
   importFromSkillLock,
+  installBuiltinAgearSkill,
   loadUpstreams,
   normalizeRepoSpec,
   parseAddCommandInput,
@@ -273,21 +274,14 @@ async function runAddBuiltinAgearSkill({ cfg, opts, progress, project = null }) 
   const targetBase = project
     ? ensureRepoProjectSkillsDir(cfg.repoPath, project)
     : join(cfg.repoPath, 'skills');
-  const dest = join(targetBase, id);
   const exclude = opts.exclude ?? [];
-  const treeHash = copyUpstreamTree(builtin.dir, dest, exclude);
-  const upstreams = loadUpstreams(cfg.repoPath);
-  const upKey = project ? `project/${project}/${id}` : id;
-  upstreams.skills[upKey] = {
-    source: builtin.source,
-    builtin: builtin.id,
-    version: builtin.version,
-    subpath: builtin.subpath,
-    ...(project ? { project, skillId: id } : {}),
-    treeHash,
+  const { upstreams } = installBuiltinAgearSkill(cfg.repoPath, {
+    id,
+    project,
     exclude,
-    updatedAt: new Date().toISOString(),
-  };
+    targetBase,
+    save: false,
+  });
   return await finalizeAddedSkills({
     cfg,
     upstreams,

@@ -454,7 +454,7 @@ test('agear update --check and update --sync run concurrently with multi-skill d
     OPENCODE_BIN: '/nonexistent/opencode',
   });
 
-  await runCli(['init', personalRemote]);
+  await runCli(['init', personalRemote, '--no-agear-skill']);
   await runCli(['add', 'org/repo-one', '--no-apply']);
   await runCli(['add', 'org/repo-multi', '--no-apply']);
   await runCli(['add', 'org/repo-three', '--no-apply']);

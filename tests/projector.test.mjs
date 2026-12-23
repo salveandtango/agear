@@ -329,7 +329,7 @@ test('multi-target skillTargets (Claude + Agents), OMP agent-dir extension, and 
     OPENCODE_BIN: opencodeBin,
   });
 
-  await runCli(['init']);
+  await runCli(['init', '--no-agear-skill']);
   const agentsSkills = join(home, '.agents', 'skills');
   const claudeSkills = join(home, '.claude', 'skills');
   await runCli(['config', 'set', 'skillTargets', `${agentsSkills},${claudeSkills}`]);

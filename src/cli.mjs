@@ -109,11 +109,13 @@ Run the streamlined 2-step setup and reconfiguration flow (safe to re-run anytim
 Initialize a new sync workspace or clone an existing one from a Git remote.
 Accepts GitHub \`owner/repo\` shorthand (expands to https://github.com/owner/repo.git) or any Git URL.
 On a fresh machine, automatically enables detected AI tools and applies skills/extensions after cloning.
+Fresh workspaces install the bundled \`agear\` companion skill by default (pass \`--no-agear-skill\` to opt out).
 
 Options:
   --path <dir>              Custom local Git workspace directory
   -b, --branch <name>       Branch name (default: main)
   --no-apply                Skip automatic local apply after cloning
+  --no-agear-skill          Skip auto-installing the built-in agear companion skill
   -j, --json                Output structured JSON (schema_version: 1)
   -h, --help                Show this help`,
 
@@ -753,6 +755,8 @@ function parseFlags(argv) {
       flags.noPush = true;
     } else if (arg === '--no-apply') {
       flags.noApply = true;
+    } else if (arg === '--no-agear-skill') {
+      flags.noAgearSkill = true;
     } else if (arg === '--no-prune') {
       flags.noPrune = true;
     } else if (arg === '--migrate-legacy') {
@@ -827,7 +831,7 @@ export async function runCliResult(argv, deps = {}) {
   if (!command) {
     const isInteractive = isInteractiveTerminal(deps);
     if (isInteractive) {
-      const res = await runTui({ ...deps, io: deps.tuiIO });
+      const res = await runTui({ ...deps, noAgearSkill: flags.noAgearSkill, io: deps.tuiIO });
       return { text: res.text ?? '', exitCode: EXIT_CODES.OK };
     }
     return { text: renderMainHelp(), exitCode: EXIT_CODES.OK };
@@ -843,11 +847,11 @@ export async function runCliResult(argv, deps = {}) {
   let res;
   switch (command) {
     case 'tui':
-      res = await runTui({ ...deps, io: deps.tuiIO });
+      res = await runTui({ ...deps, noAgearSkill: flags.noAgearSkill, io: deps.tuiIO });
       return { text: res.text ?? '', exitCode: EXIT_CODES.OK };
     case 'onboard':
     case 'setup':
-      res = await runOnboardWizard({ ...deps, io: deps.tuiIO });
+      res = await runOnboardWizard({ ...deps, noAgearSkill: flags.noAgearSkill, io: deps.tuiIO });
       return { text: res?.text ?? '', exitCode: EXIT_CODES.OK };
     case 'init':
       res = await runInit({
@@ -855,6 +859,7 @@ export async function runCliResult(argv, deps = {}) {
         path: flags.path,
         branch: flags.branch,
         noApply: flags.noApply,
+        noAgearSkill: flags.noAgearSkill,
         ...deps,
         autoAuth: flags.json ? false : deps.autoAuth,
       });

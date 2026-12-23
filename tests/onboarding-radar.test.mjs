@@ -3,9 +3,10 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { runCli } from '../src/cli.mjs';
+import { runCli, runCliResult } from '../src/cli.mjs';
 import { runGit } from '../src/core/git.mjs';
 import { formatOnboardingNotices, inspectOnboarding } from '../src/core/onboarding.mjs';
+import { stripAnsi } from '../src/core/ui.mjs';
 
 function withIsolatedEnv(t, overrides) {
   const keys = [
@@ -372,6 +373,114 @@ test('inspectOnboarding handles non-git repoDir cleanly and sync forwards env/se
     const syncReady = await runCli(['sync'], { secretsFile, env: { SVC_USER: 'u1' } });
     assert.doesNotMatch(syncReady, /agear env setup svc-cred/);
     assert.doesNotMatch(syncReady, new RegExp(secretVal));
+  });
+});
+
+test('onboarding radar emits non-blocking missingCompanionSkill nudge until agear is installed or ignored', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-radar-companion-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const nonGitRepo = join(root, 'non-git');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(nonGitRepo, { recursive: true });
+
+  const prevForce = process.env.FORCE_COLOR;
+  const prevNoColor = process.env.NO_COLOR;
+  t.after(() => {
+    if (prevForce === undefined) delete process.env.FORCE_COLOR;
+    else process.env.FORCE_COLOR = prevForce;
+    if (prevNoColor === undefined) delete process.env.NO_COLOR;
+    else process.env.NO_COLOR = prevNoColor;
+  });
+
+  await asMachine(baseMachineEnv(home), async () => {
+    // Non-git repoDir does not trigger missingCompanionSkill
+    const nonGitRadar = inspectOnboarding({ skillTargets: [join(home, '.agents', 'skills')], projects: {} }, nonGitRepo);
+    assert.equal(nonGitRadar.missingCompanionSkill, false);
+
+    // 1. Existing repo missing skills/agear/SKILL.md (`init --no-agear-skill` + initial `sync`)
+    await runCli(['init', '--no-agear-skill']);
+    await runCli(['sync']);
+    const repo = join(home, '.local', 'state', 'agear', 'repo');
+    const radarMissing = inspectOnboarding({ skillTargets: [join(home, '.agents', 'skills')], projects: {} }, repo);
+    assert.equal(radarMissing.missingCompanionSkill, true);
+    assert.equal(radarMissing.hasNotices, true);
+
+    // Wide status output (100 cols) with FORCE_COLOR=1 respects 4-color palette & no bold on notice line
+    process.env.FORCE_COLOR = '1';
+    delete process.env.NO_COLOR;
+    const statusWideRes = await runCliResult(['status', '--no-fetch'], { columns: 100 });
+    assert.equal(statusWideRes.exitCode, 0);
+    const wideNoticeLine = statusWideRes.text.split('\n').find(l => stripAnsi(l).includes('Built-in agear skill not installed'));
+    assert.ok(wideNoticeLine, 'expected companion skill notice line in status');
+    const allowedSgr = new Set(['0', '1', '2', '31', '32', '33', '37']);
+    for (const m of wideNoticeLine.matchAll(/\x1b\[([0-9;]*)m/gu)) {
+      for (const code of (m[1] || '0').split(';')) {
+        assert.ok(allowedSgr.has(code || '0'), `unexpected ANSI SGR code ${code} in notice line`);
+        assert.notEqual(code, '1', 'companion skill notice line must not use bold');
+      }
+    }
+    assert.match(
+      stripAnsi(wideNoticeLine),
+      /Built-in agear skill not installed → agear add agear \(teaches AI agents agear run & resolve\)/,
+    );
+    assert.match(stripAnsi(statusWideRes.text), /Everything is synced and projected\./);
+
+    // Narrow status output (68 cols) wraps cleanly with hanging indent and unbroken command
+    delete process.env.FORCE_COLOR;
+    process.env.NO_COLOR = '1';
+    const statusNarrow = await runCli(['status', '--no-fetch'], { columns: 68 });
+    const narrowLines = statusNarrow.split('\n');
+    const startIdx = narrowLines.findIndex(l => l.includes('Built-in agear skill not installed'));
+    assert.ok(startIdx >= 0);
+    assert.ok(narrowLines[startIdx].includes('→ agear add agear'));
+    assert.ok(narrowLines[startIdx + 1]?.startsWith('    '), `expected hanging indent on wrapped line: ${JSON.stringify(narrowLines[startIdx + 1])}`);
+    assert.ok(narrowLines[startIdx + 1].includes('(teaches AI agents agear run & resolve)'));
+
+    // JSON status exposes missingCompanionSkill: true with exit 0
+    const jsonMissing = JSON.parse((await runCliResult(['status', '--no-fetch', '-j'])).text);
+    assert.equal(jsonMissing.schema_version, 1);
+    assert.equal(jsonMissing.ok, true);
+    assert.equal(jsonMissing.missingCompanionSkill, true);
+
+    // 2. Installing `agear` clears the notice completely
+    await runCli(['add', 'agear']);
+    const statusAfterAdd = await runCli(['status', '--no-fetch'], { columns: 100 });
+    assert.doesNotMatch(statusAfterAdd, /Built-in agear skill not installed/);
+    const jsonAfterAdd = JSON.parse((await runCliResult(['status', '--no-fetch', '-j'])).text);
+    assert.equal(jsonAfterAdd.missingCompanionSkill, false);
+
+    // 3. Removing `skill/agear` brings back the nudge; ignoring `agear` suppresses it
+    await runCli(['remove', 'skill/agear']);
+    const statusAfterRemove = await runCli(['status', '--no-fetch'], { columns: 100 });
+    assert.match(statusAfterRemove, /Built-in agear skill not installed/);
+    await runCli(['ignore', 'agear']);
+    const statusAfterIgnore = await runCli(['status', '--no-fetch'], { columns: 100 });
+    assert.doesNotMatch(statusAfterIgnore, /Built-in agear skill not installed/);
+    const jsonAfterIgnore = JSON.parse((await runCliResult(['status', '--no-fetch', '-j'])).text);
+    assert.equal(jsonAfterIgnore.missingCompanionSkill, false);
+  });
+
+  // 4. Cloned populated remote without skills/agear surfaces the nudge in status
+  const remote = join(root, 'populated.git');
+  const seed = join(root, 'seed');
+  runGit(['init', '--bare', '-b', 'main', remote]);
+  runGit(['clone', remote, seed]);
+  runGit(['config', 'user.name', 'tester'], { cwd: seed });
+  runGit(['config', 'user.email', 'tester@example.com'], { cwd: seed });
+  mkdirSync(join(seed, 'skills', 'existing-skill'), { recursive: true });
+  writeFileSync(join(seed, 'skills', 'existing-skill', 'SKILL.md'), '---\nname: existing-skill\n---\n# Existing\n');
+  runGit(['add', '-A'], { cwd: seed });
+  runGit(['commit', '-m', 'seed'], { cwd: seed });
+  runGit(['push', '-u', 'origin', 'main'], { cwd: seed });
+
+  const homeCloned = join(root, 'home-cloned');
+  mkdirSync(homeCloned, { recursive: true });
+  await asMachine(baseMachineEnv(homeCloned), async () => {
+    await runCli(['init', remote]);
+    const st = await runCli(['status', '--no-fetch'], { columns: 100 });
+    assert.match(st, /Built-in agear skill not installed → agear add agear/);
   });
 });
 

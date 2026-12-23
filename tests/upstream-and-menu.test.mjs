@@ -173,7 +173,7 @@ test('skill named "prototype" updates and syncs cleanly end-to-end while dashboa
   runGit(['commit', '-m', 'v1'], { cwd: upOtherWork });
   runGit(['push', '-u', 'origin', 'main'], { cwd: upOtherWork });
 
-  await runCli(['init']);
+  await runCli(['init', '--no-agear-skill']);
   await runCli(['add', upBare, '--subpath', 'skills/engineering/prototype']);
   await runCli(['sync']);
 
