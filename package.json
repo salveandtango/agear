@@ -1,6 +1,6 @@
 {
   "name": "@salveandtango/agear",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Git-backed multi-machine sync and declarative host projector for Agent Skills & Extensions (Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, OpenClaw)",
   "license": "MIT",
   "keywords": [
