@@ -167,6 +167,7 @@ Options:
   --subpath <dir>           Subdirectory inside the upstream repo containing SKILL.md
   --name <skill-id>         Override local skill ID (or select one skill from a multi-skill repo)
   --ref <branch|tag>        Pin to a specific upstream branch or tag
+  --branch <name>           Alias for --ref (pin to a branch)
   --exclude <a,b>           Top-level directories/files to skip when copying (e.g. assets,_archive)
   --no-apply                Do not immediately apply links/copies after adding
   -j, --json                Output structured JSON (schema_version: 1)
@@ -656,6 +657,23 @@ function resolveHelp(parts) {
   return renderMainHelp();
 }
 
+const LONG_VALUE_FLAGS = new Set([
+  '--message',
+  '--path',
+  '--branch',
+  '--host',
+  '--project',
+  '--skill-dirs',
+  '--targets',
+  '--profile',
+  '--skill',
+  '--agent',
+  '--subpath',
+  '--name',
+  '--ref',
+  '--exclude',
+]);
+
 function parseFlags(argv) {
   const positionals = [];
   const preDashPositionals = [];
@@ -673,29 +691,45 @@ function parseFlags(argv) {
   };
 
   for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === '--') {
+    const rawArg = argv[i];
+    if (rawArg === '--') {
       flags.hasDoubleDash = true;
       flags.afterDash = argv.slice(i + 1);
       positionals.push(...flags.afterDash);
       break;
     }
+    let arg = rawArg;
+    let inlineValue = null;
+    let hasInlineValue = false;
+    if (arg.startsWith('--')) {
+      const eqIdx = arg.indexOf('=');
+      if (eqIdx > 2) {
+        const candidate = arg.slice(0, eqIdx);
+        if (LONG_VALUE_FLAGS.has(candidate)) {
+          inlineValue = arg.slice(eqIdx + 1);
+          arg = candidate;
+          hasInlineValue = true;
+        }
+      }
+    }
+    const valueFor = (flagName) => (hasInlineValue ? inlineValue : takeValue(flagName, ++i));
+
     if (arg === '-h' || arg === '--help') {
       flags.help = true;
     } else if (arg === '-v' || arg === '--version') {
       flags.version = true;
     } else if (arg === '-m' || arg === '--message') {
-      flags.message = takeValue(arg, ++i);
+      flags.message = valueFor(arg);
     } else if (arg === '--path') {
-      flags.path = takeValue(arg, ++i);
+      flags.path = valueFor(arg);
     } else if (arg === '--branch') {
-      flags.branch = takeValue(arg, ++i);
+      flags.branch = valueFor(arg);
     } else if (arg === '--host') {
-      flags.host = takeValue(arg, ++i);
+      flags.host = valueFor(arg);
     } else if (arg === '--project') {
-      flags.project = takeValue(arg, ++i);
+      flags.project = valueFor(arg);
     } else if (arg === '--skill-dirs' || arg === '--targets') {
-      flags.skillDirs = takeValue(arg, ++i);
+      flags.skillDirs = valueFor(arg);
     } else if (arg === '--no-adopt-new') {
       flags.noAdoptNew = true;
     } else if (arg === '--delete-removed') {
@@ -711,21 +745,21 @@ function parseFlags(argv) {
     } else if (arg === '--no-import') {
       flags.noImport = true;
     } else if (arg === '-p' || arg === '--profile') {
-      flags.profiles.push(takeValue(arg, ++i));
+      flags.profiles.push(valueFor(arg));
     } else if (arg === '--skill' || arg === '-s') {
-      flags.skill = takeValue(arg, ++i);
+      flags.skill = valueFor(arg);
     } else if (arg === '-a' || arg === '--agent') {
-      flags.agent = takeValue(arg, ++i);
+      flags.agent = valueFor(arg);
     } else if (arg === '-g' || arg === '--global' || arg === '-y' || arg === '--yes') {
       flags.global = true;
     } else if (arg === '--subpath') {
-      flags.subpath = takeValue(arg, ++i);
+      flags.subpath = valueFor(arg);
     } else if (arg === '--name') {
-      flags.name = takeValue(arg, ++i);
+      flags.name = valueFor(arg);
     } else if (arg === '--ref') {
-      flags.ref = takeValue(arg, ++i);
+      flags.ref = valueFor(arg);
     } else if (arg === '--exclude') {
-      const next = takeValue(arg, ++i);
+      const next = valueFor(arg);
       flags.exclude = [...(flags.exclude ?? []), ...next.split(',').map(s => s.trim()).filter(Boolean)];
     } else if (arg === '--check') {
       flags.check = true;
@@ -768,7 +802,7 @@ function parseFlags(argv) {
     } else if (arg === '--abort') {
       flags.abort = true;
     } else if (arg.startsWith('-') && arg !== '-') {
-      throw new AgearError(`Unknown option: ${arg}`);
+      throw new AgearError(`Unknown option: ${rawArg}`);
     } else {
       positionals.push(arg);
       preDashPositionals.push(arg);
@@ -877,7 +911,7 @@ export async function runCliResult(argv, deps = {}) {
         name: flags.name,
         skill: flags.skill,
         project: flags.project,
-        ref: flags.ref,
+        ref: flags.ref ?? flags.branch,
         exclude: flags.exclude,
         noApply: flags.noApply,
         host: flags.host,

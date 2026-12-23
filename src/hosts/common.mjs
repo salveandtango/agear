@@ -96,15 +96,17 @@ export function readJsonOptional(filePath) {
  * Copy a directory tree while dereferencing valid symlinks confined inside `srcDir`,
  * skipping broken/escaping symlinks, symlink cycles, and ignored directories, and preserving executable bits.
  */
-export function copyTreeDereference(srcDir, dstDir) {
+export function copyTreeDereference(srcDir, dstDir, excludeTop = []) {
   const rootReal = safeRealpath(srcDir);
   if (!rootReal) return;
+  const excludeSet = new Set(excludeTop);
 
-  function walk(curSrc, curDst, visited, depth) {
+  function walk(curSrc, curDst, visited, depth, isRoot) {
     if (depth > 32) return;
     mkdirSync(curDst, { recursive: true, mode: 0o755 });
     for (const name of readdirSync(curSrc).sort()) {
       if (IGNORED_DIR_NAMES.has(name)) continue;
+      if (isRoot && excludeSet.has(name)) continue;
       const src = join(curSrc, name);
       const dst = join(curDst, name);
       const info = lstatSync(src);
@@ -122,7 +124,7 @@ export function copyTreeDereference(srcDir, dstDir) {
         if (visited.has(dirReal)) continue;
         const nextVisited = new Set(visited);
         nextVisited.add(dirReal);
-        walk(realSrc, dst, nextVisited, depth + 1);
+        walk(realSrc, dst, nextVisited, depth + 1, false);
       } else if (realInfo.isFile()) {
         copyFileSync(realSrc, dst);
         if (realInfo.mode & 0o100) {
@@ -132,7 +134,7 @@ export function copyTreeDereference(srcDir, dstDir) {
     }
   }
 
-  walk(srcDir, dstDir, new Set([rootReal]), 0);
+  walk(srcDir, dstDir, new Set([rootReal]), 0, true);
 }
 
 export function discoverHostExtensions(repoDir, host) {

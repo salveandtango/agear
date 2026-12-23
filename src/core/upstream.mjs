@@ -402,14 +402,27 @@ export function parseAddCommandInput(args = [], opts = {}) {
       name = tokens[++idx] ?? name;
     } else if (tok.startsWith('--skill=')) {
       name = tok.slice('--skill='.length) || name;
+    } else if (tok.startsWith('--name=')) {
+      name = tok.slice('--name='.length) || name;
     } else if (tok === '--ref' || tok === '--branch') {
       ref = tokens[++idx] ?? ref;
+    } else if (tok.startsWith('--ref=')) {
+      ref = tok.slice('--ref='.length) || ref;
+    } else if (tok.startsWith('--branch=')) {
+      ref = tok.slice('--branch='.length) || ref;
     } else if (tok === '--subpath') {
       subpath = tokens[++idx] ?? subpath;
+    } else if (tok.startsWith('--subpath=')) {
+      subpath = tok.slice('--subpath='.length) || subpath;
     } else if (tok === '--project') {
       project = tokens[++idx] ?? project;
+    } else if (tok.startsWith('--project=')) {
+      project = tok.slice('--project='.length) || project;
     } else if (tok === '--exclude') {
       const val = tokens[++idx];
+      if (val) exclude.push(...val.split(',').map(s => s.trim()).filter(Boolean));
+    } else if (tok.startsWith('--exclude=')) {
+      const val = tok.slice('--exclude='.length);
       if (val) exclude.push(...val.split(',').map(s => s.trim()).filter(Boolean));
     } else if (tok === '-a' || tok === '--agent') {
       idx += 1; // ignore agent selector from pasted npx skills command
