@@ -279,7 +279,7 @@ test('agear list renders ANSI visual hierarchy under FORCE_COLOR=1, aligns colum
     OPENCODE_BIN: opencodeBin,
   }));
 
-  await runCli(['init']);
+  await runCli(['init', '--no-agear-skill']);
   const repo = join(home, '.local', 'state', 'agear', 'repo');
   const skillsTarget = join(home, '.agents', 'skills');
 

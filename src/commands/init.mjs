@@ -1,8 +1,10 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { BUILTIN_AGEAR_ID, BUILTIN_AGEAR_SOURCE } from '../core/builtin-skill.mjs';
 import {
   configFile,
   deriveTargetsFromTools,
+  isSkillIgnored,
   knownAiTools,
   loadApplied,
   loadConfig,
@@ -14,7 +16,9 @@ import {
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import {
   cloneRepo,
+  commit,
   currentBranch,
+  dirtyPaths,
   ensureGitIdentity,
   getRemoteUrl,
   hasHead,
@@ -27,10 +31,12 @@ import {
   redactGitCredentials,
   runGhAuthLogin,
   setRemoteUrl,
+  stageAll,
   validateGitRemoteUrl,
 } from '../core/git.mjs';
 import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
 import { callout, formatInlineOrBulletList, getTerminalWidth, icon, kv, style } from '../core/ui.mjs';
+import { installBuiltinAgearSkill } from '../core/upstream.mjs';
 import { auditLocalSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 import { runApply } from './apply.mjs';
 const DEFAULT_GITIGNORE = `# OS & editor noise
@@ -137,6 +143,27 @@ export async function runInit(opts = {}) {
     action = 'initialized';
   }
 
+  let companionSkillInstalled = false;
+  let companionSkillSkipReason = null;
+  const isFreshRepo = action === 'initialized' || action === 'cloned-empty';
+  if (isFreshRepo) {
+    const skillDir = join(repoPath, 'skills', BUILTIN_AGEAR_ID);
+    if (opts.noAgearSkill) {
+      companionSkillSkipReason = 'flag';
+    } else if (isSkillIgnored(cfg.ignoredSkills, { id: BUILTIN_AGEAR_ID })) {
+      companionSkillSkipReason = 'ignored';
+    } else if (existsSync(skillDir)) {
+      companionSkillSkipReason = 'exists';
+    } else {
+      installBuiltinAgearSkill(repoPath);
+      companionSkillInstalled = true;
+    }
+    if (companionSkillInstalled && !hasHead(repoPath) && dirtyPaths(repoPath).length > 0) {
+      stageAll(repoPath);
+      commit(repoPath, 'init: initialize agear workspace');
+    }
+  }
+
   const detectedBranch = currentBranch(repoPath) || branch;
   let nextTools = cfg.tools;
   let nextSkillTargets = cfg.skillTargets;
@@ -183,13 +210,23 @@ export async function runInit(opts = {}) {
     secretsFile: opts.secretsFile,
     checkGhAuth: opts.checkGhAuth,
   });
-  const onboardingLines = formatOnboardingNotices(onboarding, { width: Math.max(20, getTerminalWidth({ columns: opts.columns }) - 2) });
+  const onboardingLines = formatOnboardingNotices(onboarding, {
+    width: Math.max(20, getTerminalWidth({ columns: opts.columns }) - 2),
+    includeCompanionSkill: false,
+  });
   const repoSkillsDir = join(saved.repoPath, 'skills');
 
   const lines = [
     `${icon.ok()} ${style.white(`Workspace ${action}:`)} ${style.path(saved.repoPath)}`,
     `  ${kv('Branch:', style.white(saved.branch))}  ${style.dim('·')}  ${kv(`Remote (${saved.remote}):`, safeEffectiveRemote ? style.white(safeEffectiveRemote) : style.yellow('(not set)'))}`,
   ];
+  if (companionSkillInstalled) {
+    lines.push(`  ${icon.ok()} ${style.dim('Installed built-in companion skill:')} ${style.white(`skill/${BUILTIN_AGEAR_ID}`)} ${style.dim(`(${BUILTIN_AGEAR_SOURCE})`)}`);
+  } else if (companionSkillSkipReason === 'flag') {
+    lines.push(`  ${icon.info()} ${style.dim('Skipped built-in companion skill (--no-agear-skill). Install anytime with')} ${style.cmd('agear add agear')}`);
+  } else if (companionSkillSkipReason === 'ignored') {
+    lines.push(`  ${icon.info()} ${style.dim('Skipped built-in companion skill (agear is ignored on this machine).')}`);
+  }
   if (applyResult?.text) {
     lines.push('', applyResult.text);
   }
@@ -245,5 +282,13 @@ export async function runInit(opts = {}) {
     }
   }
   lines.push('', callout('Next steps', nextLines, 'info'));
-  return { text: lines.join('\n'), config: saved, action, audit, onboarding, applyResult };
+  return {
+    text: lines.join('\n'),
+    config: saved,
+    action,
+    audit,
+    onboarding,
+    applyResult,
+    companion_skill_installed: companionSkillInstalled,
+  };
 }

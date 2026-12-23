@@ -177,7 +177,7 @@ test('Unified confirmation defaults to Confirm (Esc cancels, Enter confirms), an
     OPENCODE_BIN: '/nonexistent/opencode',
   });
 
-  await runCli(['init']);
+  await runCli(['init', '--no-agear-skill']);
   const repo = join(home, '.local', 'state', 'agear', 'repo');
   mkdirSync(join(repo, 'skills', 'alpha-git'), { recursive: true });
   writeFileSync(join(repo, 'skills', 'alpha-git', 'SKILL.md'), '---\nname: alpha-git\ndescription: Git workflow helper\n---\n# Alpha\n');
@@ -398,7 +398,7 @@ test('Remove Skill or Extension marks items with Space/a/u and deletes in two En
     OPENCODE_BIN: '/nonexistent/opencode',
   });
 
-  await runCli(['init']);
+  await runCli(['init', '--no-agear-skill']);
   const repo = join(home, '.local', 'state', 'agear', 'repo');
   mkdirSync(join(repo, 'skills', 'alpha-git'), { recursive: true });
   writeFileSync(join(repo, 'skills', 'alpha-git', 'SKILL.md'), '---\nname: alpha-git\ndescription: Git workflow helper\n---\n# Alpha\n');
@@ -477,7 +477,7 @@ test('Browse displays category tabs at top, blurs search immediately on down/up,
     OPENCODE_BIN: '/nonexistent/opencode',
   });
 
-  await runCli(['init']);
+  await runCli(['init', '--no-agear-skill']);
   const repo = join(home, '.local', 'state', 'agear', 'repo');
   mkdirSync(join(repo, 'skills', 'alpha-git'), { recursive: true });
   writeFileSync(join(repo, 'skills', 'alpha-git', 'SKILL.md'), '---\nname: alpha-git\n---\n# Alpha\n');
@@ -1047,7 +1047,7 @@ test('Browse supports Space/a/u batch removal and Projects supports Space batch 
     OPENCODE_BIN: '/nonexistent/opencode',
   });
 
-  await runCli(['init']);
+  await runCli(['init', '--no-agear-skill']);
   const repo = join(home, '.local', 'state', 'agear', 'repo');
   for (const id of ['skill-one', 'skill-two', 'skill-keep']) {
     mkdirSync(join(repo, 'skills', id), { recursive: true });

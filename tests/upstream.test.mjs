@@ -66,7 +66,7 @@ test('add, update --check, update (with exclude preservation), and upstream impo
   // Initialize user's personal sync repo + remote
   const personalRemote = join(root, 'personal.git');
   runGit(['init', '--bare', '-b', 'main', personalRemote]);
-  await runCli(['init', personalRemote]);
+  await runCli(['init', personalRemote, '--no-agear-skill']);
 
   // 1. Add alpha with --exclude assets
   const addOut = await runCli(['add', up.bare, '--name', 'alpha', '--exclude', 'assets']);

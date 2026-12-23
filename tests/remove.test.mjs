@@ -197,7 +197,7 @@ test('remove handles legacy flat skill ledger and avoids creating upstreams.json
   mkdirSync(agentsSkills, { recursive: true });
   withIsolatedEnv(t, baseMachineEnv(home));
 
-  await runCli(['init']);
+  await runCli(['init', '--no-agear-skill']);
   const repo = join(home, '.local', 'state', 'agear', 'repo');
   for (const id of ['legacy-one', 'legacy-two']) {
     const dir = join(repo, 'skills', id);

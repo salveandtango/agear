@@ -1,7 +1,7 @@
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
-import { getBuiltinAgearSkill, isBuiltinSkillMeta } from './builtin-skill.mjs';
+import { buildBuiltinSkillMeta, getBuiltinAgearSkill, isBuiltinSkillMeta } from './builtin-skill.mjs';
 import { stateDir, userHome, writeJsonAtomic } from './config.mjs';
 import { createMemoizedGhAuthCheck, redactGitCredentials, runGit, runGitAsync, stripUrlCredentials, validateGitRefName, validateGitRemoteUrl } from './git.mjs';
 import { directoryHash, IGNORED_DIR_NAMES, isValidId, isValidProjectName } from './safety.mjs';
@@ -638,6 +638,30 @@ export function copyUpstreamTree(srcDir, dstDir, excludeTop = []) {
 
   walk(srcDir, dstDir, true);
   return directoryHash(dstDir);
+}
+
+/**
+ * Copy the bundled `builtin:agear` companion skill into `repoDir` and record its
+ * canonical entry in `upstreams.json`.
+ */
+export function installBuiltinAgearSkill(repoDir, {
+  id = null,
+  project = null,
+  exclude = [],
+  targetBase = null,
+  save = true,
+} = {}) {
+  const builtin = getBuiltinAgearSkill();
+  const skillId = id || builtin.id;
+  const destBase = targetBase ?? join(repoDir, 'skills');
+  const dest = join(destBase, skillId);
+  const treeHash = copyUpstreamTree(builtin.dir, dest, exclude);
+  const upstreams = loadUpstreams(repoDir);
+  const upKey = project ? `project/${project}/${skillId}` : skillId;
+  const meta = buildBuiltinSkillMeta(builtin, { treeHash, exclude, project, skillId });
+  upstreams.skills[upKey] = meta;
+  if (save) saveUpstreams(repoDir, upstreams);
+  return { builtin, id: skillId, dest, treeHash, upstreams, upKey, meta };
 }
 
 /** Default `npx skills` lockfile path (`~/.agents/.skill-lock.json`), shared by `upstream import-lock` and auto-adopt. */

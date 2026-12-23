@@ -23,7 +23,10 @@ import {
   isBuiltinAgearSpec,
   isBuiltinSkillMeta,
 } from '../src/core/builtin-skill.mjs';
+import { dirtyPaths, hasHead, runGit } from '../src/core/git.mjs';
 import { discoverSkillsInClone, loadUpstreams } from '../src/core/upstream.mjs';
+import { runOnboardWizard } from '../src/tui/onboard.mjs';
+import { createScriptedTuiIO } from '../src/tui/terminal.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = join(ROOT, 'bin', 'agear.mjs');
@@ -215,4 +218,234 @@ test('local ./agear directory in cwd takes precedence over agear shorthand while
   assert.equal(addBuiltinRes.status, 0, addBuiltinRes.stderr);
   assert.match(addBuiltinRes.stdout, /skill\/agear/);
   assert.match(addBuiltinRes.stdout, /builtin:agear/);
+});
+
+test('fresh init (initialized and cloned-empty) auto-installs builtin:agear with canonical metadata and clean commit', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-init-builtin-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  withIsolatedEnv(t, baseEnv(home, { AGEAR_GH_BIN: '/nonexistent/gh' }));
+
+  // 1. Fresh local `init -j` installs builtin:agear and creates an initial clean commit
+  const initRes = await runCliResult(['init', '-j']);
+  assert.equal(initRes.exitCode, 0);
+  const initJson = JSON.parse(initRes.text);
+  assert.equal(initJson.schema_version, 1);
+  assert.equal(initJson.ok, true);
+  assert.equal(initJson.action, 'initialized');
+  assert.equal(initJson.companion_skill_installed, true);
+
+  const repoPath = join(home, '.local', 'state', 'agear', 'repo');
+  const repoSkillMd = join(repoPath, 'skills', 'agear', 'SKILL.md');
+  const bundledSkillMd = join(ROOT, 'skills', 'agear', 'SKILL.md');
+  assert.equal(existsSync(repoSkillMd), true);
+  assert.equal(readFileSync(repoSkillMd, 'utf8'), readFileSync(bundledSkillMd, 'utf8'));
+  assert.equal(hasHead(repoPath), true);
+  assert.deepEqual(dirtyPaths(repoPath), []);
+
+  // Verify upstreams.json matches exact `agear add agear` shape
+  const upstreamsRawBefore = readFileSync(join(repoPath, 'upstreams.json'), 'utf8');
+  const metaFromInit = loadUpstreams(repoPath).skills.agear;
+  assert.equal(isBuiltinSkillMeta(metaFromInit), true);
+  assert.deepEqual(Object.keys(metaFromInit).sort(), [
+    'builtin',
+    'exclude',
+    'source',
+    'subpath',
+    'treeHash',
+    'updatedAt',
+    'version',
+  ]);
+  assert.equal(metaFromInit.source, BUILTIN_AGEAR_SOURCE);
+  assert.equal(metaFromInit.builtin, BUILTIN_AGEAR_ID);
+  assert.equal(metaFromInit.subpath, 'skills/agear');
+  assert.deepEqual(metaFromInit.exclude, []);
+
+  // Subsequent `update --check` and `update` must not spuriously rewrite upstreams.json
+  const checkOut = await runCli(['update', '--check']);
+  assert.match(checkOut, /All tracked upstream skills are up to date/);
+  const updateOut = await runCli(['update']);
+  assert.match(updateOut, /Unchanged \/ up to date \(1\)/);
+  assert.equal(readFileSync(join(repoPath, 'upstreams.json'), 'utf8'), upstreamsRawBefore);
+  assert.deepEqual(dirtyPaths(repoPath), []);
+
+  // `apply` projects the installed skill symlink
+  await runCli(['apply']);
+  const targetLink = join(home, '.agents', 'skills', 'agear');
+  assert.equal(lstatSync(targetLink).isSymbolicLink(), true);
+  assert.equal(realpathSync(readlinkSync(targetLink)), realpathSync(join(repoPath, 'skills', 'agear')));
+
+  // Compare key shape against manual `agear add agear`
+  const homeManual = join(root, 'home-manual');
+  mkdirSync(homeManual, { recursive: true });
+  withIsolatedEnv(t, baseEnv(homeManual, { AGEAR_GH_BIN: '/nonexistent/gh' }));
+  await runCli(['init', '--no-agear-skill']);
+  await runCli(['add', 'agear']);
+  const metaFromAdd = loadUpstreams(join(homeManual, '.local', 'state', 'agear', 'repo')).skills.agear;
+  assert.deepEqual(Object.keys(metaFromInit).sort(), Object.keys(metaFromAdd).sort());
+  assert.equal(metaFromInit.treeHash, metaFromAdd.treeHash);
+
+  // 2. Fresh empty remote (`action === 'cloned-empty'`) also installs & commits builtin:agear
+  const homeEmpty = join(root, 'home-empty');
+  const emptyRemote = join(root, 'empty-remote.git');
+  mkdirSync(homeEmpty, { recursive: true });
+  runGit(['init', '--bare', '-b', 'main', emptyRemote]);
+  withIsolatedEnv(t, baseEnv(homeEmpty, { AGEAR_GH_BIN: '/nonexistent/gh' }));
+  const emptyInitOut = await runCli(['init', emptyRemote]);
+  assert.match(emptyInitOut, /Workspace cloned-empty/);
+  assert.match(emptyInitOut, /Installed built-in companion skill:.*skill\/agear.*builtin:agear/);
+  const emptyRepo = join(homeEmpty, '.local', 'state', 'agear', 'repo');
+  assert.equal(existsSync(join(emptyRepo, 'skills', 'agear', 'SKILL.md')), true);
+  assert.equal(hasHead(emptyRepo), true);
+  assert.deepEqual(dirtyPaths(emptyRepo), []);
+});
+
+test('init --no-agear-skill, ignored agear, and pre-existing skills/agear skip auto-install without resurrection', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-init-skip-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const helpOut = await runCli(['init', '-h']);
+  assert.match(helpOut, /--no-agear-skill/);
+
+  // 1. `--no-agear-skill` skips install in both JSON and human output
+  const homeFlag = join(root, 'home-flag');
+  mkdirSync(homeFlag, { recursive: true });
+  withIsolatedEnv(t, baseEnv(homeFlag, { AGEAR_GH_BIN: '/nonexistent/gh' }));
+  const skipJsonRes = await runCliResult(['init', '--no-agear-skill', '-j']);
+  assert.equal(skipJsonRes.exitCode, 0);
+  const skipJson = JSON.parse(skipJsonRes.text);
+  assert.equal(skipJson.schema_version, 1);
+  assert.equal(skipJson.companion_skill_installed, false);
+  const repoFlag = join(homeFlag, '.local', 'state', 'agear', 'repo');
+  assert.equal(existsSync(join(repoFlag, 'skills', 'agear')), false);
+  assert.equal(existsSync(join(repoFlag, 'upstreams.json')), false);
+
+  const homeFlagHuman = join(root, 'home-flag-human');
+  mkdirSync(homeFlagHuman, { recursive: true });
+  withIsolatedEnv(t, baseEnv(homeFlagHuman, { AGEAR_GH_BIN: '/nonexistent/gh' }));
+  const skipHuman = await runCli(['init', '--no-agear-skill']);
+  assert.match(skipHuman, /Skipped built-in companion skill \(--no-agear-skill\)/);
+  assert.doesNotMatch(skipHuman, /Onboarding radar/);
+
+  // 2. Pre-ignored `agear` skips install and never resurrects across sync/apply/re-init
+  const homeIgnored = join(root, 'home-ignored');
+  mkdirSync(homeIgnored, { recursive: true });
+  withIsolatedEnv(t, baseEnv(homeIgnored, { AGEAR_GH_BIN: '/nonexistent/gh' }));
+  await runCli(['ignore', 'agear']);
+  const ignoredInit = await runCli(['init']);
+  assert.match(ignoredInit, /Skipped built-in companion skill \(agear is ignored on this machine\)/);
+  const repoIgnored = join(homeIgnored, '.local', 'state', 'agear', 'repo');
+  assert.equal(existsSync(join(repoIgnored, 'skills', 'agear')), false);
+  await runCli(['sync']);
+  await runCli(['apply']);
+  const reinitIgnored = JSON.parse((await runCliResult(['init', '-j'])).text);
+  assert.equal(reinitIgnored.action, 'reused');
+  assert.equal(reinitIgnored.companion_skill_installed, false);
+  assert.equal(existsSync(join(repoIgnored, 'skills', 'agear')), false);
+
+  // 3. Pre-existing skills/agear in non-git target dir is preserved without overwriting
+  const homeExisting = join(root, 'home-existing');
+  const existingTarget = join(root, 'existing-repo');
+  mkdirSync(homeExisting, { recursive: true });
+  mkdirSync(join(existingTarget, 'skills', 'agear'), { recursive: true });
+  writeFileSync(join(existingTarget, 'skills', 'agear', 'SKILL.md'), '---\nname: agear\n---\n# custom\n');
+  withIsolatedEnv(t, baseEnv(homeExisting, { AGEAR_GH_BIN: '/nonexistent/gh' }));
+  const existingRes = JSON.parse((await runCliResult(['init', '--path', existingTarget, '-j'])).text);
+  assert.equal(existingRes.action, 'initialized');
+  assert.equal(existingRes.companion_skill_installed, false);
+  assert.match(readFileSync(join(existingTarget, 'skills', 'agear', 'SKILL.md'), 'utf8'), /# custom/);
+
+  // 4. Removing skill/agear after fresh init prevents resurrection across sync/apply/re-init
+  const homeRemove = join(root, 'home-remove');
+  mkdirSync(homeRemove, { recursive: true });
+  withIsolatedEnv(t, baseEnv(homeRemove, { AGEAR_GH_BIN: '/nonexistent/gh' }));
+  await runCli(['init']);
+  await runCli(['apply']);
+  const repoRemove = join(homeRemove, '.local', 'state', 'agear', 'repo');
+  assert.equal(existsSync(join(repoRemove, 'skills', 'agear', 'SKILL.md')), true);
+  assert.equal(lstatSync(join(homeRemove, '.agents', 'skills', 'agear')).isSymbolicLink(), true);
+
+  await runCli(['remove', 'skill/agear']);
+  assert.equal(existsSync(join(repoRemove, 'skills', 'agear')), false);
+  assert.equal(existsSync(join(homeRemove, '.agents', 'skills', 'agear')), false);
+  assert.equal(loadUpstreams(repoRemove).skills.agear, undefined);
+
+  await runCli(['sync']);
+  await runCli(['apply']);
+  const reinitRemoved = JSON.parse((await runCliResult(['init', '-j'])).text);
+  assert.equal(reinitRemoved.action, 'reused');
+  assert.equal(reinitRemoved.companion_skill_installed, false);
+  assert.equal(existsSync(join(repoRemove, 'skills', 'agear')), false);
+  assert.equal(existsSync(join(homeRemove, '.agents', 'skills', 'agear')), false);
+  assert.equal(loadUpstreams(repoRemove).skills.agear, undefined);
+});
+
+test('cloning a populated remote does not inject skills/agear or mutate remote HEAD', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-init-cloned-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const remote = join(root, 'remote.git');
+  const seed = join(root, 'seed');
+  runGit(['init', '--bare', '-b', 'main', remote]);
+  runGit(['clone', remote, seed]);
+  runGit(['config', 'user.name', 'tester'], { cwd: seed });
+  runGit(['config', 'user.email', 'tester@example.com'], { cwd: seed });
+  mkdirSync(join(seed, 'skills', 'boot-skill'), { recursive: true });
+  writeFileSync(join(seed, 'skills', 'boot-skill', 'SKILL.md'), '---\nname: boot-skill\n---\n# Boot\n');
+  runGit(['add', '-A'], { cwd: seed });
+  runGit(['commit', '-m', 'seed'], { cwd: seed });
+  runGit(['push', '-u', 'origin', 'main'], { cwd: seed });
+  const remoteHeadBefore = runGit(['rev-parse', 'refs/heads/main'], { cwd: remote }).stdout.trim();
+
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  withIsolatedEnv(t, baseEnv(home, { AGEAR_GH_BIN: '/nonexistent/gh' }));
+
+  const res = await runCliResult(['init', remote, '-j']);
+  assert.equal(res.exitCode, 0);
+  const parsed = JSON.parse(res.text);
+  assert.equal(parsed.action, 'cloned');
+  assert.equal(parsed.companion_skill_installed, false);
+
+  const repoPath = join(home, '.local', 'state', 'agear', 'repo');
+  assert.equal(existsSync(join(repoPath, 'skills', 'agear')), false);
+  assert.equal(existsSync(join(repoPath, 'upstreams.json')), false);
+  assert.equal(runGit(['rev-parse', 'HEAD'], { cwd: repoPath }).stdout.trim(), remoteHeadBefore);
+  assert.equal(runGit(['rev-parse', 'refs/heads/main'], { cwd: remote }).stdout.trim(), remoteHeadBefore);
+});
+
+test('onboard wizard auto-installs builtin:agear once on fresh init, honors noAgearSkill, and never resurrects after remove', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-onboard-builtin-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  // 1. Fresh local onboard installs and projects skills/agear cleanly
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  withIsolatedEnv(t, baseEnv(home, { AGEAR_GH_BIN: '/nonexistent/gh' }));
+  const io = createScriptedTuiIO(['enter', 'enter']);
+  const res = await runOnboardWizard({ io });
+  assert.equal(res.completed, true);
+  assert.match(res.text, /Installed built-in companion skill: skill\/agear/);
+  const repoPath = join(home, '.local', 'state', 'agear', 'repo');
+  assert.equal(existsSync(join(repoPath, 'skills', 'agear', 'SKILL.md')), true);
+  assert.equal(lstatSync(join(home, '.agents', 'skills', 'agear')).isSymbolicLink(), true);
+  assert.equal(hasHead(repoPath), true);
+  assert.deepEqual(dirtyPaths(repoPath), []);
+
+  // Re-running onboard after `agear remove skill/agear` does NOT resurrect it
+  await runCli(['remove', 'skill/agear']);
+  const rerunRes = await runOnboardWizard({ io: createScriptedTuiIO(['enter', 'enter']) });
+  assert.equal(rerunRes.completed, true);
+  assert.equal(existsSync(join(repoPath, 'skills', 'agear')), false);
+  assert.equal(existsSync(join(home, '.agents', 'skills', 'agear')), false);
+
+  // 2. Fresh local onboard with noAgearSkill: true skips install
+  const homeSkip = join(root, 'home-skip');
+  mkdirSync(homeSkip, { recursive: true });
+  withIsolatedEnv(t, baseEnv(homeSkip, { AGEAR_GH_BIN: '/nonexistent/gh' }));
+  const skipRes = await runOnboardWizard({ io: createScriptedTuiIO(['enter', 'enter']), noAgearSkill: true });
+  assert.equal(skipRes.completed, true);
+  assert.doesNotMatch(skipRes.text, /Installed built-in companion skill/);
+  assert.equal(existsSync(join(homeSkip, '.local', 'state', 'agear', 'repo', 'skills', 'agear')), false);
 });

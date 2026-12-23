@@ -1,5 +1,8 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { discoverRepoProjectNames } from '../hosts/projects.mjs';
-import { knownSkillTargets } from './config.mjs';
+import { BUILTIN_AGEAR_ID } from './builtin-skill.mjs';
+import { isSkillIgnored, knownSkillTargets } from './config.mjs';
 import { buildEnvLookup, evaluateProfile, loadAllEnvProfiles } from './env.mjs';
 import { isGitRepo } from './git.mjs';
 import {
@@ -55,11 +58,16 @@ export function inspectOnboarding(cfg, repoDir, envOpts = {}) {
     }
   }
 
+  const missingCompanionSkill = repoExists
+    && !existsSync(join(repoDir, 'skills', BUILTIN_AGEAR_ID, 'SKILL.md'))
+    && !isSkillIgnored(cfg?.ignoredSkills, { id: BUILTIN_AGEAR_ID });
+
   return {
     unenabledTargets,
     unboundProjects,
     missingEnvProfiles,
-    hasNotices: unenabledTargets.length > 0 || unboundProjects.length > 0 || missingEnvProfiles.length > 0,
+    missingCompanionSkill,
+    hasNotices: unenabledTargets.length > 0 || unboundProjects.length > 0 || missingEnvProfiles.length > 0 || missingCompanionSkill,
   };
 }
 
@@ -69,7 +77,7 @@ export function inspectOnboarding(cfg, repoDir, envOpts = {}) {
  * with hanging indentation; when omitted, logical single lines are returned so
  * `callout(...)` can wrap once without double-wrapping.
  */
-export function formatOnboardingNotices(radar, { includeTargets = true, includeProjects = true, includeEnv = true, width = null, indent = '' } = {}) {
+export function formatOnboardingNotices(radar, { includeTargets = true, includeProjects = true, includeEnv = true, includeCompanionSkill = true, width = null, indent = '' } = {}) {
   const lines = [];
   const pushWarn = body => {
     if (width) {
@@ -205,6 +213,23 @@ export function formatOnboardingNotices(radar, { includeTargets = true, includeP
           pushBullet(`${leftPart} ${icon.arrow()} ${style.cmd(r.setupCommand)}`);
         }
       }
+    }
+  }
+
+  if (includeCompanionSkill && radar.missingCompanionSkill) {
+    const tokens = [
+      style.yellow('Built-in agear skill not installed'),
+      `${icon.arrow()} ${style.cmd('agear add agear')}`,
+      style.dim('(teaches AI agents agear run & resolve)'),
+    ];
+    if (width) {
+      lines.push(...wrapTokenList(
+        `${indent}${icon.info()} `,
+        tokens,
+        { width, continuationIndent: `${indent}  ` },
+      ));
+    } else {
+      lines.push(`${indent}${icon.info()} ${tokens.join(' ')}`);
     }
   }
 

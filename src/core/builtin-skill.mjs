@@ -30,6 +30,28 @@ export function getBuiltinAgearSkill() {
 }
 
 /**
+ * Build the canonical upstreams.json skill entry for the bundled `builtin:agear` skill.
+ */
+export function buildBuiltinSkillMeta(builtin, {
+  treeHash,
+  exclude = [],
+  project = null,
+  skillId = null,
+  updatedAt = new Date().toISOString(),
+} = {}) {
+  return {
+    source: builtin.source,
+    builtin: builtin.id,
+    version: builtin.version,
+    subpath: builtin.subpath,
+    ...(project ? { project, skillId: skillId || builtin.id } : {}),
+    treeHash,
+    exclude,
+    updatedAt,
+  };
+}
+
+/**
  * Return true when an upstreams.json skill entry refers to the built-in CLI skill.
  */
 export function isBuiltinSkillMeta(meta) {

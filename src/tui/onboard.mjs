@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { runApply } from '../commands/apply.mjs';
 import { runInit } from '../commands/init.mjs';
+import { BUILTIN_AGEAR_ID } from '../core/builtin-skill.mjs';
 import {
   deriveTargetsFromTools,
   inferSelectedAiTools,
@@ -162,12 +163,16 @@ export async function runOnboardWizard(opts = {}) {
           const initRes = await runInit({
             remoteUrl: remoteUrl || undefined,
             noApply: true,
+            noAgearSkill: opts.noAgearSkill,
             autoAuth: false,
             preserveDefaultTools: true,
             cloneRepo: opts.cloneRepo,
             ...envOpts,
           });
           summarySteps.push(`Workspace ${initRes.action}: ${initRes.config.repoPath}`);
+          if (initRes.companion_skill_installed) {
+            summarySteps.push(`Installed built-in companion skill: skill/${BUILTIN_AGEAR_ID}`);
+          }
         } else if (remoteUrl && remoteUrl !== currentRemote) {
           setRemoteUrl(cfg.repoPath, cfg.remote, remoteUrl);
           summarySteps.push(`Updated remote → ${safeRemoteUrl}`);
