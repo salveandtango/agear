@@ -1,7 +1,7 @@
 {
   "name": "@salveandtango/agear",
   "version": "0.1.4",
-  "description": "Sync AI agent skills and extensions across machines via Git",
+  "description": "Sync AI agent skills and extensions across machines via Git, keeping secrets local",
   "license": "MIT",
   "keywords": [
     "ai",
