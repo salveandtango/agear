@@ -21,14 +21,14 @@ npx @salveandtango/agear doctor
 
 ## When to use Agear
 
-| If you… | Agear helps by… |
+| Use case | What it does |
 | --- | --- |
-| Use more than one AI coding agent | Keeping one shared set of skills and extensions, linked into every tool's directory |
-| Work across multiple machines | Syncing your setup through your own Git repo with `agear init` + `agear sync` |
-| Already keep skills in `~/.agents/skills` or `~/.claude/skills` | Automatically adopting new skills, tracking upstream updates, and protecting local edits |
-| Want skills scoped to a project | Binding projects and syncing their skills/files bidirectionally with explicit diffs |
-| Use API keys or tokens in skills | Keeping secrets local in a `0600` file, injecting them on demand, and blocking accidental commits |
-| Want AI agents to manage skills safely | Shipping a companion skill, versioned `-j` JSON output, and semantic exit codes |
+| Use more than one AI coding agent | One shared set of skills and extensions, linked into every tool's directory |
+| Work across multiple machines | Sync your setup through your own Git repo with `agear init` + `agear sync` |
+| Already keep skills in `~/.agents/skills` or `~/.claude/skills` | Auto-adopt new skills, track upstream updates, protect local edits |
+| Want skills scoped to a project | Bind projects and sync their skills/files bidirectionally with explicit diffs |
+| Use API keys or tokens in skills | Secrets stay local in a `0600` file, inject on demand, block accidental commits |
+| Want AI agents to manage skills safely | Companion skill included, versioned `-j` JSON output, semantic exit codes |
 
 If you only use a single agent on a single machine and keep a handful of static skills, manual symlinks may be enough. Agear is built for people whose agent setup has outgrown one machine or one tool.
 

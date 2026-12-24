@@ -1,7 +1,7 @@
 {
   "name": "@salveandtango/agear",
   "version": "0.1.4",
-  "description": "Git-backed multi-machine sync and declarative host projector for Agent Skills & Extensions (Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, OpenClaw)",
+  "description": "Sync AI agent skills and extensions across machines via Git",
   "license": "MIT",
   "keywords": [
     "ai",
