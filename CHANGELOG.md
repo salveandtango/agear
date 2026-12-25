@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [0.1.5] - 2026-12-25
+
+### Fixed
+
+- Prevent orphan root commits on first `agear sync` by fetching and checking out `origin/<branch>` before adopting local skills, and automatically fall back to `--allow-unrelated-histories` when merging divergent local/remote histories (#33).
+- Set `GCM_INTERACTIVE=never` alongside `GIT_TERMINAL_PROMPT=0` in Git child processes so unauthenticated private remotes fail fast instead of hanging 120s in Windows Git Credential Manager (#33).
+- Resolve Windows `.exe`/`.cmd`/`.bat` shims via `PATHEXT` (case-insensitive, `Path`/`PATH`, `;` separator) in `resolveHostBinPath` and pass `shell: true` for `.cmd`/`.bat` shims in `execHostCli`, fixing `spawnSync codex ENOENT` on Windows (#33).
+- Update `SECRET_DETECTED` `Ask AI` remediation guidance to check for verified documentation/fixture false positives (`agear:allow-secret`) before refactoring real secrets to `agear env add`, while preserving the no-echo security guardrail (#33).
+- Exempt inline backticked `BEGIN PRIVATE KEY` documentation examples in `.md`/`.mdx` files when no real PEM key body is present, while continuing to block real and truncated PEM private keys; add subprocess regression test verifying `agear sync -j` exits with code `3` on `SECRET_DETECTED` (#33).
+
+### Docs
+
+- Polish English prose across `README.md` and refine the npm `package.json` description (#32).
 ## [0.1.4] - 2026-12-23
 
 ### Added
