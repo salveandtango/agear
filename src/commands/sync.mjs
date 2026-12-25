@@ -472,7 +472,7 @@ export async function runSync(opts = {}) {
         await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync });
         if (remoteRefExists(repoDir, remoteName, branch)) {
           // Checkout remote branch to establish common ancestor with full file tree
-          runGit(['checkout', '-B', branch, `${remoteName}/${branch}`], { cwd: repoDir });
+          runGit(['checkout', '-f', '-B', branch, `${remoteName}/${branch}`], { cwd: repoDir });
           logLines.push(`${icon.ok()} ${style.green(`Established baseline from ${remoteName}/${branch} before first commit.`)}`);
         }
       }

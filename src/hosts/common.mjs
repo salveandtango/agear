@@ -30,19 +30,36 @@ export function resolveHostBinPath(host, { env = process.env, platform = process
   if (bin.includes('\\') || bin.includes('/')) return bin;
 
   // On Windows, try to find the actual executable in PATH
-  const pathEnv = env.PATH || '';
+  const pathEnv = env.PATH || env.Path || env.path || '';
+  const pathSep = platform === 'win32' ? ';' : delimiter;
   const pathext = (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
 
-  for (const dir of pathEnv.split(delimiter)) {
+  for (const dir of pathEnv.split(pathSep)) {
     if (!dir) continue;
-    // Try PATHEXT extensions first (not empty string)
-    for (const ext of pathext) {
-      const candidate = join(dir, bin + ext);
+    // Check if bin already has an extension
+    const binHasExt = /\.[A-Z]+$/i.test(bin);
+    if (binHasExt) {
+      // Try the exact name first
+      const candidate = join(dir, bin);
       try {
         if (existsSync(candidate) && statSync(candidate).isFile()) {
           return candidate;
         }
       } catch {}
+    } else {
+      // Try PATHEXT extensions (both cases)
+      for (const ext of pathext) {
+        const extLower = ext.toLowerCase();
+        const candidates = [bin + ext, bin + extLower];
+        for (const candidateName of candidates) {
+          const candidate = join(dir, candidateName);
+          try {
+            if (existsSync(candidate) && statSync(candidate).isFile()) {
+              return candidate;
+            }
+          } catch {}
+        }
+      }
     }
   }
 
@@ -81,7 +98,7 @@ export function isHostCliAvailable(host) {
 }
 
 export function execHostCli(host, args, { env = process.env, timeout = 30_000 } = {}) {
-  const bin = resolveHostBinPath(host);
+  const bin = resolveHostBinPath(host, { env });
   const isCmdShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
   const res = spawnSync(bin, args, {
     encoding: 'utf8',
