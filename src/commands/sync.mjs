@@ -471,8 +471,8 @@ export async function runSync(opts = {}) {
         progress.update('Fetching remote before first local commit...');
         await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync });
         if (remoteRefExists(repoDir, remoteName, branch)) {
-          // Reset to remote tip to establish common ancestor
-          runGit(['reset', '--soft', `${remoteName}/${branch}`], { cwd: repoDir });
+          // Checkout remote branch to establish common ancestor with full file tree
+          runGit(['checkout', '-B', branch, `${remoteName}/${branch}`], { cwd: repoDir });
           logLines.push(`${icon.ok()} ${style.green(`Established baseline from ${remoteName}/${branch} before first commit.`)}`);
         }
       }

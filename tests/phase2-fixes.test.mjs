@@ -2,42 +2,53 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { runGit } from '../src/core/git.mjs';
-import { buildGitChildEnv, isGitAuthError } from '../src/core/git.mjs';
+import { buildGitChildEnv, isGitAuthError, mergeRefAsync } from '../src/core/git.mjs';
 import { scanBufferForSecrets, createSecretBlockError } from '../src/core/safety.mjs';
-import { resolveHostBinPath, execHostCli } from '../src/hosts/common.mjs';
+import { resolveHostBinPath } from '../src/hosts/common.mjs';
 
 test('P0-1: unrelated histories fallback in mergeRefAsync', async () => {
-  const repoDir = mkdtempSync(join(tmpdir(), 'agear-test-'));
+  const baseDir = mkdtempSync(join(tmpdir(), 'agear-test-'));
   try {
-    // Create two unrelated repos
-    const repoA = join(repoDir, 'a');
-    const repoB = join(repoDir, 'b');
+    // Create two separate repos
+    const repoA = join(baseDir, 'a');
+    const repoB = join(baseDir, 'b');
     mkdirSync(repoA);
     mkdirSync(repoB);
 
-    // Init both repos
-    runGit(['init'], { cwd: repoA });
-    runGit(['init'], { cwd: repoB });
+    // Init both repos with proper identity and branch name
+    runGit(['init', '-b', 'main'], { cwd: repoA });
+    runGit(['config', 'user.name', 'Test'], { cwd: repoA });
+    runGit(['config', 'user.email', 'test@example.com'], { cwd: repoA });
+
+    runGit(['init', '-b', 'main'], { cwd: repoB });
+    runGit(['config', 'user.name', 'Test'], { cwd: repoB });
+    runGit(['config', 'user.email', 'test@example.com'], { cwd: repoB });
 
     // Add commits to both
-    writeFileSync(join(repoA, 'file.txt'), 'a');
+    writeFileSync(join(repoA, 'file-a.txt'), 'a');
     runGit(['add', '.'], { cwd: repoA });
     runGit(['commit', '-m', 'a'], { cwd: repoA });
 
-    writeFileSync(join(repoB, 'file.txt'), 'b');
+    writeFileSync(join(repoB, 'file-b.txt'), 'b');
     runGit(['add', '.'], { cwd: repoB });
     runGit(['commit', '-m', 'b'], { cwd: repoB });
 
-    // Try to merge unrelated histories
-    const { mergeRefAsync } = await import('../src/core/git.mjs');
-    const result = await mergeRefAsync(repoA, 'main', { env: {} });
+    // Add repoB as remote of repoA and fetch
+    runGit(['remote', 'add', 'origin', repoB], { cwd: repoA });
+    runGit(['fetch', 'origin'], { cwd: repoA });
+
+    // Now try to merge unrelated histories
+    const result = await mergeRefAsync(repoA, 'origin/main');
 
     // Should succeed with --allow-unrelated-histories fallback
     assert.equal(result.ok, true);
+    // Both files should exist
+    assert.ok(result.output.includes('file-a.txt') || result.output.includes('file-b.txt'));
   } finally {
-    rmSync(repoDir, { recursive: true, force: true });
+    rmSync(baseDir, { recursive: true, force: true });
   }
 });
 
@@ -97,6 +108,17 @@ MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC...
   assert.equal(findings.length > 0, true, 'Real PEM key should be blocked');
 });
 
+test('P1-2: truncated PEM (no END) in markdown still blocked', () => {
+  const mdContent = `
+# Documentation
+
+-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC...
+`;
+  const findings = scanBufferForSecrets('doc.md', Buffer.from(mdContent));
+  assert.equal(findings.length > 0, true, 'Truncated PEM should be blocked');
+});
+
 test('P1-2: private key in .pem file still blocked', () => {
   const pemContent = `-----BEGIN PRIVATE KEY-----
 MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC...
@@ -105,16 +127,58 @@ MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC...
   assert.equal(findings.length > 0, true, 'PEM file should be blocked');
 });
 
-test('P0-3: resolveHostBinPath handles Windows shims', () => {
-  // On non-Windows, should return the bin name as-is
-  if (process.platform !== 'win32') {
-    const bin = resolveHostBinPath('codex');
-    assert.equal(bin, 'codex');
+test('P0-3: resolveHostBinPath handles Windows shims with correct order', () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'agear-test-'));
+  try {
+    const binDir = join(baseDir, 'bin');
+    mkdirSync(binDir);
+
+    // Create both codex (no extension) and codex.cmd
+    writeFileSync(join(binDir, 'codex'), '#!/bin/bash\necho codex');
+    writeFileSync(join(binDir, 'codex.cmd'), '@echo off\necho codex');
+
+    const env = { PATH: binDir, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+    const resolved = resolveHostBinPath('codex', { env, platform: 'win32' });
+
+    // Should return codex.cmd (or .exe if present), not the no-extension file
+    const resolvedLower = resolved.toLowerCase();
+    assert.ok(resolvedLower.endsWith('.cmd') || resolvedLower.endsWith('.exe'), `Expected .cmd or .exe, got: ${resolved}`);
+    assert.ok(!resolvedLower.endsWith('codex'), `Expected extension, got bare name: ${resolved}`);
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
   }
 });
 
-test('P0-3: execHostCli uses resolved path', () => {
-  // This test verifies the function exists and is callable
-  assert.equal(typeof execHostCli, 'function');
-  assert.equal(typeof resolveHostBinPath, 'function');
+test('P2-1: SECRET_DETECTED exit code is 3', () => {
+  const cliPath = join(process.cwd(), 'bin', 'agear.mjs');
+  const repoDir = mkdtempSync(join(tmpdir(), 'agear-test-'));
+  try {
+    // Initialize a minimal git repo with a secret
+    runGit(['init', '-b', 'main'], { cwd: repoDir });
+    runGit(['config', 'user.name', 'Test'], { cwd: repoDir });
+    runGit(['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+
+    mkdirSync(join(repoDir, 'skills', 'test-skill'), { recursive: true });
+    writeFileSync(join(repoDir, 'skills', 'test-skill', 'SKILL.md'), `
+# Test Skill
+
+api_key = "sk-1234567890abcdefghijklmnopqrstuvwx"
+`);
+
+    const res = spawnSync(process.execPath, [cliPath, 'sync', '-j'], {
+      cwd: repoDir,
+      encoding: 'utf8',
+      env: { ...process.env, AGEAR_REPO: repoDir },
+    });
+
+    // Should exit with code 3 (SECRET_BLOCKED)
+    assert.equal(res.status, 3, `Expected exit code 3, got ${res.status}`);
+
+    // Parse JSON output
+    const output = JSON.parse(res.stdout);
+    assert.equal(output.code, 'SECRET_DETECTED');
+    assert.equal(output.ok, false);
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
 });

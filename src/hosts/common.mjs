@@ -22,20 +22,21 @@ export function resolveHostBin(host) {
 }
 
 /** Resolve the actual executable path for a host CLI, handling Windows .cmd/.bat/.exe shims. */
-export function resolveHostBinPath(host) {
+export function resolveHostBinPath(host, { env = process.env, platform = process.platform } = {}) {
   const bin = resolveHostBin(host);
-  if (process.platform !== 'win32') return bin;
+  if (platform !== 'win32') return bin;
 
   // If it's already a full path, use it
   if (bin.includes('\\') || bin.includes('/')) return bin;
 
   // On Windows, try to find the actual executable in PATH
-  const pathEnv = process.env.PATH || '';
-  const pathext = (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+  const pathEnv = env.PATH || '';
+  const pathext = (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
 
   for (const dir of pathEnv.split(delimiter)) {
     if (!dir) continue;
-    for (const ext of ['', ...pathext]) {
+    // Try PATHEXT extensions first (not empty string)
+    for (const ext of pathext) {
       const candidate = join(dir, bin + ext);
       try {
         if (existsSync(candidate) && statSync(candidate).isFile()) {
