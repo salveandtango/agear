@@ -423,11 +423,12 @@ export function isGitAuthError(detail, targetUrl = null) {
   return hasRemoteContext && CONTEXTUAL_AUTH_ERROR_PATTERNS.some(re => re.test(detail));
 }
 
-function buildGitChildEnv(env) {
+export function buildGitChildEnv(env) {
   return {
     ...process.env,
     ...env,
     GIT_TERMINAL_PROMPT: env?.GIT_TERMINAL_PROMPT ?? process.env.GIT_TERMINAL_PROMPT ?? '0',
+    GCM_INTERACTIVE: env?.GCM_INTERACTIVE ?? process.env.GCM_INTERACTIVE ?? 'never',
   };
 }
 
@@ -852,8 +853,15 @@ export function mergeRef(dir, ref) {
 export async function mergeRefAsync(dir, ref, opts = {}) {
   const validRef = validateGitRefName(ref, 'Git ref');
   ensureGitIdentity(dir);
-  const res = await runGitAsync(['merge', '--no-edit', validRef], { cwd: dir, allowFailure: true, ...opts });
-  const output = `${res.stdout}\n${res.stderr}`.trim();
+  let res = await runGitAsync(['merge', '--no-edit', validRef], { cwd: dir, allowFailure: true, ...opts });
+  let output = `${res.stdout}\n${res.stderr}`.trim();
+
+  // P0-1: Detect unrelated histories and retry with --allow-unrelated-histories
+  if (res.status !== 0 && /refusing to merge unrelated histories/i.test(output)) {
+    res = await runGitAsync(['merge', '--no-edit', '--allow-unrelated-histories', validRef], { cwd: dir, allowFailure: true, ...opts });
+    output = `${res.stdout}\n${res.stderr}`.trim();
+  }
+
   if (res.status === 0) {
     const upToDate = /Already up to date/i.test(output);
     const fastForward = /Fast-forward/i.test(output);

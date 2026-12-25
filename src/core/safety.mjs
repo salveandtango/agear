@@ -109,11 +109,19 @@ export function scanBufferForSecrets(relativePath, buf) {
     return findings;
   }
   const lines = text.split(/\r?\n/u);
+  const isMarkdown = /\.(?:md|mdx)$/iu.test(relativePath);
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.includes(ALLOW_MARKER)) continue;
     for (const rule of SECRET_RULES) {
       if (rule.pattern.test(line)) {
+        // P1-2: Skip markdown inline examples (BEGIN PRIVATE KEY header in backticks)
+        if (isMarkdown && rule.name === 'private-key') {
+          const isInlineExample = /`[^`]*-----BEGIN [ A-Z]*PRIVATE KEY-----[^`]*`/.test(line);
+          const hasRealPemBody = /-----BEGIN [ A-Z]*PRIVATE KEY-----[\s\S]*?-----END [ A-Z]*PRIVATE KEY-----/u.test(text);
+          if (isInlineExample && !hasRealPemBody) continue;
+        }
         findings.push({ file: relativePath, line: i + 1, rule: rule.name });
       }
     }
@@ -289,7 +297,7 @@ export function createSecretBlockError(findings, { repoDir } = {}) {
       formatSecretFindings(findings, { repoDir }),
       '',
       'Manual:  Extract real secrets to env vars (or mark false positives above), then re-run `agear sync`.',
-      'Ask AI:  "Run agear sync -j, refactor blocked secrets to read from env vars via agear env add (never echo secret values), and tell me which agear env setup command to run."',
+      'Ask AI:  "Run agear sync -j, inspect blocked findings (mark verified doc/fixture false positives with agear:allow-secret; refactor real secrets to env vars via agear env add without echoing secret values), and tell me any agear env setup command to run."',
     ].join('\n'),
     {
       exitCode: EXIT_CODES.SECRET_BLOCKED,

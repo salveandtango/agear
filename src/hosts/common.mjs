@@ -21,6 +21,33 @@ export function resolveHostBin(host) {
   return envMap[host] || defaultMap[host];
 }
 
+/** Resolve the actual executable path for a host CLI, handling Windows .cmd/.bat/.exe shims. */
+export function resolveHostBinPath(host) {
+  const bin = resolveHostBin(host);
+  if (process.platform !== 'win32') return bin;
+
+  // If it's already a full path, use it
+  if (bin.includes('\\') || bin.includes('/')) return bin;
+
+  // On Windows, try to find the actual executable in PATH
+  const pathEnv = process.env.PATH || '';
+  const pathext = (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+
+  for (const dir of pathEnv.split(delimiter)) {
+    if (!dir) continue;
+    for (const ext of ['', ...pathext]) {
+      const candidate = join(dir, bin + ext);
+      try {
+        if (existsSync(candidate) && statSync(candidate).isFile()) {
+          return candidate;
+        }
+      } catch {}
+    }
+  }
+
+  return bin;
+}
+
 function isExecutableFile(candidate, platform = process.platform) {
   try {
     if (!statSync(candidate).isFile()) return false;
@@ -53,12 +80,14 @@ export function isHostCliAvailable(host) {
 }
 
 export function execHostCli(host, args, { env = process.env, timeout = 30_000 } = {}) {
-  const bin = resolveHostBin(host);
+  const bin = resolveHostBinPath(host);
+  const isCmdShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
   const res = spawnSync(bin, args, {
     encoding: 'utf8',
     timeout,
     maxBuffer: 8 * 1024 * 1024,
     env,
+    shell: isCmdShim,
   });
   if (res.error) {
     throw new Error(`${bin} failed to start: ${res.error.message}`);

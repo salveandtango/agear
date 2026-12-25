@@ -28,6 +28,7 @@ import {
   readConflictStages,
   readGitBlob,
   remoteRefExists,
+  runGit,
   stageAll,
   stageFiles,
 } from '../core/git.mjs';
@@ -464,6 +465,17 @@ export async function runSync(opts = {}) {
         }
       }
 
+
+      // P0-1: Prevent orphan root commit by fetching remote before first adopt
+      if (!hasHead(repoDir) && remoteUrl) {
+        progress.update('Fetching remote before first local commit...');
+        await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync });
+        if (remoteRefExists(repoDir, remoteName, branch)) {
+          // Reset to remote tip to establish common ancestor
+          runGit(['reset', '--soft', `${remoteName}/${branch}`], { cwd: repoDir });
+          logLines.push(`${icon.ok()} ${style.green(`Established baseline from ${remoteName}/${branch} before first commit.`)}`);
+        }
+      }
       // 0b. Adopt new skills dropped into managed dirs (global skillTargets + bound project skill dirs)
       if (!opts.noAdoptNew) {
         progress.update('Checking managed skill directories for new skills...');
