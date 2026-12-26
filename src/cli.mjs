@@ -377,7 +377,7 @@ Options:
 Remove entries from this machine's ignore list. The next \`agear sync\` adopts them again
 if they are still inside a managed skill directory.`,
 
-  project: `Usage: agear project <list | add | bind | targets | import | rename | unbind | remove> [args]
+  project: `Usage: agear project <list | add | bind | targets | import | move | rename | unbind | remove> [args]
 
 Configure local project folders, per-project skill subdirectories, and project-scoped assets under <repo>/projects/<name>/.
 
@@ -387,14 +387,41 @@ Subcommands:
   bind <name> <local-dir>       Bind <repo>/projects/<name> to a local project directory on this machine
   targets <name> [dirs]         View or set project skill subdirectories (agents, claude, opencode, cursor, cline, copilot, roo, codebuddy, or relative paths)
   import <name> [source-dir]    Import local skills from a project's skill dirs into <repo>/projects/<name>/skills/
-  rename <old> <new>            Rename a project (repo folder, local binding, upstreams, and ledger)
+  move [name] [skill-id...]     Move skill(s) losslessly between global and a project (use --to-global to move back)
+  rename <old> <new>            Rename a project (alias: mv; repo folder, local binding, upstreams, and ledger)
   unbind <name>                 Remove the local binding for <name> (leaves local files untouched)
   remove <name>                 Remove a project from repo, upstreams.json, binding, and unmodified local copies
 
 Run \`agear project <subcommand> -h\` for details.`,
 
+  'project move': `Usage: agear project move [<project>] [<skill-id...>] [options]
+
+Bidirectionally move managed skill(s) between global <repo>/skills/ and <repo>/projects/<project>/skills/.
+Migrates upstreams.json keys, exclusive/shared env-profiles.json entries, local projections, and v2-applied.json
+losslessly with per-skill rollback on failure. Local secret values in ~/.config/agear/secrets.env stay untouched.
+
+With --to-global, any un-synced local-modified edits in the bound project are secret-scanned and harvested first.
+In an interactive TTY (without -j), omitted <project> or <skill-id...> launches a searchable selector.
+
+Examples:
+  agear project move my-app deploy-skill                 # global → project
+  agear project move my-app deploy-skill --to-global     # project → global
+  agear project move my-app s1 s2 --dry-run -j           # read-only JSON preview
+  agear project move                                     # interactive TTY picker
+
+Options:
+  --to-global               Move project skill(s) back to global skills/
+  --dry-run                 Preview changes without modifying files, upstreams, env profiles, or ledger
+  -f, --force               Overwrite destination skill(s) or proceed past unmanaged local conflicts
+  --no-apply                Skip projecting moved skill(s) onto destination targets
+  -y, --yes                 Skip interactive TTY confirmation prompt
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
   'project rename': `Usage: agear project rename <old-name> <new-name>
+Alias: agear project mv <old-name> <new-name>
 Rename <repo>/projects/<old-name> and this machine's binding, skill dirs, ignore entries, and ledger.
+To move a skill between global and a project, use \`agear project move <project> <skill-id...>\`.
 Run \`agear sync\` afterwards to commit the rename.`,
 
   'project list': `Usage: agear project list
@@ -777,7 +804,7 @@ const COMMAND_FLAG_KEYS = Object.freeze({
   init: ['path', 'branch', 'readOnly', 'noApply', 'noAgearSkill', 'json'],
   import: ['overwrite', 'link', 'project', 'json'],
   // Keep harmless pasted-npx passthrough flags accepted for unquoted `agear add npx skills add ...` commands.
-  add: ['subpath', 'name', 'skill', 'project', 'ref', 'branch', 'exclude', 'noApply', 'host', 'json', 'agent', 'global', 'all', 'copy'],
+  add: ['subpath', 'name', 'skill', 'project', 'ref', 'branch', 'exclude', 'noApply', 'host', 'json', 'agent', 'global', 'yes', 'all', 'copy'],
   update: ['check', 'sync', 'overwrite', 'host', 'json'],
   upstream: ['project', 'json'],
   ignore: ['list', 'json'],
@@ -786,7 +813,7 @@ const COMMAND_FLAG_KEYS = Object.freeze({
   eject: ['restoreCopies', 'dryRun', 'json'],
   list: ['host', 'project', 'json', 'issues'],
   search: ['host', 'project', 'json', 'issues'],
-  project: ['name', 'skillDirs', 'importProjectSkills', 'noImport', 'overwrite', 'noApply', 'dryRun', 'json'],
+  project: ['name', 'skillDirs', 'importProjectSkills', 'noImport', 'overwrite', 'noApply', 'dryRun', 'toGlobal', 'yes', 'json'],
   env: ['json', 'all', 'stdin', 'dryRun', 'overwrite', 'skill', 'project', 'profiles'],
   status: ['noFetch', 'host', 'json'],
   diff: ['json'],
@@ -912,6 +939,7 @@ const BOOLEAN_LONG_FLAGS = new Set([
   '--no-import',
   '--global',
   '--yes',
+  '--to-global',
   '--check',
   '--sync',
   '--json',
@@ -1059,9 +1087,15 @@ function parseFlags(argv) {
     } else if (arg === '-a' || arg === '--agent') {
       flags.agent = valueFor(arg);
       mark(arg, 'agent');
-    } else if (arg === '-g' || arg === '--global' || arg === '-y' || arg === '--yes') {
+    } else if (arg === '-g' || arg === '--global') {
       flags.global = true;
       mark(arg, 'global');
+    } else if (arg === '-y' || arg === '--yes') {
+      flags.yes = true;
+      mark(arg, 'yes');
+    } else if (arg === '--to-global') {
+      flags.toGlobal = true;
+      mark(arg, 'toGlobal');
     } else if (arg === '--subpath') {
       flags.subpath = valueFor(arg);
       mark(arg, 'subpath');
@@ -1351,7 +1385,7 @@ export async function runCliResult(argv, deps = {}) {
       res = runSearch(rest, { host: flags.host, project: flags.project, json: flags.json, issues: flags.issues });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
     case 'project':
-      res = runProject(rest, {
+      res = await runProject(rest, {
         name: flags.name,
         skillDirs: flags.skillDirs,
         import: flags.importProjectSkills,
@@ -1359,10 +1393,24 @@ export async function runCliResult(argv, deps = {}) {
         overwrite: flags.overwrite,
         noApply: flags.noApply,
         dryRun: flags.dryRun,
+        toGlobal: flags.toGlobal,
+        yes: flags.yes,
+        json: flags.json,
+        interactive: isInteractiveTerminal(deps),
+        tuiIO: deps.tuiIO,
+        platform: deps.platform,
+        linkOps: deps.linkOps,
         env: deps.env,
         secretsFile: deps.secretsFile,
+        columns: deps.columns,
       });
-      return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+      if (flags.json) {
+        if (res && typeof res === 'object' && res.schema_version === 1 && typeof res.text === 'string') {
+          return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+        }
+        return wrapGenericJson(res);
+      }
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
     case 'mcp':
       res = runMcp(rest, {
         command: flags.command,

@@ -230,7 +230,7 @@ export async function runAddProjectFlow({ io }) {
   });
   if (!ok) return { added: false, cancelled: true, quit: false };
 
-  const res = runProject(['add', inferred.inputPath]);
+  const res = await runProject(['add', inferred.inputPath]);
   const viewer = await outputViewer({
     title: `Project Configured: ${res.name}`,
     content: res.text,
@@ -362,7 +362,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         io,
       });
       if (ok) {
-        const res = runProject(['import', name]);
+        const res = await runProject(['import', name]);
         const v = await outputViewer({
           title: `Imported Project Skills: ${name}`,
           content: res.text,
@@ -408,7 +408,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         io,
       });
       if (ok) {
-        const tgtOut = runProject(['targets', name, dirPick.rels.join(',')]);
+        const tgtOut = await runProject(['targets', name, dirPick.rels.join(',')]);
         const ledger = loadApplied();
         const nextCfg = loadConfig();
         const applied = applyProjects(nextCfg.repoPath, nextCfg, ledger, {
@@ -454,7 +454,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         io,
       });
       if (okRename) {
-        runProject(['rename', name, namePrompt.value]);
+        await runProject(['rename', name, namePrompt.value]);
         return {
           quit: false,
           statusBanner: `${icon.ok()} ${t.ok(`Renamed project "${name}" → "${namePrompt.value}"`)}`,
@@ -490,7 +490,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         io,
       });
       if (ok) {
-        const bindOut = runProject(['bind', name, newDir]);
+        const bindOut = await runProject(['bind', name, newDir]);
         const appOut = await runApply({ adopt: true, columns: Math.max(24, Math.min((io?.columns || 80) - 4, 140)), ...envOpts });
         const v = await outputViewer({
           title: `Updated Project Directory: ${name}`,
@@ -518,7 +518,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         io,
       });
       if (okUnbind) {
-        runProject(['unbind', name]);
+        await runProject(['unbind', name]);
         return {
           quit: false,
           statusBanner: `${icon.ok()} ${t.ok(`Unbound project "${name}"`)}`,
@@ -647,7 +647,7 @@ export async function runProjectsManager({ io, envOpts = {} }) {
       });
       if (okUnbind) {
         for (const pName of targetNames) {
-          runProject(['unbind', pName]);
+          await runProject(['unbind', pName]);
         }
         markedProjects = [];
         statusBanner = isBatch
@@ -732,7 +732,7 @@ export async function runProjectsManager({ io, envOpts = {} }) {
       io,
     });
     if (okBind) {
-      const bindOut = runProject(['bind', projName, resolvedDir], {
+      const bindOut = await runProject(['bind', projName, resolvedDir], {
         skillDirs: dirPick.rels.join(','),
         import: importable.length > 0,
       });

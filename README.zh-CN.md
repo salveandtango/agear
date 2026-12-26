@@ -133,7 +133,7 @@ agear sync                    # 纳入、确认、同步并应用
 | `agear remove [skill\|extension\|project\|env] <id> [--keep-local]` | 从仓库、上游记录、本机宿主或 `secrets.env` 中彻底移除；技能支持 `--keep-local` 保留独立实体目录并加入本机忽略列表（别名：`agear rm`） |
 | `agear eject [--restore-copies] [--dry-run] [-j]` | 将本机所有受管技能软链接/Junction 无损还原为独立实体目录并清理本机状态账本（默认保留同步仓库；别名：`agear unlink`） |
 | `agear import skills\|extension ...` | 高级用法：把任意目录中的本地技能或宿主扩展复制进仓库 |
-| `agear project [list\|add\|bind\|targets\|import\|rename\|unbind\|remove]` | 管理绑定项目与项目内技能目录 |
+| `agear project [list\|add\|bind\|targets\|import\|move\|rename\|unbind\|remove]` | 管理绑定项目、项目内技能目录，以及技能在全局与项目间的双向无损迁移 |
 | `agear mcp [list\|add\|remove\|apply\|import --dry-run]` | 管理仓库 `mcp/<id>.json` 模板并无损投影到 Claude Code、Cursor 与 OpenCode |
 | `agear ignore <id \| project/<name>/<id>>` | 将技能永久保留在本机（配合 `ignore --list`、`unignore`） |
 | `agear upstream [list\|import-lock\|pin\|remove]` | 查看或管理已追踪的上游来源 |

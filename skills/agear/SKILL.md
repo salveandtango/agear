@@ -105,6 +105,7 @@ Run when executing a skill script that requires API tokens or fails with missing
    - On `exit 2` (`LOCAL_DELETIONS_DETECTED`), confirm with the user and run `agear sync --delete-removed -j` or `agear sync --restore-removed -j`.
    - Pass `--with-updates` to pull clean upstream skill updates in the same sync.
 3. Keep a skill machine-local with `agear ignore <id>` or `agear ignore project/<name>/<id>` (`agear ignore --list`, `agear unignore <id>`).
+4. Move skill(s) losslessly between global and a project (migrating `upstreams.json`, `env-profiles.json`, local projections, and `v2-applied.json`): `agear project move <project> <skill-id...> [--to-global] [--dry-run] [-f] [-j]`.
 
 **Completion criterion:** `agear sync -j` exits `0` and `agear status --no-fetch -j` shows empty `will_adopt` and `locallyDeleted`.
 
@@ -154,5 +155,5 @@ Manage canonical MCP server definitions under `<repo>/mcp/<id>.json` (`stdio` or
 - **Inspect**: `agear status [--no-fetch] [-j]`, `agear diff [filter] [-j]`, `agear list [skills|extensions|projects] [query] [--issues] [-j]`, `agear search [skills|extensions|projects] <query> [-j]`, `agear doctor [--no-fetch] [-j]`, `agear path`
 - **Add / Update / Pin**: `agear add <github-url|owner/repo|"npx skills add ..."|local-dir|agear> [--project <name>] [--name <id>] [-j]`, `agear update [--check|--sync|--force] [id...] [-j]`, `agear upstream [list|import-lock|pin <id> [commit]|remove <id>] [-j]`
 - **MCP Templates**: `agear mcp [list|add|remove|apply|import --dry-run] [-j]`
-- **Tools & Projects**: `agear config set tools claude,codex,opencode,cursor,omp`, `agear project [list|add|bind|targets|import|rename|unbind|remove]`
+- **Tools & Projects**: `agear config set tools claude,codex,opencode,cursor,omp`, `agear project [list|add|bind|targets|import|move|rename|unbind|remove]`
 - **Removal & Offboarding**: `agear remove skill/<id> extension/<host>/<id> project/<project>[/<id>] env/<profile> [--dry-run] [-j]` (alias: `agear rm`) / `agear remove [skill] <id...> --keep-local [--dry-run] [-j]` / `agear remove project <proj>/<id...> --keep-local [--dry-run] [-j]` / `agear eject [--restore-copies] [--dry-run] [-j]` (alias: `agear unlink`) / `agear env remove <profile> [--dry-run] [-j]`

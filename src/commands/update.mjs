@@ -458,7 +458,7 @@ export async function runAddSkill(args, opts = {}) {
           });
         }
         if (projectSkillRels.length > 0 && !effProject) {
-          return runProject(['add', resolvedLocal], { name: effName || undefined, noApply: opts.noApply });
+          return await runProject(['add', resolvedLocal], { name: effName || undefined, noApply: opts.noApply });
         }
         const childSkills = listDirectSkillSubdirs(resolvedLocal);
         if (childSkills.length > 0) {
@@ -480,7 +480,7 @@ export async function runAddSkill(args, opts = {}) {
           });
         }
         if (!effProject) {
-          return runProject(['add', resolvedLocal], { name: effName || undefined, noApply: opts.noApply });
+          return await runProject(['add', resolvedLocal], { name: effName || undefined, noApply: opts.noApply });
         }
         throw new Error(`No SKILL.md found in ${resolvedLocal}.`);
       } finally {
