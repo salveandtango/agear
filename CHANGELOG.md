@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [0.1.6] - 2026-12-26
+
+### Added
+
+- **Lossless offboarding**: added `agear remove [skill] <id> --keep-local` and `agear remove project <proj>/<id> --keep-local` (atomic link/junction-to-folder restoration, local `ignoredSkills` tracking, and preservation of local `secrets.env` credentials), plus `agear eject [--restore-copies]` (alias `agear unlink`) to safely detach a machine without deleting the Git sync repository (#37, #41).
+- **Read-only sync & non-destructive remote errors**: added machine-local `syncMode=read-only` (`agear init <url> --read-only`, `agear config set syncMode read-only`, and one-shot `agear sync --pull-only`), explicit `status`/TUI read-only indicators, `READ_ONLY_LOCAL_CHANGES` / `READ_ONLY_MODE` write guards, and non-destructive classification for branch protection (`PUSH_PROTECTED`), push 403 (`PUSH_FORBIDDEN`), fetch 401/403/404 (`REMOTE_AUTH_FAILED` / `REMOTE_ACCESS_DENIED` / `REMOTE_NOT_FOUND`), and SSH/network errors without deleting local skills (#38, #41).
+- **Unbound workspace duplicate skill warnings**: added read-only `duplicateWorkspaceSkills` detection (raw-byte SHA-256 `identical` vs `diverged`) across `status`, `doctor`, and `sync`, alongside GitHub `gh` collaborator management and duplicate-warning guidance in built-in `skills/agear/SKILL.md` (#38, #41).
+- **12 supported AI tools**: added skill target presets for Cline (`~/.cline/skills`, `.cline/skills`), GitHub Copilot (`~/.copilot/skills`, `.github/skills`), Roo Code (`~/.roo/skills`, `.roo/skills`), and CodeBuddy (`~/.codebuddy/skills`, `.codebuddy/skills`) with physical-target deduplication (#39).
+
+### Fixed
+
+- **Cross-platform CI & Windows hardening**: added a real `windows-latest` CI runner and `docs-sync` gate, fixed Windows `self-update` `npm.cmd` shim execution, fixed `normalizeGitRemoteUrl` `owner/..` handling, normalized forward-slash `credential.helper` paths, enforced deterministic `core.autocrlf=false` in shallow clones, and hardened read-only TUI and conflict-resolver safety paths (#36, #41).
+
+### Docs
+
+- Polished GitHub storefront documentation in `README.md` and `README.zh-CN.md` (embedded hero TUI demo GIF and Stow/chezmoi comparison) and added `SECURITY.md` and `CONTRIBUTING.md` (#35).
+
 ## [0.1.5] - 2026-12-25
 
 ### Fixed
