@@ -111,7 +111,9 @@ export async function runTui(opts = {}) {
         const pick = await selectMenu({
           headerLines,
           items,
-          footerHint: '↑/↓ Move · Enter Select · Esc Exit',
+          footerHint: state.cfg?.syncMode === 'read-only'
+            ? 'read-only: pull + apply only · ↑/↓ Move · Enter Select · Esc Exit'
+            : '↑/↓ Move · Enter Select · Esc Exit',
           io,
         });
 
@@ -191,6 +193,7 @@ export async function runTui(opts = {}) {
             merging: Boolean(state.merging),
             conflicts: state.conflicts ?? [],
             totalConflicts: state.totalConflicts ?? 0,
+            syncMode: state.cfg?.syncMode ?? 'read-write',
           });
           if (!plan.actionable) {
             const v = await outputViewer({

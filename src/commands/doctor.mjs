@@ -22,6 +22,11 @@ import {
 } from '../core/git.mjs';
 import { inspectOnboarding } from '../core/onboarding.mjs';
 import { callout, formatSampleList, icon, section, stripControlChars, style } from '../core/ui.mjs';
+import {
+  detectDuplicateWorkspaceSkills,
+  formatDuplicateWorkspaceSkillsText,
+  formatDuplicateWorkspaceSkillWarnings,
+} from '../core/workspace-skills.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { auditBoundProjects, inspectProjects } from '../hosts/projects.mjs';
 import { auditLocalSkills, inspectSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
@@ -660,6 +665,10 @@ export function runDoctor(opts = {}) {
   const summary = summarizeChecks(checks);
   const ok = summary.fail === 0;
   const exitCode = ok ? 0 : 1;
+  const duplicateWorkspaceSkills = cfg && gitInstalled && isGitRepo(cfg.repoPath)
+    ? detectDuplicateWorkspaceSkills(cfg.repoPath, cfg, { cwd: opts.cwd, platform: opts.platform })
+    : [];
+  const duplicateWarnings = formatDuplicateWorkspaceSkillWarnings(duplicateWorkspaceSkills);
 
   const payload = {
     schema_version: SCHEMA_VERSION,
@@ -668,14 +677,17 @@ export function runDoctor(opts = {}) {
     summary,
     repoPath: cfg?.repoPath ?? null,
     checks,
+    duplicateWorkspaceSkills,
+    ...(duplicateWarnings.length ? { warnings: duplicateWarnings } : {}),
   };
 
   if (opts.json) {
     return { text: JSON.stringify(payload, null, 2), ...payload, exitCode };
   }
 
+  const dupText = formatDuplicateWorkspaceSkillsText(duplicateWorkspaceSkills, { limit: Infinity });
   return {
-    text: formatDoctorText(checks, summary),
+    text: dupText ? `${formatDoctorText(checks, summary)}\n\n${dupText}` : formatDoctorText(checks, summary),
     ...payload,
     exitCode,
   };

@@ -192,6 +192,19 @@ export function isHttpsGitHubUrl(url) {
   }
 }
 
+/** Extract `owner/repo` from a GitHub HTTPS or SSH remote URL, or null for non-GitHub remotes. */
+export function extractGitHubOwnerRepo(remoteUrl) {
+  if (typeof remoteUrl !== 'string') return null;
+  const cleaned = stripUrlCredentials(remoteUrl.trim());
+  const httpsMatch = cleaned.match(/^https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/iu);
+  if (httpsMatch) return `${httpsMatch[1]}/${httpsMatch[2]}`;
+  const sshProtoMatch = cleaned.match(/^ssh:\/\/git@github\.com(?::\d+)?\/([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/iu);
+  if (sshProtoMatch) return `${sshProtoMatch[1]}/${sshProtoMatch[2]}`;
+  const scpMatch = cleaned.match(/^git@github\.com:([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/iu);
+  if (scpMatch) return `${scpMatch[1]}/${scpMatch[2]}`;
+  return null;
+}
+
 /** Format a Git `credential.helper` value invoking `<gh> auth git-credential`, quoting paths when needed. */
 export function formatGhCredentialHelper(ghBin = resolveGhBin(), { platform = process.platform } = {}) {
   const normalized = platform === 'win32' ? String(ghBin).replaceAll('\\', '/') : String(ghBin);
@@ -509,7 +522,12 @@ function finalizeGitResult({ args, status, stdout, stderr, allowFailure, isNetwo
     const hint = isNetwork && isGitAuthError(combined, targetUrl)
       ? `\nHint: ${GIT_AUTH_REMEDIATION_HINT}`
       : '';
-    throw new Error(`git ${safeArgs} failed (exit ${status})${detail ? `: ${detail}` : ''}${hint}`);
+    const err = new Error(`git ${safeArgs} failed (exit ${status})${detail ? `: ${detail}` : ''}${hint}`);
+    err.stderr = redactGitCredentials(stderr ?? '');
+    err.stdout = redactGitCredentials(stdout ?? '');
+    err.exitStatus = status;
+    err.targetUrl = targetUrl ? redactGitCredentials(targetUrl) : null;
+    throw err;
   }
   return {
     status,
@@ -740,6 +758,16 @@ export function currentBranch(dir) {
 
 export function hasHead(dir) {
   return runGit(['rev-parse', '--verify', 'HEAD'], { cwd: dir, allowFailure: true }).status === 0;
+}
+
+/** Return `{ sha, subject }` for HEAD, or null if HEAD does not exist. */
+export function getHeadCommitSummary(dir, { env } = {}) {
+  const res = runGit(['log', '-1', '--format=%h%x09%s'], { cwd: dir, allowFailure: true, env });
+  if (res.status !== 0 || !res.stdout.trim()) return null;
+  const line = res.stdout.trim();
+  const tabIdx = line.indexOf('\t');
+  if (tabIdx === -1) return { sha: line, subject: '' };
+  return { sha: line.slice(0, tabIdx), subject: line.slice(tabIdx + 1) };
 }
 
 export function statusPorcelain(dir) {

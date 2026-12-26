@@ -9,6 +9,21 @@ import { isHostCliAvailable } from '../hosts/common.mjs';
 
 export const SUPPORTED_HOSTS = ['omp', 'pi', 'dsh-tui', 'codex', 'opencode'];
 
+export const SYNC_MODES = Object.freeze(['read-write', 'read-only']);
+
+export function normalizeSyncMode(value) {
+  const trimmed = String(value ?? '').trim();
+  if (SYNC_MODES.includes(trimmed)) return trimmed;
+  throw new AgearError(
+    `Invalid syncMode "${trimmed}". Expected "read-write" or "read-only".`,
+    {
+      exitCode: EXIT_CODES.ERROR,
+      code: 'INVALID_CONFIG_VALUE',
+      suppressPrefix: true,
+    },
+  );
+}
+
 export const PROJECT_SKILL_TARGET_PRESETS = Object.freeze([
   {
     alias: 'agents',
@@ -41,6 +56,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   repoPath: null,
   remote: 'origin',
   branch: 'main',
+  syncMode: 'read-write',
   tools: null,
   hosts: 'auto',
   skillTargets: null,
@@ -475,8 +491,9 @@ export function loadConfig() {
   }
   const projectSkillTargets = normalizeProjectSkillTargetMap(stored.projectSkillTargets);
   const ignoredSkills = normalizeIgnoredSkillsList(stored.ignoredSkills);
+  const syncMode = stored.syncMode === 'read-only' ? 'read-only' : 'read-write';
   const tools = Array.isArray(stored.tools) ? [...new Set(stored.tools.map(String).filter(Boolean))] : null;
-  return { ...merged, repoPath, tools, skillTargets, projects, projectSkillTargets, ignoredSkills };
+  return { ...merged, repoPath, syncMode, tools, skillTargets, projects, projectSkillTargets, ignoredSkills };
 }
 
 function normalizeProjectSkillTargetMap(rawMap) {
@@ -511,6 +528,7 @@ export function saveConfig(next) {
   }
   const projectSkillTargets = normalizeProjectSkillTargetMap(next.projectSkillTargets);
   const ignoredSkills = normalizeIgnoredSkillsList(next.ignoredSkills);
+  const syncMode = next.syncMode === 'read-only' ? 'read-only' : 'read-write';
   const tools = Array.isArray(next.tools) && next.tools.length
     ? [...new Set(next.tools.map(String).filter(Boolean))]
     : null;
@@ -519,6 +537,7 @@ export function saveConfig(next) {
     repoPath: next.repoPath ? resolve(expandHome(next.repoPath)) : defaultRepoDir(),
     remote: typeof next.remote === 'string' && next.remote.trim() ? next.remote.trim() : 'origin',
     branch: typeof next.branch === 'string' && next.branch.trim() ? next.branch.trim() : 'main',
+    syncMode,
     ...(tools ? { tools } : {}),
     hosts: next.hosts === 'auto' || Array.isArray(next.hosts) ? next.hosts : 'auto',
     skillTargets: Array.isArray(next.skillTargets) && next.skillTargets.length
@@ -531,6 +550,7 @@ export function saveConfig(next) {
   writeJsonAtomic(configFile(), normalized);
   return {
     ...normalized,
+    syncMode,
     tools,
     projectSkillTargets,
     ignoredSkills,

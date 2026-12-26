@@ -91,6 +91,8 @@ export async function runInit(opts = {}) {
   const cfg = loadConfig();
   const repoPath = opts.path ? resolvePathArg(opts.path) : cfg.repoPath;
   const branch = opts.branch ? validateGitRefName(opts.branch, 'Git branch') : (cfg.branch || 'main');
+  const readOnly = Boolean(opts.readOnly);
+  const nextSyncMode = readOnly ? 'read-only' : cfg.syncMode;
   const remoteUrl = opts.remoteUrl ? validateGitRemoteUrl(opts.remoteUrl) : null;
   let action;
 
@@ -124,7 +126,9 @@ export async function runInit(opts = {}) {
         throw err;
       }
     }
-    scaffoldWorkspace(repoPath);
+    if (!readOnly) {
+      scaffoldWorkspace(repoPath);
+    }
     ensureGitIdentity(repoPath);
     action = hasHead(repoPath) ? 'cloned' : 'cloned-empty';
   } else if (isGitRepo(repoPath)) {
@@ -149,7 +153,9 @@ export async function runInit(opts = {}) {
   const isFreshRepo = action === 'initialized' || action === 'cloned-empty';
   if (isFreshRepo) {
     const skillDir = join(repoPath, 'skills', BUILTIN_AGEAR_ID);
-    if (opts.noAgearSkill) {
+    if (readOnly) {
+      companionSkillSkipReason = 'read-only';
+    } else if (opts.noAgearSkill) {
       companionSkillSkipReason = 'flag';
     } else if (isSkillIgnored(cfg.ignoredSkills, { id: BUILTIN_AGEAR_ID })) {
       companionSkillSkipReason = 'ignored';
@@ -188,6 +194,7 @@ export async function runInit(opts = {}) {
     ...cfg,
     repoPath,
     branch: detectedBranch,
+    syncMode: nextSyncMode,
     tools: nextTools,
     skillTargets: nextSkillTargets,
     hosts: nextHosts,
@@ -221,6 +228,9 @@ export async function runInit(opts = {}) {
     `${icon.ok()} ${style.white(`Workspace ${action}:`)} ${style.path(saved.repoPath)}`,
     `  ${kv('Branch:', style.white(saved.branch))}  ${style.dim('·')}  ${kv(`Remote (${saved.remote}):`, safeEffectiveRemote ? style.white(safeEffectiveRemote) : style.yellow('(not set)'))}`,
   ];
+  if (readOnly) {
+    lines.push(`${icon.ok()} ${style.green('Read-only mode enabled for this machine: sync pulls and applies changes only.')}`);
+  }
   if (companionSkillInstalled) {
     lines.push(`  ${icon.ok()} ${style.dim('Installed built-in companion skill:')} ${style.white(`skill/${BUILTIN_AGEAR_ID}`)} ${style.dim(`(${BUILTIN_AGEAR_SOURCE})`)}`);
   } else if (companionSkillSkipReason === 'flag') {
@@ -287,6 +297,7 @@ export async function runInit(opts = {}) {
     text: lines.join('\n'),
     config: saved,
     action,
+    sync_mode: saved.syncMode,
     audit,
     onboarding,
     applyResult,
