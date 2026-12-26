@@ -912,7 +912,7 @@ test('self-update resolves Windows npm.cmd shims via PATHEXT/AGEAR_NPM_BIN and p
   mkdirSync(binDir, { recursive: true });
   writeFileSync(join(binDir, 'npm'), '#!/bin/sh\necho posix\n', 'utf8');
   const npmCmd = join(binDir, 'npm.cmd');
-  writeFileSync(npmCmd, '@echo off\r\nif "%1"=="view" echo 0.1.5\r\nexit /b 0\r\n', 'utf8');
+  writeFileSync(npmCmd, '@echo off\r\nif "%~1"=="view" echo 0.1.5\r\nexit /b 0\r\n', 'utf8');
 
   // 1. Prefers npm.cmd over extensionless POSIX npm shim on win32
   const winEnv = { PATH: binDir, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
