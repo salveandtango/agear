@@ -1403,6 +1403,7 @@ export async function runCliResult(argv, deps = {}) {
         env: deps.env,
         secretsFile: deps.secretsFile,
         columns: deps.columns,
+        usedOptions,
       });
       if (flags.json) {
         if (res && typeof res === 'object' && res.schema_version === 1 && typeof res.text === 'string') {

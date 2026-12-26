@@ -758,3 +758,288 @@ test('9. Windows path & NTFS junction/copy compatibility (removeLink, copy fallb
   assert.equal(loadApplied().skills[agentsSkills]['win-skill'].mode, 'copy');
   assert.equal(loadApplied().projects.WinApp.skills[winLedgerKey], undefined);
 });
+
+test('10. [P1-1] runProject enforces subcommand-level flag allowlists with UNSUPPORTED_OPTION and zero writes', async t => {
+  const { root, env, repo } = await setupWorkspace(t, 'agear-move-p1-1-');
+  const projDir = join(root, 'MyApp');
+  mkdirSync(projDir, { recursive: true });
+  await runCli(['project', 'bind', 'MyApp', projDir]);
+  mkdirSync(join(repo, 'projects', 'MyApp', 'skills'), { recursive: true });
+
+  await assert.rejects(
+    () => runCliResult(['project', 'rename', 'MyApp', 'NewApp', '--dry-run']),
+    err => err instanceof AgearError && err.code === 'UNSUPPORTED_OPTION' && err.exitCode === EXIT_CODES.ERROR,
+  );
+  const renameBin = runBin(['project', 'rename', 'MyApp', 'NewApp', '--dry-run', '-j'], env);
+  assert.equal(renameBin.status, EXIT_CODES.ERROR);
+  assert.equal(JSON.parse(renameBin.stdout).code, 'UNSUPPORTED_OPTION');
+  assert.ok(loadConfig().projects.MyApp);
+  assert.equal(loadConfig().projects.NewApp, undefined);
+
+  await assert.rejects(
+    () => runCliResult(['project', 'remove', 'MyApp', '--to-global']),
+    err => err instanceof AgearError && err.code === 'UNSUPPORTED_OPTION' && err.exitCode === EXIT_CODES.ERROR,
+  );
+  const rmBin = runBin(['project', 'remove', 'MyApp', '--to-global', '-j'], env);
+  assert.equal(rmBin.status, EXIT_CODES.ERROR);
+  assert.equal(JSON.parse(rmBin.stdout).code, 'UNSUPPORTED_OPTION');
+  assert.equal(existsSync(join(repo, 'projects', 'MyApp')), true);
+});
+
+test('11. [P1-2] --force overwrite prunes old target env-profiles before migrating source profile and rolls back cleanly', async t => {
+  const { root, repo, agentsSkills } = await setupWorkspace(t, 'agear-move-p1-2-');
+  const projDir = join(root, 'ForceApp');
+  mkdirSync(projDir, { recursive: true });
+  writeSkill(join(repo, 'skills'), 'dup-env', { body: '# new-global\n' });
+  writeSkill(join(repo, 'projects', 'ForceApp', 'skills'), 'dup-env', { body: '# old-proj\n' });
+  writeSkill(join(repo, 'projects', 'ForceApp', 'skills'), 'keep-proj', { body: '# keep\n' });
+
+  writeFileSync(join(repo, 'env-profiles.json'), JSON.stringify({
+    version: 1,
+    profiles: {
+      'dup-env': { skills: ['dup-env'], keys: ['NEW_KEY'] },
+    },
+  }, null, 2));
+  writeFileSync(join(repo, 'projects', 'ForceApp', 'env-profiles.json'), JSON.stringify({
+    version: 1,
+    profiles: {
+      'dup-env': { skills: ['dup-env'], keys: ['OLD_LEGACY_KEY'] },
+      'old-only-alias': { skills: ['dup-env'], keys: ['OLD_ALIAS_KEY'] },
+      'dst-shared': { skills: ['dup-env', 'keep-proj'], keys: ['SHARED_DST_KEY'] },
+    },
+  }, null, 2));
+
+  await runCli(['project', 'bind', 'ForceApp', projDir]);
+  await runCli(['apply']);
+
+  // Simulated mid-tx failure on --force overwrite must restore target env-profiles.json intact
+  const projEnvBefore = readFileSync(join(repo, 'projects', 'ForceApp', 'env-profiles.json'), 'utf8');
+  const globalEnvBefore = readFileSync(join(repo, 'env-profiles.json'), 'utf8');
+  const rb = await runCliResult(['project', 'move', 'ForceApp', 'dup-env', '--force', '-j'], {
+    linkOps: {
+      removeLink() {
+        const err = new Error('Simulated unlink failure');
+        err.code = 'EIO';
+        throw err;
+      },
+    },
+  });
+  assert.equal(rb.exitCode, EXIT_CODES.ERROR);
+  assert.equal(readFileSync(join(repo, 'projects', 'ForceApp', 'env-profiles.json'), 'utf8'), projEnvBefore);
+  assert.equal(readFileSync(join(repo, 'env-profiles.json'), 'utf8'), globalEnvBefore);
+
+  // Real --force overwrite prunes OLD_LEGACY_KEY and old-only-alias, strips dup-env from dst-shared, migrates NEW_KEY
+  const res = await runCliResult(['project', 'move', 'ForceApp', 'dup-env', '--force', '-j']);
+  assert.equal(res.exitCode, EXIT_CODES.OK);
+  const gEnv = JSON.parse(readFileSync(join(repo, 'env-profiles.json'), 'utf8')).profiles;
+  const pEnv = JSON.parse(readFileSync(join(repo, 'projects', 'ForceApp', 'env-profiles.json'), 'utf8')).profiles;
+  assert.equal(gEnv['dup-env'], undefined);
+  assert.deepEqual(pEnv['dup-env'].skills, ['dup-env']);
+  assert.deepEqual(pEnv['dup-env'].keys, ['NEW_KEY']);
+  assert.equal(pEnv['old-only-alias'], undefined);
+  assert.deepEqual(pEnv['dst-shared'].skills, ['keep-proj']);
+  assert.equal(existsSync(join(agentsSkills, 'dup-env')), false);
+  assert.match(readFileSync(join(repo, 'projects', 'ForceApp', 'skills', 'dup-env', 'SKILL.md'), 'utf8'), /new-global/);
+});
+
+test('12. [P1-3] ignoredSkills protection on --force, warning on global leftover, and stale project ignore cleanup', async t => {
+  const { root, repo, agentsSkills } = await setupWorkspace(t, 'agear-move-p1-3-');
+  const projDir = join(root, 'IgnApp');
+  mkdirSync(projDir, { recursive: true });
+  await runCli(['project', 'bind', 'IgnApp', projDir]);
+
+  // (a) Global -> Project: cleans stale project/<p>/<id>, warns on unmanaged global dir without adding bare <id>
+  writeSkill(join(repo, 'skills'), 're-moved', { body: '# repo-global\n' });
+  writeSkill(agentsSkills, 're-moved', { body: '# unmanaged-global\n' });
+  saveConfig({ ...loadConfig(), ignoredSkills: ['project/IgnApp/re-moved'] });
+
+  const g2p = await runCliResult(['project', 'move', 'IgnApp', 're-moved', '--force', '-j']);
+  assert.equal(g2p.exitCode, EXIT_CODES.OK);
+  const g2pJson = JSON.parse(g2p.text);
+  assert.equal((loadConfig().ignoredSkills ?? []).includes('re-moved'), false);
+  assert.equal((loadConfig().ignoredSkills ?? []).includes('project/IgnApp/re-moved'), false);
+  assert.ok(g2pJson.warnings.some(w => /agear sync --no-adopt-new/.test(w)));
+
+  // (b) Project -> Global: protecting unmanaged project dir adds project/<p>/<id> to ignoredSkills & rolls back on failure
+  writeSkill(join(projDir, '.agents', 'skills'), 'keep-local-proj', { body: '# unmanaged-proj\n' });
+  writeSkill(join(repo, 'projects', 'IgnApp', 'skills'), 'keep-local-proj', { body: '# repo-proj\n' });
+  const cfgBeforeFail = readFileSync(join(root, 'home', '.config', 'agear', 'v2-config.json'), 'utf8');
+
+  const p2gFail = await runCliResult(['project', 'move', 'IgnApp', 'keep-local-proj', '--to-global', '--force', '-j'], {
+    linkOps: {
+      createLink() {
+        const err = new Error('Simulated link failure');
+        err.code = 'EIO';
+        throw err;
+      },
+    },
+  });
+  assert.equal(p2gFail.exitCode, EXIT_CODES.ERROR);
+  assert.equal(readFileSync(join(root, 'home', '.config', 'agear', 'v2-config.json'), 'utf8'), cfgBeforeFail);
+
+  const p2gOk = await runCliResult(['project', 'move', 'IgnApp', 'keep-local-proj', '--to-global', '--force', '-j']);
+  assert.equal(p2gOk.exitCode, EXIT_CODES.OK);
+  const p2gJson = JSON.parse(p2gOk.text);
+  assert.ok((loadConfig().ignoredSkills ?? []).includes('project/IgnApp/keep-local-proj'));
+  assert.ok(p2gJson.warnings.some(w => w.includes('project/IgnApp/keep-local-proj') && /ignoredSkills/.test(w)));
+});
+
+test('13. [P1-4] win32 junction rollback normalizes \\??\\ prefix and moveDirectorySync rejects EBUSY without deleting source', async t => {
+  const { root, repo, agentsSkills } = await setupWorkspace(t, 'agear-move-p1-4-');
+  const projDir = join(root, 'WinRbApp');
+  mkdirSync(projDir, { recursive: true });
+  await runCli(['project', 'bind', 'WinRbApp', projDir]);
+
+  // (a) EBUSY during renameSync must NOT delete or corrupt srcRepoDir
+  writeSkill(join(repo, 'skills'), 'busy-skill', { body: '# intact\n' });
+  const busyRes = await runCliResult(['project', 'move', 'WinRbApp', 'busy-skill', '-j'], {
+    platform: 'win32',
+    linkOps: {
+      renameSync() {
+        const err = new Error('Resource busy');
+        err.code = 'EBUSY';
+        throw err;
+      },
+    },
+  });
+  assert.equal(busyRes.exitCode, EXIT_CODES.ERROR);
+  assert.equal(JSON.parse(busyRes.text).failed[0].code, 'EBUSY');
+  assert.match(readFileSync(join(repo, 'skills', 'busy-skill', 'SKILL.md'), 'utf8'), /intact/);
+  assert.equal(existsSync(join(repo, 'projects', 'WinRbApp', 'skills', 'busy-skill')), false);
+
+  // (b) win32 \??\C:\... junction rollback passes normalized C:\... to createLink
+  writeSkill(join(repo, 'skills'), 'win-rb', { body: '# win-rb\n' });
+  // Seed identical project copy so recordLocalBackup invokes ops.copyTree after unlinking global junction
+  writeSkill(join(projDir, '.agents', 'skills'), 'win-rb', { body: '# win-rb\n' });
+  const linkPath = join(agentsSkills, 'win-rb');
+  mkdirSync(agentsSkills, { recursive: true });
+  createFixtureDirLink(join(repo, 'skills', 'win-rb'), linkPath);
+  const winTargetClean = 'C:\\Users\\me\\repo\\skills\\win-rb';
+  const winTargetNt = `\\??\\${winTargetClean}`;
+  saveApplied({
+    ...loadApplied(),
+    skills: {
+      [agentsSkills]: {
+        'win-rb': { target: winTargetClean, treeHash: directoryHash(join(repo, 'skills', 'win-rb')) },
+      },
+    },
+  });
+
+  const restoredTargets = [];
+  let copyCalls = 0;
+  const rbRes = await runCliResult(['project', 'move', 'WinRbApp', 'win-rb', '-j'], {
+    platform: 'win32',
+    linkOps: {
+      readlinkSync() {
+        return winTargetNt;
+      },
+      removeLink(p) {
+        removeLinkSync(p, { platform: process.platform });
+      },
+      copyTree(src, dst) {
+        copyCalls += 1;
+        // Call 1 = src-repo backup; Call 2 = recordLocalBackup(p-dst-0) after unlinking global junction
+        if (copyCalls === 2) {
+          const err = new Error('Simulated projection backup failure');
+          err.code = 'EIO';
+          throw err;
+        }
+        mkdirSync(dst, { recursive: true });
+        writeFileSync(join(dst, 'SKILL.md'), readFileSync(join(src, 'SKILL.md'), 'utf8'), 'utf8');
+      },
+      createLink(target, lp) {
+        restoredTargets.push(target);
+        // Validate normalized target without writing invalid Windows path on POSIX
+        createFixtureDirLink(join(repo, 'skills', 'win-rb'), lp);
+      },
+    },
+  });
+  assert.equal(rbRes.exitCode, EXIT_CODES.ERROR);
+  assert.deepEqual(restoredTargets, [winTargetClean]);
+  assert.equal(existsSync(join(repo, 'skills', 'win-rb', 'SKILL.md')), true);
+});
+
+test('14. [P2-1] next_actions accurately handles dry-run, --to-global, --no-apply, all-failed, and --force retries', async t => {
+  const { root, repo } = await setupWorkspace(t, 'agear-move-p2-1-');
+  const projDir = join(root, 'ActApp');
+  mkdirSync(projDir, { recursive: true });
+  await runCli(['project', 'bind', 'ActApp', projDir]);
+  writeSkill(join(repo, 'skills'), 'ok-a');
+  writeSkill(join(repo, 'skills'), 'dup-b');
+  writeSkill(join(repo, 'projects', 'ActApp', 'skills'), 'dup-b');
+
+  // All failed in --dry-run: NO execute-without-dry-run action, only targeted --force retry
+  const allFailDry = JSON.parse((await runCliResult(['project', 'move', 'ActApp', 'dup-b', '--dry-run', '-j'])).text);
+  assert.equal(allFailDry.moved.length, 0);
+  assert.equal(allFailDry.next_actions.length, 1);
+  assert.equal(allFailDry.next_actions[0].command, 'agear project move ActApp dup-b --force');
+
+  // Dry-run with mixed ok + dup + --no-apply: uses moved ids + forwards --no-apply, plus targeted --force retry
+  const mixDry = JSON.parse((await runCliResult(['project', 'move', 'ActApp', 'ok-a', 'dup-b', '--dry-run', '--no-apply', '-j'])).text);
+  assert.equal(mixDry.next_actions[0].command, 'agear project move ActApp ok-a --no-apply');
+  assert.equal(mixDry.next_actions[1].command, 'agear project move ActApp dup-b --force --no-apply');
+
+  // Dry-run --to-global --no-apply preserves both flags on clean move
+  writeSkill(join(repo, 'projects', 'ActApp', 'skills'), 'proj-only');
+  const revDry = JSON.parse((await runCliResult(['project', 'move', 'ActApp', 'proj-only', '--to-global', '--dry-run', '--no-apply', '-j'])).text);
+  assert.equal(revDry.next_actions[0].command, 'agear project move ActApp proj-only --to-global --no-apply');
+});
+
+test('15. [P2-2] batch shared env-profiles preview and --dry-run match real split-shared -> moved-exclusive execution', async t => {
+  const { root, repo } = await setupWorkspace(t, 'agear-move-p2-2-');
+  const projDir = join(root, 'BatchEnvApp');
+  mkdirSync(projDir, { recursive: true });
+  await runCli(['project', 'bind', 'BatchEnvApp', projDir]);
+  writeSkill(join(repo, 'skills'), 'sh-1');
+  writeSkill(join(repo, 'skills'), 'sh-2');
+  writeFileSync(join(repo, 'env-profiles.json'), JSON.stringify({
+    version: 1,
+    profiles: {
+      combo: { skills: ['sh-1', 'sh-2'], keys: ['COMBO_KEY'] },
+    },
+  }, null, 2));
+
+  const dryJson = JSON.parse((await runCliResult(['project', 'move', 'BatchEnvApp', 'sh-1', 'sh-2', '--dry-run', '-j'])).text);
+  assert.equal(dryJson.moved[0].env_migrated[0].action, 'split-shared');
+  assert.equal(dryJson.moved[1].env_migrated[0].action, 'moved-exclusive');
+
+  const ttyIO = createScriptedTuiIO(['escape']);
+  await runCliResult(['project', 'move', 'BatchEnvApp', 'sh-1', 'sh-2'], { tuiIO: ttyIO });
+  const frames = stripAnsi(ttyIO.frames.join('\n'));
+  assert.match(frames, /combo \(split-shared: global → project\/BatchEnvApp\)/);
+  assert.match(frames, /combo \(moved-exclusive: global → project\/BatchEnvApp\)/);
+
+  const realJson = JSON.parse((await runCliResult(['project', 'move', 'BatchEnvApp', 'sh-1', 'sh-2', '-j'])).text);
+  assert.equal(realJson.moved[0].env_migrated[0].action, 'split-shared');
+  assert.equal(realJson.moved[1].env_migrated[0].action, 'moved-exclusive');
+});
+
+test('16. [P2-3] TTY calls io.clear() after interactive run and confirmAction surfaces skipped unknown skill notices', async t => {
+  const { root, repo } = await setupWorkspace(t, 'agear-move-p2-3-');
+  const projDir = join(root, 'TtyNoticeApp');
+  mkdirSync(projDir, { recursive: true });
+  await runCli(['project', 'bind', 'TtyNoticeApp', projDir]);
+  writeSkill(join(repo, 'skills'), 'real-one');
+
+  let clearCount = 0;
+  const io = createScriptedTuiIO(['escape']);
+  const origClear = io.clear;
+  io.clear = () => {
+    clearCount += 1;
+    origClear();
+  };
+
+  const res = await runCliResult(['project', 'move', 'TtyNoticeApp', 'real-one', 'typo-id'], { tuiIO: io });
+  assert.equal(res.exitCode, EXIT_CODES.OK);
+  assert.equal(res.data.cancelled, true);
+  assert.equal(clearCount, 1);
+  assert.match(stripAnsi(io.frames.join('\n')), /Skipping 1 unknown skill\(s\) \(will report as failed\): typo-id/);
+
+  // Explicit args with -y never enters TUI and never calls io.clear()
+  let yesClearCount = 0;
+  const yesIO = createScriptedTuiIO([]);
+  yesIO.clear = () => { yesClearCount += 1; };
+  const yesRes = await runCliResult(['project', 'move', 'TtyNoticeApp', 'real-one', '-y'], { tuiIO: yesIO });
+  assert.equal(yesRes.exitCode, EXIT_CODES.OK);
+  assert.equal(yesClearCount, 0);
+});

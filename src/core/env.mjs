@@ -694,16 +694,42 @@ function mergeRawKeys(existingKeys, incomingKeys) {
 }
 
 /**
+ * Prune `skillId` from every profile in `scope` that references it (or matches `skillId` with empty skills/mcp).
+ * Deletes profiles that become empty (no remaining skills or mcp references).
+ */
+export function pruneSkillFromScopeEnvProfiles(repoPath, skillId, scope) {
+  const filePath = resolveProfilesFileForScope(repoPath, scope);
+  if (!skillId || !existsSync(filePath)) return { filePath, cleaned: [] };
+  const { doc } = readRawProfilesDoc(filePath);
+  const matchedProfileIds = [];
+  for (const [profId, rawProf] of Object.entries(doc.profiles)) {
+    if (FORBIDDEN_PROFILE_KEYS.has(profId) || !rawProf || typeof rawProf !== 'object') continue;
+    const skills = Array.isArray(rawProf.skills) ? rawProf.skills.map(String) : [];
+    const mcp = Array.isArray(rawProf.mcp) ? rawProf.mcp.map(String) : [];
+    const matchesSkill = skills.includes(skillId)
+      || (skills.length === 0 && mcp.length === 0 && profId === skillId);
+    if (matchesSkill) matchedProfileIds.push(profId);
+  }
+  const cleaned = [];
+  for (const profId of matchedProfileIds) {
+    const res = pruneEnvProfileSkills(repoPath, profId, [skillId], scope);
+    if (res.updated) cleaned.push(res);
+  }
+  return { filePath, cleaned };
+}
+
+/**
  * Plan lossless migration of env-profiles.json entries referencing `skillId`
  * from `fromScope` to `toScope`. Pure read-only (zero disk writes).
  */
-export function planSkillEnvMigration(repoPath, skillId, { fromScope, toScope }) {
+export function planSkillEnvMigration(repoPath, skillId, { fromScope, toScope, excludeSkills = [] }) {
   const fromFile = resolveProfilesFileForScope(repoPath, fromScope);
   const toFile = resolveProfilesFileForScope(repoPath, toScope);
   if (!skillId || fromScope === toScope) {
     return { fromFile, toFile, fromScope, toScope, entries: [] };
   }
 
+  const excludeSet = new Set(excludeSkills ?? []);
   const { doc: fromDoc } = readRawProfilesDoc(fromFile);
   const entries = [];
   for (const [profile, rawProf] of Object.entries(fromDoc.profiles)) {
@@ -714,7 +740,7 @@ export function planSkillEnvMigration(repoPath, skillId, { fromScope, toScope })
       || (skills.length === 0 && mcp.length === 0 && profile === skillId);
     if (!matchesSkill) continue;
 
-    const otherSkills = skills.filter(s => s !== skillId);
+    const otherSkills = skills.filter(s => s !== skillId && !excludeSet.has(s));
     const action = (otherSkills.length === 0 && mcp.length === 0) ? 'moved-exclusive' : 'split-shared';
     const keys = extractRawKeys(rawProf).map(rawKeyName).filter(Boolean);
     entries.push({

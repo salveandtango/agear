@@ -8,14 +8,13 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
-import { appliedFile, loadApplied, saveApplied } from '../core/config.mjs';
-import { migrateSkillEnvProfiles, planSkillEnvMigration } from '../core/env.mjs';
+import { appliedFile, configFile, loadApplied, loadConfig, saveApplied, saveConfig } from '../core/config.mjs';
+import { migrateSkillEnvProfiles, planSkillEnvMigration, pruneSkillFromScopeEnvProfiles } from '../core/env.mjs';
 import { AgearError, EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
 import { formatNotFoundWithSuggestions, suggestClosestIds } from '../core/fuzzy.mjs';
 import { mergeInProgress } from '../core/git.mjs';
@@ -27,10 +26,11 @@ import {
 } from '../core/safety.mjs';
 import { callout, formatActionTag, icon, section, stripControlChars, style } from '../core/ui.mjs';
 import { loadUpstreams, saveUpstreams, upstreamsFile } from '../core/upstream.mjs';
-import { copyTreeDereference, safeLstat, safeRealpath } from '../hosts/common.mjs';
+import { safeLstat, safeRealpath } from '../hosts/common.mjs';
 import {
   isPathWithin,
   linkMatchesTarget,
+  normalizeLinkTarget,
   pathKey,
   resolveLinkOps,
 } from '../hosts/links.mjs';
@@ -98,16 +98,16 @@ function copyTreeClean(srcDir, dstDir, ops) {
   }
 }
 
-function moveDirectorySync(srcDir, dstDir) {
+function moveDirectorySync(srcDir, dstDir, ops) {
   mkdirSync(dirname(dstDir), { recursive: true, mode: 0o755 });
   try {
-    renameSync(srcDir, dstDir);
+    ops.renameSync(srcDir, dstDir);
   } catch (err) {
-    if (!['EXDEV', 'EPERM', 'EBUSY', 'EACCES'].includes(err?.code)) {
+    if (err?.code !== 'EXDEV') {
       throw err;
     }
-    copyTreeDereference(srcDir, dstDir);
-    rmSync(srcDir, { recursive: true, force: true });
+    ops.copyTree(srcDir, dstDir);
+    ops.removeEntry(srcDir, ops);
   }
 }
 
@@ -169,8 +169,12 @@ function backupLocalEntry(entryPath, txDir, name, ops) {
   const stat = safeLstat(entryPath);
   if (!stat) return null;
   if (stat.isSymbolicLink()) {
-    const rawTarget = readlinkSync(entryPath);
-    return { kind: 'symlink', path: entryPath, rawTarget };
+    const readlink = ops.readlinkSync ?? readlinkSync;
+    const rawTarget = readlink(entryPath);
+    const restoreTarget = ops.platform === 'win32'
+      ? (normalizeLinkTarget(rawTarget, entryPath, { platform: ops.platform }) ?? rawTarget)
+      : rawTarget;
+    return { kind: 'symlink', path: entryPath, rawTarget, restoreTarget };
   }
   const backupPath = join(txDir, name);
   if (stat.isDirectory()) {
@@ -190,7 +194,11 @@ function restoreLocalEntry(backup, ops) {
   }
   mkdirSync(dirname(backup.path), { recursive: true, mode: 0o755 });
   if (backup.kind === 'symlink') {
-    ops.createLink(backup.rawTarget, backup.path, ops);
+    const raw = backup.restoreTarget ?? backup.rawTarget;
+    const linkTarget = ops.platform === 'win32'
+      ? (normalizeLinkTarget(raw, backup.path, { platform: ops.platform }) ?? raw)
+      : raw;
+    ops.createLink(linkTarget, backup.path, ops);
   } else if (backup.kind === 'dir') {
     ops.copyTree(backup.backupPath, backup.path);
   } else if (backup.kind === 'file') {
@@ -303,6 +311,7 @@ function buildSkillPickerItems(sourceSkills, upstreams, targetSkillIds, projectN
 function buildPreviewLines(foundIds, projectName, toGlobal, repoPath, upstreams) {
   const fromScope = toGlobal ? `project/${projectName}` : 'global';
   const toScope = toGlobal ? 'global' : `project/${projectName}`;
+  const plannedSkills = new Set();
   const lines = [];
   for (const id of foundIds) {
     const fromRel = toGlobal ? `projects/${projectName}/skills/${id}` : `skills/${id}`;
@@ -312,10 +321,11 @@ function buildPreviewLines(foundIds, projectName, toGlobal, repoPath, upstreams)
     if (Object.hasOwn(upstreams.skills ?? {}, upKey)) {
       lines.push(`  upstream: ${upKey} → ${toGlobal ? id : `project/${projectName}/${id}`}`);
     }
-    const envPlan = planSkillEnvMigration(repoPath, id, { fromScope, toScope });
+    const envPlan = planSkillEnvMigration(repoPath, id, { fromScope, toScope, excludeSkills: plannedSkills });
     for (const env of envPlan.entries) {
       lines.push(`  env: ${env.profile} (${env.action}: ${env.from_scope} → ${env.to_scope})`);
     }
+    plannedSkills.add(id);
   }
   return lines;
 }
@@ -390,6 +400,7 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
   let sourceSkills = [];
   let sourceSkillIds = [];
   let targetSkillIds = new Set();
+  let usedTui = false;
 
   try {
     if (!projectName) {
@@ -421,6 +432,7 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
           },
         );
       }
+      usedTui = true;
       const projPick = await selectMenu({
         headerLines: [
           `  ${style.bold(toGlobal ? 'Move skill(s): Project → Global' : 'Move skill(s): Global → Project')}`,
@@ -496,6 +508,7 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
           },
         );
       }
+      usedTui = true;
       const skillPick = await selectMenu({
         headerLines: [
           `  ${style.bold(toGlobal ? `Move skill(s): project "${projectName}" → global` : `Move skill(s): global → project "${projectName}"`)}`,
@@ -561,6 +574,7 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
       if (foundIds.some(id => targetSkillIds.has(id)) && force) {
         willDo.push('Overwrite existing skill(s) at destination (--force)');
       }
+      usedTui = true;
       const confirmed = await confirmAction({
         title: toGlobal
           ? `Move ${foundIds.length} skill(s) from "${projectName}" to global?`
@@ -570,6 +584,9 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
           '~/.config/agear/secrets.env (local secret values remain intact)',
           'Remote Git repository until you run `agear sync`',
         ],
+        ...(missingIds.length > 0
+          ? { notices: [`Skipping ${missingIds.length} unknown skill(s) (will report as failed): ${missingIds.join(', ')}`] }
+          : {}),
         previewText: previewLines.join('\n'),
         confirmLabel: `Move ${foundIds.length} skill(s)`,
         defaultConfirm: true,
@@ -582,11 +599,15 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
 
     requestedIds = foundIds;
   } finally {
-    io?.exitRaw?.();
+    if (io) {
+      io.exitRaw?.();
+      if (usedTui) io.clear?.();
+    }
   }
 
   const foundIds = requestedIds;
   const ops = resolveLinkOps({ platform: opts.platform ?? process.platform, ...(opts.linkOps ?? {}) });
+  const readlink = ops.readlinkSync ?? readlinkSync;
   const projectDir = cfg.projects?.[projectName] ?? null;
   const projectBound = Boolean(projectDir);
   const projectDirExists = Boolean(projectDir && existsSync(projectDir));
@@ -642,6 +663,7 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
   }
 
   const cfgWithProj = { ...cfg, __moveProject: projectName };
+  const dryRunMovedSkills = new Set();
 
   for (const id of foundIds) {
     const fromRepoRel = toGlobal ? `projects/${projectName}/skills/${id}` : `skills/${id}`;
@@ -684,7 +706,7 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
       const info = { targetBase, memberTargets, recordedEntries, recordedTargets, linkPath, stat };
       if (stat?.isSymbolicLink()) {
         info.isSymlink = true;
-        info.rawTarget = readlinkSync(linkPath);
+        info.rawTarget = readlink(linkPath);
         info.matchesSrc = linkMatchesTarget(linkPath, [srcRepoReal, srcRepoResolved, ...recordedTargets], { platform: ops.platform, rawTarget: info.rawTarget });
         info.matchesDst = dstExists
           ? linkMatchesTarget(linkPath, [safeRealpath(dstRepoDir), resolve(dstRepoDir), ...recordedTargets], { platform: ops.platform, rawTarget: info.rawTarget })
@@ -712,7 +734,7 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
       const info = { targetBase, relTargetBase, symlinkEscaped, legacyDirSymlink, ledgerKey, recorded, destPath, stat };
       if (stat?.isSymbolicLink()) {
         info.isSymlink = true;
-        info.rawTarget = readlinkSync(destPath);
+        info.rawTarget = readlink(destPath);
         info.matchesSrc = linkMatchesTarget(destPath, [srcRepoReal, srcRepoResolved, recorded?.target], { platform: ops.platform, rawTarget: info.rawTarget });
         info.matchesDst = dstExists
           ? linkMatchesTarget(destPath, [safeRealpath(dstRepoDir), resolve(dstRepoDir), recorded?.target], { platform: ops.platform, rawTarget: info.rawTarget })
@@ -870,7 +892,11 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
     const fromUpKey = toGlobal ? `project/${projectName}/${id}` : id;
     const toUpKey = toGlobal ? id : `project/${projectName}/${id}`;
     const hasSrcUpstream = Object.hasOwn(upstreams.skills ?? {}, fromUpKey);
-    const envPlan = planSkillEnvMigration(cfg.repoPath, id, { fromScope, toScope });
+    const envPlan = planSkillEnvMigration(cfg.repoPath, id, {
+      fromScope,
+      toScope,
+      excludeSkills: dryRun ? dryRunMovedSkills : undefined,
+    });
     const envMigratedPreview = envPlan.entries.map(({ profile, action, from_scope, to_scope, keys }) => ({
       profile,
       action,
@@ -907,6 +933,7 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
           for (const ge of preGlobalEntries) plannedProjected.push(ge.linkPath);
         }
       }
+      dryRunMovedSkills.add(id);
       moved.push({
         id,
         from_repo_rel: fromRepoRel,
@@ -925,11 +952,14 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
     const fromEnvSnap = snapshotFile(envPlan.fromFile);
     const toEnvSnap = snapshotFile(envPlan.toFile);
     const appliedSnap = snapshotFile(appliedFile());
+    const configSnap = snapshotFile(configFile());
     const gitkeepSnap = snapshotFile(gitkeepPath);
     const srcBackupDir = join(txDir, 'src-repo');
     const dstBackupDir = join(txDir, 'dst-repo');
     const localRollbackOps = [];
-    let repoMutated = false;
+    let srcHarvested = false;
+    let moveAttempted = false;
+    let dstMutated = false;
 
     try {
       ops.copyTree(srcRepoReal ?? srcRepoDir, srcBackupDir);
@@ -940,16 +970,19 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
       // 1. Harvest local-modified edits for project -> global before moving
       let postHarvestHash = preRepoHash;
       if (toGlobal && localModifiedLead) {
+        srcHarvested = true;
         copyTreeClean(localModifiedLead.destPath, srcRepoDir, ops);
         postHarvestHash = directoryHash(safeRealpath(srcRepoDir) ?? srcRepoDir);
       }
 
       // 2. Move repo directory (backup already captured for --force overwrite)
-      repoMutated = true;
       if (dstExists) {
-        rmSync(dstRepoDir, { recursive: true, force: true });
+        dstMutated = true;
+        ops.removeEntry(dstRepoDir, ops);
       }
-      moveDirectorySync(srcRepoDir, dstRepoDir);
+      moveAttempted = true;
+      moveDirectorySync(srcRepoDir, dstRepoDir, ops);
+      dstMutated = true;
 
       // 3. Manage .gitkeep
       if (!toGlobal) {
@@ -977,7 +1010,10 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
         saveUpstreams(cfg.repoPath, curUpstreams);
       }
 
-      // 5. Migrate env-profiles.json
+      // 5. Clean overwritten target env profiles (--force) before migrating source env-profiles.json
+      if (dstExists) {
+        pruneSkillFromScopeEnvProfiles(cfg.repoPath, id, toScope);
+      }
       const envRes = migrateSkillEnvProfiles(cfg.repoPath, id, { fromScope, toScope, dryRun: false });
 
       // 6. Clean source local projections & source ledger entries; 7. Project destination
@@ -1025,10 +1061,10 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
                 ops.removeEntry(ge.linkPath, ops);
                 unlinkedTargets.push(ge.linkPath);
               } else {
-                warnings.push(`Protected unmanaged global entry (left untouched): ${ge.linkPath}`);
+                warnings.push(`Protected unmanaged global entry (left untouched): ${ge.linkPath} — running \`agear sync\` directly will re-adopt it as a global skill; move, remove, or align this directory first, or run \`agear sync --no-adopt-new\`.`);
               }
             } else {
-              warnings.push(`Protected unmanaged global entry (left untouched): ${ge.linkPath}`);
+              warnings.push(`Protected unmanaged global entry (left untouched): ${ge.linkPath} — running \`agear sync\` directly will re-adopt it as a global skill; move, remove, or align this directory first, or run \`agear sync --no-adopt-new\`.`);
             }
           }
           if (nextGlobalLedger[ge.targetBase]) {
@@ -1042,6 +1078,16 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
             delete nextForAlias[id];
             nextGlobalLedger[aliasTarget] = nextForAlias;
           }
+        }
+
+        // Remove stale project-scoped ignore entry when moving back into the project
+        const staleIgnoreKey = `project/${projectName}/${id}`;
+        const freshCfg = loadConfig();
+        if ((freshCfg.ignoredSkills ?? []).includes(staleIgnoreKey)) {
+          saveConfig({
+            ...freshCfg,
+            ignoredSkills: (freshCfg.ignoredSkills ?? []).filter(entry => entry !== staleIgnoreKey),
+          });
         }
 
         // Project destination copies into bound project
@@ -1064,6 +1110,7 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
         }
       } else {
         // Project -> Global: remove unmodified/harvested project local copies
+        const protectedProjectPaths = [];
         for (let i = 0; i < preProjEntries.length; i += 1) {
           const pe = preProjEntries[i];
           if (pe.symlinkEscaped || pe.legacyDirSymlink) continue;
@@ -1082,13 +1129,26 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
                 ops.removeEntry(pe.destPath, ops);
                 unlinkedTargets.push(pe.destPath);
               } else {
+                protectedProjectPaths.push(pe.destPath);
                 warnings.push(`Protected unmanaged project entry (left untouched): ${pe.destPath}`);
               }
             } else {
+              protectedProjectPaths.push(pe.destPath);
               warnings.push(`Protected unmanaged project entry (left untouched): ${pe.destPath}`);
             }
           }
           delete nextProjSkills[pe.ledgerKey];
+        }
+        if (protectedProjectPaths.length > 0) {
+          const ignoreKey = `project/${projectName}/${id}`;
+          const freshCfg = loadConfig();
+          if (!(freshCfg.ignoredSkills ?? []).includes(ignoreKey)) {
+            saveConfig({
+              ...freshCfg,
+              ignoredSkills: [...(freshCfg.ignoredSkills ?? []), ignoreKey],
+            });
+          }
+          warnings.push(`Added "${ignoreKey}" to local ignoredSkills so \`agear sync\` will not re-adopt the kept local copy (undo with \`agear unignore ${ignoreKey}\`).`);
         }
         const suffix = `:${id}`;
         for (const ledgerKey of Object.keys(nextProjSkills)) {
@@ -1108,7 +1168,7 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
               const proj = projectLinkWithFallback(dstRepoReal, ge.linkPath, ops);
               mode = proj.mode;
             } else if (curStat.isSymbolicLink()) {
-              const rawT = readlinkSync(ge.linkPath);
+              const rawT = readlink(ge.linkPath);
               if (linkMatchesTarget(ge.linkPath, [dstRepoReal, resolve(dstRepoDir)], { platform: ops.platform, rawTarget: rawT })) {
                 mode = 'link';
               } else {
@@ -1175,19 +1235,21 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
           // best-effort rollback
         }
       }
-      if (repoMutated) {
+      if (dstMutated) {
         try {
-          rmSync(dstRepoDir, { recursive: true, force: true });
+          if (safeLstat(dstRepoDir)) ops.removeEntry(dstRepoDir, ops);
           if (dstExists && existsSync(dstBackupDir)) {
-            moveDirectorySync(dstBackupDir, dstRepoDir);
+            ops.copyTree(dstBackupDir, dstRepoDir);
           }
         } catch {
           // best-effort rollback
         }
+      }
+      if (srcHarvested || (moveAttempted && !existsSync(srcRepoDir))) {
         try {
-          rmSync(srcRepoDir, { recursive: true, force: true });
+          if (safeLstat(srcRepoDir)) ops.removeEntry(srcRepoDir, ops);
           if (existsSync(srcBackupDir)) {
-            moveDirectorySync(srcBackupDir, srcRepoDir);
+            ops.copyTree(srcBackupDir, srcRepoDir);
           }
         } catch {
           // best-effort rollback
@@ -1198,6 +1260,7 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
       restoreFileSnapshot(fromEnvSnap);
       restoreFileSnapshot(toEnvSnap);
       restoreFileSnapshot(appliedSnap);
+      restoreFileSnapshot(configSnap);
 
       if (err instanceof AgearError && err.code === 'SECRET_DETECTED') {
         throw err;
@@ -1209,7 +1272,11 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
         fix: 'Inspect disk permissions or conflicting entries, then retry.',
       });
     } finally {
-      rmSync(txDir, { recursive: true, force: true });
+      try {
+        if (safeLstat(txDir)) ops.removeEntry(txDir, ops);
+      } catch {
+        // best-effort temp cleanup
+      }
     }
   }
 
@@ -1235,12 +1302,19 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
   }
 
   const nextActions = [];
+  const buildRetryFlags = ({ includeForce = false } = {}) => [
+    toGlobal ? '--to-global' : null,
+    (includeForce || force) ? '--force' : null,
+    noApply ? '--no-apply' : null,
+  ].filter(Boolean).join(' ');
   if (dryRun) {
-    const cmdFlags = toGlobal ? ' --to-global' : '';
-    nextActions.push({
-      command: `agear project move ${projectName} ${foundIds.join(' ')}${cmdFlags}`,
-      reason: 'Execute this move without --dry-run',
-    });
+    if (moved.length > 0) {
+      const cmdFlags = buildRetryFlags();
+      nextActions.push({
+        command: `agear project move ${projectName} ${moved.map(m => m.id).join(' ')}${cmdFlags ? ` ${cmdFlags}` : ''}`,
+        reason: 'Execute this move without --dry-run',
+      });
+    }
   } else if (moved.length > 0) {
     if (!toGlobal && !projectBound) {
       nextActions.push({
@@ -1256,6 +1330,16 @@ export async function runProjectMove(rest = [], cfg, opts = {}) {
     nextActions.push({
       command: 'agear sync',
       reason: 'Commit and push the migrated skill(s)',
+    });
+  }
+  const forceRetryIds = failed
+    .filter(f => f.code === 'DESTINATION_EXISTS' || f.code === 'LOCAL_CONFLICT')
+    .map(f => f.id);
+  if (forceRetryIds.length > 0) {
+    const retryFlags = buildRetryFlags({ includeForce: true });
+    nextActions.push({
+      command: `agear project move ${projectName} ${forceRetryIds.join(' ')} ${retryFlags}`,
+      reason: 'Retry conflicting or existing skill(s) with --force',
     });
   }
 

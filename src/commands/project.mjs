@@ -12,6 +12,7 @@ import {
   saveConfig,
 } from '../core/config.mjs';
 import { dirtyPaths } from '../core/git.mjs';
+import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import { formatSecretFindings, isValidProjectName, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
 import { callout, formatInlineOrBulletList, getTerminalWidth, icon, kv, section, style } from '../core/ui.mjs';
 import { loadUpstreams, saveUpstreams } from '../core/upstream.mjs';
@@ -123,10 +124,70 @@ function formatTargetsGuide(name, cfg, boundDir) {
   return lines.join('\n');
 }
 
+const PROJECT_SUBCOMMAND_CANONICAL = Object.freeze({
+  list: 'list',
+  ls: 'list',
+  add: 'add',
+  bind: 'bind',
+  targets: 'targets',
+  'skill-dirs': 'targets',
+  import: 'import',
+  move: 'move',
+  rename: 'rename',
+  mv: 'rename',
+  unbind: 'unbind',
+  remove: 'remove',
+  rm: 'remove',
+});
+
+const PROJECT_SUBCOMMAND_ALLOWED_FLAGS = Object.freeze({
+  list: new Set(['json']),
+  targets: new Set(['json']),
+  rename: new Set(['json']),
+  unbind: new Set(['json']),
+  add: new Set(['name', 'skillDirs', 'noImport', 'overwrite', 'noApply', 'json']),
+  bind: new Set(['skillDirs', 'importProjectSkills', 'overwrite', 'noApply', 'json']),
+  import: new Set(['overwrite', 'noApply', 'json']),
+  remove: new Set(['dryRun', 'json']),
+  move: new Set(['dryRun', 'overwrite', 'noApply', 'toGlobal', 'yes', 'json']),
+});
+
+function inferProjectUsedOptions(opts = {}) {
+  const keys = [];
+  if (opts.name) keys.push({ key: 'name', token: '--name' });
+  if (opts.skillDirs) keys.push({ key: 'skillDirs', token: '--skill-dirs' });
+  if (opts.import || opts.importProjectSkills) keys.push({ key: 'importProjectSkills', token: '--import' });
+  if (opts.noImport) keys.push({ key: 'noImport', token: '--no-import' });
+  if (opts.overwrite || opts.force) keys.push({ key: 'overwrite', token: '--force' });
+  if (opts.noApply) keys.push({ key: 'noApply', token: '--no-apply' });
+  if (opts.dryRun) keys.push({ key: 'dryRun', token: '--dry-run' });
+  if (opts.toGlobal) keys.push({ key: 'toGlobal', token: '--to-global' });
+  if (opts.yes) keys.push({ key: 'yes', token: '--yes' });
+  if (opts.json) keys.push({ key: 'json', token: '--json' });
+  return keys;
+}
+
+function assertProjectSubcommandFlags(sub, opts = {}) {
+  const canonical = PROJECT_SUBCOMMAND_CANONICAL[sub];
+  if (!canonical) return;
+  const allowed = PROJECT_SUBCOMMAND_ALLOWED_FLAGS[canonical];
+  const used = Array.isArray(opts.usedOptions) ? opts.usedOptions : inferProjectUsedOptions(opts);
+  for (const opt of used) {
+    if (opt.key === 'help' || opt.key === 'version') continue;
+    if (!allowed.has(opt.key)) {
+      throw new AgearError(
+        `Option ${opt.token} is not supported by \`agear project ${canonical}\`. Run \`agear project ${canonical} --help\` for usage.`,
+        { exitCode: EXIT_CODES.ERROR, code: 'UNSUPPORTED_OPTION' },
+      );
+    }
+  }
+}
+
 export async function runProject(args, opts = {}) {
   const cfg = loadConfig();
   assertWorkspaceInitialized(cfg.repoPath);
   const [sub = 'list', ...rest] = args;
+  assertProjectSubcommandFlags(sub, opts);
 
   if (sub === 'list' || sub === 'ls') {
     const repoProjects = discoverRepoProjects(cfg.repoPath);
