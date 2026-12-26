@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCli, runCliResult } from '../src/cli.mjs';
-import { configFile, loadApplied, loadConfig, saveApplied } from '../src/core/config.mjs';
+import { configFile, loadApplied, loadConfig, saveApplied, saveConfig } from '../src/core/config.mjs';
 import { AgearError, EXIT_CODES } from '../src/core/errors.mjs';
 import { runGit } from '../src/core/git.mjs';
 import { directoryHash } from '../src/core/safety.mjs';
-import { buildDashboardState, computeRecommendation, renderDashboardHeader } from '../src/tui/dashboard.mjs';
+import { buildDashboardMenuItems, buildDashboardState, computeRecommendation, renderDashboardHeader } from '../src/tui/dashboard.mjs';
 import { buildSyncPreviewPlan } from '../src/tui/sync-preview.mjs';
 import { createScriptedTuiIO } from '../src/tui/terminal.mjs';
 import { createNodeScriptBin, resolveRealGit } from './_helpers/platform.mjs';
@@ -537,4 +537,310 @@ test('remote push/fetch errors classify accurately, keep local commits, and neve
     () => runCli(['config', 'set', 'syncMode', 'invalid']),
     err => err instanceof AgearError && err.code === 'INVALID_CONFIG_VALUE',
   );
+});
+
+test('P1-2: read-only status, status -j, and TUI Sync badge never emit write actions or adopt/delete/update counts', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-ro-status-badge-')));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const { bare, seed } = seedRemoteWithSkill(root, 'shared-skill', '# v1\n');
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  const env = baseMachineEnv(home);
+  withIsolatedEnv(t, env);
+
+  await runCli(['init', bare, '--read-only']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  const agentsDir = join(home, '.agents', 'skills');
+
+  // 1. Add a local private untracked skill, cache an upstream update, and remove the managed projection link.
+  const localPrivate = join(agentsDir, 'local-only-skill');
+  mkdirSync(localPrivate, { recursive: true });
+  writeFileSync(join(localPrivate, 'SKILL.md'), '---\nname: local-only-skill\n---\n# Private\n');
+
+  const updateCacheFile = join(repo, '.agear-upstream-cache.json');
+  writeFileSync(updateCacheFile, JSON.stringify({
+    version: 1,
+    skills: { 'shared-skill': { from: '1111111', to: '2222222', source: 'owner/shared-skill' } },
+  }), 'utf8');
+
+  const managedLink = join(agentsDir, 'shared-skill');
+  rmSync(managedLink, { recursive: true, force: true });
+
+  // status & status -j must NOT recommend --delete-removed, --restore-removed, --with-updates, or adopt.
+  const statusMissingRes = await runCliResult(['status', '--no-fetch']);
+  assert.equal(statusMissingRes.exitCode, 0);
+  assert.doesNotMatch(statusMissingRes.text, /--delete-removed|--restore-removed|--with-updates|adopts them automatically|Next sync will adopt/iu);
+  assert.match(statusMissingRes.text, /Local-only in read-only mode/iu);
+  assert.match(statusMissingRes.text, /Locally missing managed projections:/iu);
+  assert.match(statusMissingRes.text, /agear apply|agear sync/iu);
+
+  const statusMissingJson = JSON.parse((await runCliResult(['status', '--no-fetch', '-j'])).text);
+  assert.deepEqual(statusMissingJson.will_adopt, []);
+  assert.ok(statusMissingJson.next_actions.length > 0);
+  for (const act of statusMissingJson.next_actions) {
+    assert.doesNotMatch(act.command, /--delete-removed|--restore-removed|--with-updates/u);
+  }
+  assert.ok(statusMissingJson.next_actions.some(a => a.command === 'agear apply' || a.command === 'agear sync'));
+
+  // 2. Restore projection, then dirty a managed file: next_actions must recommend agear diff (never agear sync).
+  await runCli(['apply']);
+  writeFileSync(join(agentsDir, 'shared-skill', 'SKILL.md'), '---\nname: shared-skill\n---\n# dirty edit\n');
+  const dirtyHuman = await runCli(['status', '--no-fetch']);
+  assert.match(dirtyHuman, /Next — local edits in read-only mode/iu);
+  assert.match(dirtyHuman, /agear diff/u);
+  assert.doesNotMatch(dirtyHuman, /Run agear sync to pull, merge, push|It will also adopt/iu);
+
+  const dirtyJson = JSON.parse(await runCli(['status', '--no-fetch', '-j']));
+  assert.deepEqual(dirtyJson.will_adopt, []);
+  assert.deepEqual(dirtyJson.next_actions.map(a => a.command), ['agear diff']);
+
+  // 3. Clean read-only state (with remote ahead/behind = 0/1 and 0/0).
+  runGit(['checkout', '--', 'skills/shared-skill/SKILL.md'], { cwd: repo });
+  rmSync(updateCacheFile, { force: true });
+  const cleanText = await runCli(['status', '--no-fetch']);
+  assert.match(cleanText, /Everything is synced and projected \(read-only: pull \+ apply only\)\./u);
+  assert.doesNotMatch(cleanText, /to pull, merge, push|adopts them automatically|Next sync will adopt|Upstream updates available|agear sync --with-updates/iu);
+
+  // Remote publishes a commit and we fetch without merging so behind=1.
+  writeFileSync(join(seed, 'skills', 'shared-skill', 'SKILL.md'), '---\nname: shared-skill\n---\n# v2\n');
+  runGit(['add', '-A'], { cwd: seed });
+  runGit(['commit', '-m', 'remote v2'], { cwd: seed });
+  runGit(['push'], { cwd: seed });
+  runGit(['fetch', 'origin'], { cwd: repo });
+
+  const behindText = await runCli(['status', '--no-fetch']);
+  assert.match(behindText, /read-only: pull \+ apply only/iu);
+  assert.doesNotMatch(behindText, /to pull, merge, push|adopts them automatically|Next sync will adopt|Upstream updates available|agear sync --with-updates/iu);
+
+  // 4. TUI dashboard Sync menu badge in read-only mode excludes adoptNew, upstreamUpdates, locallyDeleted, and local dirty edits.
+  const baseReadOnlyState = {
+    initialized: true,
+    cfg: { ...loadConfig(), syncMode: 'read-only' },
+    branch: 'main',
+    remoteName: 'origin',
+    remoteUrl: bare,
+    merging: false,
+    conflicts: [],
+    localDirty: ['skills/shared-skill/SKILL.md'],
+    localUnits: ['skill/shared-skill'],
+    syncCounts: { ahead: 0, behind: 0, hasRemoteBranch: true },
+    counts: {
+      totalSkills: 1,
+      syncedSkills: 1,
+      pendingSkills: 0,
+      adoptableSkills: 0,
+      legacySkills: 0,
+      skillConflicts: 0,
+      hostCount: 0,
+      hostPending: 0,
+      hostConflicts: 0,
+      boundProjects: 0,
+      totalProjectSkills: 0,
+      projectPending: 0,
+      projectAdoptable: 0,
+      projectLocalModified: 2,
+      projectConflicts: 0,
+      projectUntrackedSkills: 0,
+      projectInvalidEntries: 0,
+      adoptNew: 3,
+      locallyDeleted: 4,
+      upstreamUpdates: 5,
+      behind: 0,
+    },
+    audit: { untrackedSkills: [], invalidEntries: [], ignored: [] },
+    onboarding: { unenabledTargets: [], unboundProjects: [], missingEnvProfiles: [] },
+    danglingEnvProfiles: [],
+    hasPendingSync: true,
+    hasPendingApply: false,
+    hasAdoptOrLegacy: false,
+    totalConflicts: 0,
+  };
+  const noBadgeItems = buildDashboardMenuItems(baseReadOnlyState);
+  const syncNoBadge = noBadgeItems.find(it => it.value === 'sync' && !it.recommended);
+  assert.equal(syncNoBadge.badge, undefined, 'read-only Sync badge must ignore adoptNew/upstreamUpdates/locallyDeleted/local edits');
+  const headerClean = renderDashboardHeader(baseReadOnlyState, '0.1.5', { columns: 100 }).join('\n');
+  assert.doesNotMatch(headerClean, /to adopt|locally deleted|upstream update/iu);
+
+  const behindApplyState = {
+    ...baseReadOnlyState,
+    localDirty: [],
+    localUnits: [],
+    syncCounts: { ahead: 0, behind: 2, hasRemoteBranch: true },
+    counts: { ...baseReadOnlyState.counts, projectLocalModified: 0, behind: 2, pendingSkills: 1 },
+    hasPendingSync: false,
+    hasPendingApply: true,
+  };
+  const syncWithBadge = buildDashboardMenuItems(behindApplyState).find(it => it.value === 'sync' && !it.recommended);
+  assert.equal(syncWithBadge.badge, '2 behind · 1 apply');
+  const headerBehind = renderDashboardHeader(behindApplyState, '0.1.5', { columns: 100 }).join('\n');
+  assert.match(headerBehind, /2 behind remote/u);
+});
+
+test('P1-4: SSH transport errors are not misclassified as REMOTE_NOT_FOUND while genuine SSH 404 still is', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-ssh-errors-')));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const { bare } = seedRemoteWithSkill(root, 'keep-ssh', '# Keep SSH\n');
+  const sshUrl = 'git@github.com:acme/shared-skills.git';
+
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  const env = baseMachineEnv(home);
+  withIsolatedEnv(t, { ...env, AGEAR_GIT_BIN: createFakeGit(join(root, 'git-init'), { remoteMap: { [sshUrl]: bare } }) });
+
+  await runCli(['init', sshUrl]);
+  const localSkillMd = join(home, '.agents', 'skills', 'keep-ssh', 'SKILL.md');
+  assert.equal(existsSync(localSkillMd), true);
+
+  const cases = [
+    {
+      name: 'host-key-verification',
+      stderr: 'Host key verification failed.\nfatal: Could not read from remote repository.\n',
+      expectedExit: 2,
+      expectedCode: 'REMOTE_AUTH_FAILED',
+    },
+    {
+      name: 'no-route-to-host',
+      stderr: 'ssh: connect to host github.com port 22: No route to host\nfatal: Could not read from remote repository.\n',
+      expectedExit: 1,
+      expectedCode: 'REMOTE_NETWORK_ERROR',
+    },
+    {
+      name: 'broken-pipe',
+      stderr: 'client_loop: send disconnect: Broken pipe\nfatal: Could not read from remote repository.\n',
+      expectedExit: 1,
+      expectedCode: 'REMOTE_NETWORK_ERROR',
+    },
+    {
+      name: 'kex-exchange',
+      stderr: 'kex_exchange_identification: banner line contains invalid characters\nfatal: Could not read from remote repository.\n',
+      expectedExit: 1,
+      expectedCode: 'REMOTE_NETWORK_ERROR',
+    },
+    {
+      name: 'unknown-ssh-read-error',
+      stderr: 'fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\n',
+      expectedExit: 1,
+      expectedCode: 'REMOTE_SYNC_FAILED',
+    },
+    {
+      name: 'genuine-ssh-not-found',
+      stderr: 'ERROR: Repository not found.\nfatal: Could not read from remote repository.\n',
+      expectedExit: 2,
+      expectedCode: 'REMOTE_NOT_FOUND',
+    },
+  ];
+
+  for (const [idx, tc] of cases.entries()) {
+    const fakeGit = createFakeGit(join(root, `git-ssh-${idx}`), {
+      remoteMap: { [sshUrl]: bare },
+      failFetch: { status: 128, stderr: tc.stderr },
+    });
+    const res = runBin(['sync', '--pull-only', '-j'], { ...env, AGEAR_GIT_BIN: fakeGit });
+    assert.equal(res.status, tc.expectedExit, `${tc.name} exit mismatch: ${res.stdout}\n${res.stderr}`);
+    const payload = JSON.parse(res.stdout);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.code, tc.expectedCode, `${tc.name} code mismatch`);
+    assert.equal(existsSync(localSkillMd), true, `${tc.name} must not delete local skills`);
+  }
+});
+
+test('P1-5: read-only mode blocks repo-mutating remove commands with READ_ONLY_MODE (exit 2) while allowing frontmatter-only secret clear', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-ro-remove-')));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const { bare, seed } = seedRemoteWithSkill(root, 'team-skill', '# v1\n');
+
+  mkdirSync(join(seed, 'skills', 'fm-secret-skill'), { recursive: true });
+  writeFileSync(
+    join(seed, 'skills', 'fm-secret-skill', 'SKILL.md'),
+    '---\nname: fm-secret-skill\nenv:\n  - FM_RO_KEY\n---\n# FM Secret\n',
+  );
+  mkdirSync(join(seed, 'projects', 'App', 'skills', 'proj-skill'), { recursive: true });
+  writeFileSync(
+    join(seed, 'projects', 'App', 'skills', 'proj-skill', 'SKILL.md'),
+    '---\nname: proj-skill\n---\n# Proj Skill\n',
+  );
+  mkdirSync(join(seed, 'extensions', 'omp', 'demo-ext'), { recursive: true });
+  writeFileSync(join(seed, 'extensions', 'omp', 'demo-ext', 'package.json'), JSON.stringify({ name: 'demo-ext', version: '1.0.0' }));
+  writeFileSync(join(seed, 'env-profiles.json'), JSON.stringify({
+    version: 1,
+    profiles: { sharedprof: { skills: ['team-skill'], keys: ['SHARED_KEY'] } },
+  }, null, 2));
+  runGit(['add', '-A'], { cwd: seed });
+  runGit(['commit', '-m', 'seed assets for ro remove'], { cwd: seed });
+  runGit(['push'], { cwd: seed });
+
+  const home = join(root, 'home');
+  const secretsFile = join(home, '.config', 'agear', 'secrets.env');
+  mkdirSync(join(home, '.config', 'agear'), { recursive: true });
+  const env = baseMachineEnv(home, { AGEAR_SECRETS_FILE: secretsFile });
+  withIsolatedEnv(t, env);
+
+  await runCli(['init', bare, '--read-only']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  writeFileSync(secretsFile, 'FM_RO_KEY=local-secret\n', { encoding: 'utf8', mode: 0o600 });
+
+  const blockedCmds = [
+    ['remove', 'team-skill'],
+    ['remove', 'team-skill', '--keep-local'],
+    ['remove', 'project', 'App/proj-skill'],
+    ['remove', 'project', 'App'],
+    ['project', 'remove', 'App'],
+    ['remove', 'extension', 'omp/demo-ext'],
+    ['remove', 'env', 'sharedprof'],
+  ];
+
+  for (const args of blockedCmds) {
+    const res = runBin([...args, '-j'], env);
+    assert.equal(res.status, EXIT_CODES.ACTION_REQUIRED, `${args.join(' ')} expected exit 2, got ${res.status}: ${res.stdout}\n${res.stderr}`);
+    const payload = JSON.parse(res.stdout);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.code, 'READ_ONLY_MODE', `${args.join(' ')} expected READ_ONLY_MODE`);
+    assert.match(payload.error, /agear eject --restore-copies/u);
+    assert.match(payload.error, /agear config set syncMode read-write/u);
+    assert.equal(runGit(['status', '--porcelain'], { cwd: repo }).stdout.trim(), '', `${args.join(' ')} must not dirty repo`);
+  }
+
+  // Frontmatter-only env profile removal only clears local secrets.env and never modifies the sync repo.
+  const fmClear = await runCliResult(['remove', 'env', 'fm-secret-skill'], { secretsFile });
+  assert.equal(fmClear.exitCode, EXIT_CODES.OK);
+  assert.doesNotMatch(readFileSync(secretsFile, 'utf8'), /FM_RO_KEY/u);
+  assert.equal(runGit(['status', '--porcelain'], { cwd: repo }).stdout.trim(), '');
+});
+
+test('P2-1: init --read-only does not scaffold reused repos and avoids auto-adopt wording for untracked skills', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-init-ro-edge-')));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+  const home = join(root, 'home');
+  const agentsDir = join(home, '.agents', 'skills');
+  const privateSkillDir = join(agentsDir, 'local-private');
+  mkdirSync(privateSkillDir, { recursive: true });
+  writeFileSync(join(privateSkillDir, 'SKILL.md'), '---\nname: local-private\n---\n# Private\n');
+
+  // Create an existing bare-minimum Git repo without sync.json or .gitignore.
+  const existingRepo = join(root, 'existing-repo');
+  mkdirSync(existingRepo, { recursive: true });
+  runGit(['init', '-b', 'main', existingRepo]);
+  runGit(['config', 'user.name', 'owner'], { cwd: existingRepo });
+  runGit(['config', 'user.email', 'owner@example.com'], { cwd: existingRepo });
+  writeFileSync(join(existingRepo, 'README.md'), '# Existing\n');
+  runGit(['add', 'README.md'], { cwd: existingRepo });
+  runGit(['commit', '-m', 'init'], { cwd: existingRepo });
+
+  withIsolatedEnv(t, baseMachineEnv(home));
+  const reusedOut = await runCli(['init', '--path', existingRepo, '--read-only']);
+  assert.equal(existsSync(join(existingRepo, 'sync.json')), false, 'reused read-only repo must not write sync.json');
+  assert.equal(existsSync(join(existingRepo, '.gitignore')), false, 'reused read-only repo must not write .gitignore');
+  assert.equal(existsSync(join(existingRepo, 'skills')), false, 'reused read-only repo must not scaffold skills/');
+  assert.equal(runGit(['status', '--porcelain'], { cwd: existingRepo }).stdout.trim(), '');
+  assert.doesNotMatch(reusedOut, /adopts them automatically|Your skills are adopted on sync/iu);
+  assert.match(reusedOut, /will not adopt local private skills/iu);
+
+  // Also check fresh clone with --read-only when an untracked local skill already exists.
+  const { bare } = seedRemoteWithSkill(root, 'remote-skill', '# Remote\n');
+  const cloneTarget = join(root, 'cloned-ro');
+  const clonedOut = await runCli(['init', bare, '--path', cloneTarget, '--read-only']);
+  assert.doesNotMatch(clonedOut, /adopts them automatically|edit or add skills, then run agear sync/iu);
+  assert.match(clonedOut, /will not adopt local private skills/iu);
+  assert.match(clonedOut, /pull and apply remote updates with agear sync \(read-only\)/iu);
 });

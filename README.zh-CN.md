@@ -160,7 +160,7 @@ agear sync --pull-only                  # 一次性只读拉取并应用（不�
 - 在 `read-only` 模式或传入 `--pull-only` 时，`agear sync` 仅执行 fetch、干净基线的 fast-forward 对齐和本地应用：不 adopt、不 commit、不 push、不更新上游、不删除技能；若受管文件存在本机修改，则以退出码 `2`（`READ_ONLY_LOCAL_CHANGES`）跳过且绝不覆盖。
 - `--pull-only` 与写操作专属参数（`-m/--message`、`--with-updates`、`--delete-removed`、`--restore-removed`、`--no-push`）组合时会报 `UNSUPPORTED_OPTION`。
 - 遇到远端错误绝不删本地文件：分支保护拒推（`PUSH_PROTECTED`）、推送 403（`PUSH_FORBIDDEN`）、拉取 401（`REMOTE_AUTH_FAILED`）、拉取 403（`REMOTE_ACCESS_DENIED`）、拉取 404（`REMOTE_NOT_FOUND`）及断网/超时都会保留本地提交且绝不移除本机受管技能。账号权限边界始终留在你的 Git 托管平台上。
-- 未绑定工作区同名技能提醒：运行 `agear status`、`agear doctor`、`agear sync` 时，若当前目录存在未绑定到 Agear 且与全局同名的 Skill（扫描 `.agents/skills`、`.claude/skills`、`.cursor/skills`、`.opencode/skills`），会以只读方式提醒并计算原始字节 SHA-256（`-j` 输出中的 `duplicateWorkspaceSkills` 与 `warnings`，绝不放进 `next_actions`，也不改变原有退出码）。
+- 未绑定工作区同名技能提醒：运行 `agear status`、`agear doctor`、`agear sync` 时，若当前目录存在未绑定到 Agear 且与全局同名的 Skill（扫描 `.agents/skills`、`.claude/skills`、`.opencode/skills`、`.cursor/skills`、`.cline/skills`、`.github/skills`、`.roo/skills`、`.codebuddy/skills`），会以只读方式提醒并计算原始字节 SHA-256（`-j` 输出中的 `duplicateWorkspaceSkills` 与 `warnings`，绝不放进 `next_actions`，也不改变原有退出码）。
 
 ## 支持的工具
 

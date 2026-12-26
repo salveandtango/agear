@@ -165,6 +165,7 @@ export function inspectLocalChangeUnits(repoPath) {
 }
 export async function runStatus(opts = {}) {
   const cfg = loadConfig();
+  const isReadOnly = cfg.syncMode === 'read-only';
   const width = getTerminalWidth({ columns: opts.columns });
   if (!isGitRepo(cfg.repoPath)) {
     if (opts.json) {
@@ -549,7 +550,9 @@ export async function runStatus(opts = {}) {
           ));
           lines.push(...wrapIndented(
             '      ',
-            `${style.dim('Adopted by')} ${style.cmd('agear sync')} ${style.dim('(or')} ${style.cmd(`agear ignore project/${pr.name}/<id>`)}${style.dim(')')}`,
+            isReadOnly
+              ? style.dim('Local-only in read-only mode (not adopted by agear sync).')
+              : `${style.dim('Adopted by')} ${style.cmd('agear sync')} ${style.dim('(or')} ${style.cmd(`agear ignore project/${pr.name}/<id>`)}${style.dim(')')}`,
             { width, continuationIndent: '      ' },
           ));
         }
@@ -575,7 +578,9 @@ export async function runStatus(opts = {}) {
       ));
       lines.push(...wrapIndented(
         '    ',
-        `${style.dim('The next')} ${style.cmd('agear sync')} ${style.dim('adopts them automatically; keep one out with')} ${style.cmd('agear ignore <id>')}`,
+        isReadOnly
+          ? style.dim('Local-only in read-only mode (not adopted by agear sync).')
+          : `${style.dim('The next')} ${style.cmd('agear sync')} ${style.dim('adopts them automatically; keep one out with')} ${style.cmd('agear ignore <id>')}`,
         { width, continuationIndent: '    ' },
       ));
     }
@@ -593,7 +598,7 @@ export async function runStatus(opts = {}) {
     }
   }
 
-  if (adoptItems.length || adoptPlan.conflicts.length || adoptPlan.skipped.length) {
+  if (!isReadOnly && (adoptItems.length || adoptPlan.conflicts.length || adoptPlan.skipped.length)) {
     lines.push('', section('Next sync will adopt:'));
     if (adoptItems.length) {
       lines.push(...formatInlineOrBulletList(
@@ -622,33 +627,49 @@ export async function runStatus(opts = {}) {
   }
 
   if (deletedItems.length) {
-    lines.push('', section('Locally deleted (pending confirmation):'));
-    lines.push(...formatInlineOrBulletList(
-      `${icon.warn()} ${style.yellow(`${deletedItems.length} managed skill(s) deleted locally:`)}`,
-      deletedItems,
-      { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: i => style.white(deletionLabel(i)) },
-    ));
-    lines.push(...wrapIndented(
-      '    ',
-      `${style.dim('Confirm removal with')} ${style.cmd('agear sync --delete-removed')} ${style.dim('or restore with')} ${style.cmd('agear sync --restore-removed')}`,
-      { width, continuationIndent: '    ' },
-    ));
+    if (isReadOnly) {
+      lines.push('', section('Locally missing managed projections:'));
+      lines.push(...formatInlineOrBulletList(
+        `${icon.warn()} ${style.yellow(`${deletedItems.length} managed skill(s) missing locally:`)}`,
+        deletedItems,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: i => style.white(deletionLabel(i)) },
+      ));
+      lines.push(...wrapIndented(
+        '    ',
+        `${style.dim('Restore local projection with')} ${style.cmd('agear apply')} ${style.dim('or')} ${style.cmd('agear sync')} ${style.dim('(read-only mode never removes skills from the repo)')}`,
+        { width, continuationIndent: '    ' },
+      ));
+    } else {
+      lines.push('', section('Locally deleted (pending confirmation):'));
+      lines.push(...formatInlineOrBulletList(
+        `${icon.warn()} ${style.yellow(`${deletedItems.length} managed skill(s) deleted locally:`)}`,
+        deletedItems,
+        { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: i => style.white(deletionLabel(i)) },
+      ));
+      lines.push(...wrapIndented(
+        '    ',
+        `${style.dim('Confirm removal with')} ${style.cmd('agear sync --delete-removed')} ${style.dim('or restore with')} ${style.cmd('agear sync --restore-removed')}`,
+        { width, continuationIndent: '    ' },
+      ));
+    }
   }
   if (upstreamUpdates.length) {
     lines.push(
       '',
       section(`Upstream updates available (${upstreamUpdates.length}):`),
       ...formatUpstreamUpdateList(upstreamUpdates, { width, limit: 10 }),
-      ...wrapTokenList(
-        '  ',
-        [
-          style.dim('Run'),
-          style.cmd('agear sync --with-updates'),
-          style.dim('or'),
-          style.cmd('agear update'),
-        ],
-        { width, continuationIndent: '  ' },
-      ),
+      ...(isReadOnly
+        ? wrapIndented('  ', style.dim('Read-only mode: upstream updates are pulled by a read-write maintainer.'), { width, continuationIndent: '  ' })
+        : wrapTokenList(
+            '  ',
+            [
+              style.dim('Run'),
+              style.cmd('agear sync --with-updates'),
+              style.dim('or'),
+              style.cmd('agear update'),
+            ],
+            { width, continuationIndent: '  ' },
+          )),
     );
   }
 
@@ -671,9 +692,57 @@ export async function runStatus(opts = {}) {
   const projectHasConflict = projectReports.some(pr => pr.items.some(i => i.status === 'unmanaged-conflict' || i.status === 'symlink-escape'));
   const skillHasConflict = skills.some(s => s.status === 'unmanaged-conflict');
   const hasConflicts = merging || skillHasConflict || projectHasConflict;
+  const hasPendingProjectionApply = skills.some(s => ['needs-link', 'needs-copy-update', 'stale-removed'].includes(s.status))
+    || Object.values(hostReports).some(list => list.some(i => ['needs-install', 'needs-relink', 'needs-refresh', 'stale-removed'].includes(i.status)))
+    || projectNeedsApply;
 
   lines.push('');
-  if (merging) {
+  if (isReadOnly) {
+    if (merging) {
+      lines.push(callout('Next', [
+        `${style.dim('Read-only:')}  ${style.cmd('agear sync --abort')} ${style.dim('to cancel the paused merge without modifying the remote (or switch to')} ${style.cmd('agear config set syncMode read-write')} ${style.dim('to resolve and commit).')}`,
+      ], 'warn', { width }));
+    } else if (skillHasConflict || projectHasConflict) {
+      lines.push(callout('Next — inspect unmanaged conflict(s) (read-only)', [
+        `${style.dim('Manual:')}  ${style.cmd('agear diff')} ${style.dim('to inspect local differences, or')} ${style.cmd('agear resolve <id> repo')} ${style.dim('to use the repo version (read-only mode never writes local changes back to the repo).')}`,
+      ], 'warn', { width }));
+    } else if (readOnlyModifiedFiles.length > 0) {
+      lines.push(callout('Next — local edits in read-only mode', [
+        `Run ${style.cmd('agear diff')} to inspect local edits in managed files.`,
+        'Read-only mode never pushes or overwrites local edits. Save your edits elsewhere or ask the repo owner for write access.',
+      ], 'warn', { width }));
+    } else if (syncCounts.ahead > 0 && syncCounts.behind > 0) {
+      lines.push(callout('Next — diverged branch in read-only mode', [
+        `Local branch diverged (ahead ${syncCounts.ahead}, behind ${syncCounts.behind}). Read-only mode never resets or pushes local commits.`,
+        `Run ${style.cmd('agear diff')} to inspect, or ask the repo owner for write access.`,
+      ], 'warn', { width }));
+    } else if (deletedItems.length) {
+      lines.push(callout('Next — restore missing local projection(s) (read-only)', [
+        `Run ${style.cmd('agear apply')} or ${style.cmd('agear sync')} to restore ${deletedItems.length} missing local projection(s).`,
+        'Read-only mode only pulls and applies locally; it never removes skills from the repo.',
+      ], 'info', { width }));
+    } else if (syncCounts.behind > 0) {
+      lines.push(callout('Next', [
+        `Run ${style.cmd('agear sync')} to pull remote changes and apply projections locally (read-only: pull + apply only).`,
+      ], 'info', { width }));
+    } else if (hasPendingProjectionApply) {
+      lines.push(callout('Next', [
+        `Run ${style.cmd('agear apply')} (or ${style.cmd('agear sync')}) to apply pending local projections (read-only).`,
+      ], 'info', { width }));
+    } else if (skills.some(s => s.status === 'adoptable') || projectNeedsAdopt) {
+      lines.push(callout('Next', [`Run ${style.cmd('agear apply --adopt')} to link identical local files/directories to the repo.`], 'info', { width }));
+    } else if (skills.some(s => s.status === 'legacy-managed')) {
+      lines.push(callout('Next', [`Run ${style.cmd('agear apply')} to switch v1 skill symlinks to this Git workspace.`], 'info', { width }));
+    } else if (syncCounts.ahead > 0) {
+      lines.push(callout('Next — local commits ahead in read-only mode', [
+        `Local branch is ahead of remote by ${syncCounts.ahead} commit(s). Read-only mode never pushes local commits.`,
+      ], 'warn', { width }));
+    } else if (danglingSkills.length || secretPermissions.tooPermissive) {
+      lines.push(callout('Next', ['Review the warnings above (missing skill refs in env-profiles.json or secrets.env permissions).'], 'warn', { width }));
+    } else {
+      lines.push(`${icon.ok()} ${style.green('Everything is synced and projected (read-only: pull + apply only).')}`);
+    }
+  } else if (merging) {
     lines.push(callout('Next', [
       `${style.dim('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('then')} ${style.cmd('agear sync')} ${style.dim('(or')} ${style.cmd('agear sync --abort')} ${style.dim('to cancel)')}`,
       aiPromptLine('Run agear resolve -j, merge the conflicting changes, then run agear sync -j.'),
@@ -694,9 +763,7 @@ export async function runStatus(opts = {}) {
       ? `Run ${style.cmd('agear sync')} to harvest local project edits, pull/merge, push, and apply changes.`
       : `Run ${style.cmd('agear sync')} to pull, merge, push, and apply changes.`;
     lines.push(callout('Next', [msg, ...(adoptItems.length ? [`It will also adopt ${adoptItems.length} new skill(s).`] : [])], 'info', { width }));
-  } else if (skills.some(s => ['needs-link', 'needs-copy-update', 'stale-removed'].includes(s.status)) ||
-      Object.values(hostReports).some(list => list.some(i => ['needs-install', 'needs-relink', 'needs-refresh', 'stale-removed'].includes(i.status))) ||
-      projectNeedsApply) {
+  } else if (hasPendingProjectionApply) {
     lines.push(callout('Next', [`Run ${style.cmd('agear apply')} to project skills, extensions, and bound projects.`], 'info', { width }));
   } else if (skills.some(s => s.status === 'adoptable') || projectNeedsAdopt) {
     lines.push(callout('Next', [`Run ${style.cmd('agear apply --adopt')} to link identical local files/directories to the repo.`], 'info', { width }));
@@ -742,7 +809,33 @@ export async function runStatus(opts = {}) {
       ...duplicateWarnings,
     ];
     const nextActions = [];
-    if (hasConflicts) {
+    if (isReadOnly) {
+      if (merging) {
+        nextActions.push({ command: 'agear sync --abort', reason: 'Abort paused merge in read-only mode' });
+      } else if (skillHasConflict || projectHasConflict) {
+        nextActions.push({ command: 'agear diff', reason: 'Inspect unmanaged local conflicts in read-only mode' });
+      } else if (readOnlyModifiedFiles.length > 0) {
+        nextActions.push({ command: 'agear diff', reason: 'Inspect local edits in managed files (not pushed in read-only mode)' });
+      } else if (syncCounts.ahead > 0 && syncCounts.behind > 0) {
+        nextActions.push({ command: 'agear diff', reason: 'Inspect branch divergence in read-only mode' });
+      } else if (deletedItems.length) {
+        if (syncCounts.behind > 0) {
+          nextActions.push(
+            { command: 'agear sync', reason: 'Pull remote updates and restore missing local projections (read-only)' },
+            { command: 'agear apply', reason: `Restore ${deletedItems.length} missing local projection(s)` },
+          );
+        } else {
+          nextActions.push(
+            { command: 'agear apply', reason: `Restore ${deletedItems.length} missing local projection(s)` },
+            { command: 'agear sync', reason: 'Pull remote updates and apply locally (read-only)' },
+          );
+        }
+      } else if (syncCounts.behind > 0) {
+        nextActions.push({ command: 'agear sync', reason: 'Pull remote updates and apply projections locally (read-only)' });
+      } else if (hasPendingProjectionApply) {
+        nextActions.push({ command: 'agear apply', reason: 'Project repo assets locally (read-only)' });
+      }
+    } else if (hasConflicts) {
       nextActions.push({ command: 'agear resolve', reason: 'Inspect or resolve active conflicts' });
     } else if (deletedItems.length) {
       nextActions.push(
@@ -756,7 +849,7 @@ export async function runStatus(opts = {}) {
           ? `Adopt ${adoptItems.length} new skill(s)`
           : 'Sync local and remote changes',
       });
-    } else if (projectNeedsApply || skills.some(s => ['needs-link', 'needs-copy-update', 'stale-removed'].includes(s.status))) {
+    } else if (hasPendingProjectionApply) {
       nextActions.push({ command: 'agear apply', reason: 'Project repo assets locally' });
     }
     const jsonPayload = jsonEnvelope(
@@ -786,13 +879,15 @@ export async function runStatus(opts = {}) {
         permissions_warning: secretPermissions.warning,
         dangling_skills: danglingSkills,
         duplicateWorkspaceSkills,
-        will_adopt: adoptItems.map(i => ({
-          scope: i.scope,
-          ...(i.project ? { project: i.project } : {}),
-          id: i.id,
-          source: i.sourcePath,
-          repoPath: i.repoRel,
-        })),
+        will_adopt: isReadOnly
+          ? []
+          : adoptItems.map(i => ({
+              scope: i.scope,
+              ...(i.project ? { project: i.project } : {}),
+              id: i.id,
+              source: i.sourcePath,
+              repoPath: i.repoRel,
+            })),
         adopt_conflicts: adoptPlan.conflicts,
         adopt_skipped: adoptPlan.skipped,
         ignored_skills: cfg.ignoredSkills ?? [],

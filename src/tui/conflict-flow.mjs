@@ -7,6 +7,7 @@ import { runDiff } from '../commands/inspect.mjs';
 import { runSync } from '../commands/sync.mjs';
 import { loadApplied, loadConfig } from '../core/config.mjs';
 import { collectConflicts, resolveConflictById, validateTextResolution } from '../core/conflicts.mjs';
+import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import { currentBranch, getRemoteUrl, mergeInProgress, runGit } from '../core/git.mjs';
 import { callout, icon, section, style, truncateVisible } from '../core/ui.mjs';
 import {
@@ -357,8 +358,18 @@ async function editWithExternalEditor(io, initialText, {
   return { ok: true, text: fileText ?? '' };
 }
 
+function isReadOnlyMode(ctx, cfg = loadConfig()) {
+  return cfg?.syncMode === 'read-only' || Boolean(ctx?.syncDeps?.pullOnly);
+}
+
 function resolveWithStrategy(ctx, entry, strategyRaw, extra = {}) {
   const freshCfg = loadConfig();
+  if (isReadOnlyMode(ctx, freshCfg) && (entry.conflict.kind === 'git-merge' || strategyRaw !== 'repo')) {
+    throw new AgearError(
+      'Read-only mode cannot write conflict resolutions back into the sync repo. Use the repo version or switch to read-write mode.',
+      { exitCode: EXIT_CODES.ACTION_REQUIRED, code: 'READ_ONLY_MODE' },
+    );
+  }
   const freshLedger = loadApplied();
   return resolveConflictById(freshCfg, freshLedger, entry.conflict.id, strategyRaw, {
     snapshot: entry.conflict,
@@ -760,13 +771,16 @@ async function resolveDeleteModifyEntry(ctx, entry) {
 async function resolveProjectionEntry(ctx, entry) {
   const conflict = entry.conflict;
   let statusBanner = '';
-  const merging = mergeInProgress(loadConfig().repoPath);
+  const cfg = loadConfig();
+  const merging = mergeInProgress(cfg.repoPath);
+  const readOnly = isReadOnlyMode(ctx, cfg);
   const kindLine = conflict.kind === 'skill-unmanaged'
     ? `Unmanaged local skill differs from repo: ${conflict.id}`
     : `Unmanaged local project item differs from repo: ${conflict.id}`;
   const headerLines = [
     `  ${icon.err()} ${t.heading(`${merging ? 'Merge Conflicts' : 'Projection Conflicts'} · ${displayPath(conflict)}`)}`,
     `  ${t.warn('!')} ${t.warn(kindLine)}`,
+    ...(readOnly ? [`  ${t.warn('!')} ${t.warn('Read-only mode: writing local changes back to the sync repo is disabled.')}`] : []),
     ...(conflict.localPaths?.length
       ? [`  ${t.muted(`Local path(s): ${conflict.localPaths.map(shortenHomePath).join(', ')}`)}`]
       : []),
@@ -774,12 +788,20 @@ async function resolveProjectionEntry(ctx, entry) {
     ...conflictDiffBlock(conflict, hunkCalloutLimit(ctx.io, 10)).map(line => `  ${line}`),
   ];
   const items = [
-    {
-      value: 'local',
-      label: '[1] Keep local (this machine)',
-      description: 'Keep the local copy and write it into the sync repo.',
-      safetyNote: 'Scans for secrets and conflict markers before applying.',
-    },
+    readOnly
+      ? {
+          value: 'local',
+          label: '[1] Keep local (disabled in read-only mode)',
+          disabled: true,
+          description: 'Disabled in read-only / --pull-only mode so the sync repo stays clean for future read-only syncs.',
+          safetyNote: 'Cannot write back into the sync repo while in read-only mode.',
+        }
+      : {
+          value: 'local',
+          label: '[1] Keep local (this machine)',
+          description: 'Keep the local copy and write it into the sync repo.',
+          safetyNote: 'Scans for secrets and conflict markers before applying.',
+        },
     {
       value: 'repo',
       label: '[2] Use repo version (GitHub)',
@@ -787,19 +809,29 @@ async function resolveProjectionEntry(ctx, entry) {
       safetyNote: 'Removes the differing local copy and re-projects it.',
     },
   ];
+  const hotkeys = readOnly
+    ? { 2: 'repo', r: 'repo' }
+    : { 1: 'local', 2: 'repo', l: 'local', r: 'repo' };
+  const footerHint = readOnly
+    ? 'read-only: repo only · ↑/↓ Move · Enter Select · 2 Shortcut · Esc Back to conflicts'
+    : '↑/↓ Move · Enter Select · 1/2 Shortcut · Esc Back to conflicts';
 
   while (true) {
     const pick = await selectMenu({
       headerLines,
       items,
       statusBanner,
-      footerHint: '↑/↓ Move · Enter Select · 1/2 Shortcut · Esc Back to conflicts',
-      hotkeys: { 1: 'local', 2: 'repo', l: 'local', r: 'repo' },
+      footerHint,
+      hotkeys,
       io: ctx.io,
     });
     statusBanner = '';
     if (pick.type === 'quit') return { status: 'quit' };
     if (pick.type === 'cancel' || pick.type !== 'select') return { status: 'cancelled' };
+    if (readOnly && pick.value === 'local') {
+      statusBanner = `${icon.warn()} ${t.warn('Read-only mode cannot write local changes back into the sync repo.')}`;
+      continue;
+    }
 
     try {
       resolveWithStrategy(ctx, entry, pick.value === 'local' ? 'local' : 'repo');
@@ -811,6 +843,31 @@ async function resolveProjectionEntry(ctx, entry) {
       statusBanner = `${icon.err()} ${t.err(formatResolutionError(err))}`;
     }
   }
+}
+
+async function resolveReadOnlyGitEntry(ctx, entry) {
+  const conflict = entry.conflict;
+  const headerLines = [
+    `  ${icon.err()} ${t.heading(`Merge Conflicts · ${displayPath(conflict)}`)}`,
+    `  ${t.warn('!')} ${t.warn('Read-only mode cannot resolve, stage, or commit Git merge conflicts.')}`,
+    `  ${t.muted('Abort the paused merge with `agear sync --abort` or switch to read-write mode.')}`,
+    '',
+    ...conflictDiffBlock(conflict, hunkCalloutLimit(ctx.io, 10)).map(line => `  ${line}`),
+  ];
+  const pick = await selectMenu({
+    headerLines,
+    items: [{
+      value: 'back',
+      label: 'Back to conflicts',
+      mode: 'read-only',
+      description: 'Return without modifying the sync repository.',
+      safetyNote: 'Makes no changes.',
+    }],
+    footerHint: 'read-only · Enter Select · Esc Back to conflicts',
+    io: ctx.io,
+  });
+  if (pick.type === 'quit') return { status: 'quit' };
+  return { status: 'cancelled' };
 }
 
 async function resolveUnsupportedEntry(ctx, entry) {
@@ -844,6 +901,9 @@ function resolveEntry(ctx, entry) {
     return Promise.resolve({ status: 'cancelled' });
   }
   if (conflict.kind === 'git-merge') {
+    if (isReadOnlyMode(ctx)) {
+      return resolveReadOnlyGitEntry(ctx, entry);
+    }
     if (['deleted-locally', 'deleted-remotely', 'both-deleted'].includes(conflict.subkind)) {
       return resolveDeleteModifyEntry(ctx, entry);
     }
@@ -903,6 +963,13 @@ async function finishFlow(ctx) {
   const viewerCols = Math.max(24, Math.min((io?.columns || 80) - 4, 140));
 
   if (merging) {
+    if (isReadOnlyMode(ctx, cfg)) {
+      return {
+        action: 'back',
+        exitCode: EXIT_CODES.ACTION_REQUIRED,
+        text: 'Read-only mode cannot commit or push a merge.',
+      };
+    }
     const syncOpts = { columns: viewerCols, ...ctx.envOpts, ...ctx.syncDeps };
     const res = await runTuiTask({
       io,
@@ -998,6 +1065,7 @@ export async function runConflictResolver({
   try {
     while (true) {
       const cfg = loadConfig();
+      const readOnly = isReadOnlyMode(ctx, cfg);
       const merging = mergeInProgress(cfg.repoPath);
       const remoteName = cfg.remote || 'origin';
       const branch = currentBranch(cfg.repoPath) || 'main';
@@ -1006,7 +1074,7 @@ export async function runConflictResolver({
       const allStaged = remainingEntries.length === 0;
 
       const headerLines = [];
-      if (allStaged) {
+      if (allStaged && !(merging && readOnly)) {
         headerLines.push(merging
           ? `  ${t.ok('✓')} ${t.heading(`Merge Conflicts Resolved (${resolvedCount}/${entries.length} staged)`)}`
           : `  ${t.ok('✓')} ${t.heading(`Projection Conflicts Resolved (${resolvedCount}/${entries.length} applied)`)}`);
@@ -1051,7 +1119,7 @@ export async function runConflictResolver({
       const finishLabel = merging
         ? (canPush ? `Commit merge & push to ${remoteName}/${branch}` : 'Commit merge (local only)')
         : 'Apply projections';
-      if (allStaged) {
+      if (allStaged && !(merging && readOnly)) {
         items.push({ separator: merging ? 'Finish sync' : 'Finish apply' });
         finishItemIndex = items.length;
         items.push({

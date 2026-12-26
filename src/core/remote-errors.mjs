@@ -2,11 +2,11 @@ import { AgearError, EXIT_CODES } from './errors.mjs';
 import { extractGitHubOwnerRepo, redactGitCredentials } from './git.mjs';
 
 const BRANCH_PROTECTION_RE = /\bGH006\b|protected branch|required pull request|required status check|Changes must be made through a pull request|\bGH013\b|repository rule violations/iu;
-const NETWORK_ERROR_RE = /timed out|ETIMEDOUT|Could not resolve host|Failed to connect|Connection refused|Connection closed|Connection reset|Network is unreachable|Temporary failure in name resolution|SSL certificate problem/iu;
-const AUTH_ERROR_RE = /returned error:\s*401\b|HTTP(?:\/\d(?:\.\d)?)?\s+401\b|Authentication failed|Bad credentials|Invalid username or (?:password|token)|Password authentication is not supported|could not read Username|could not read Password|terminal prompts disabled|Permission denied\s*\([^)]*publickey|Logon failed/iu;
+const NETWORK_ERROR_RE = /timed out|ETIMEDOUT|Could not resolve host|Failed to connect|Connection refused|Connection closed|Connection reset|Network is unreachable|No route to host|Broken pipe|kex_exchange_identification|Temporary failure in name resolution|SSL certificate problem/iu;
+const AUTH_ERROR_RE = /returned error:\s*401\b|HTTP(?:\/\d(?:\.\d)?)?\s+401\b|Authentication failed|Bad credentials|Invalid username or (?:password|token)|Password authentication is not supported|could not read Username|could not read Password|terminal prompts disabled|Permission denied\s*\([^)]*publickey|Host key verification failed|Logon failed/iu;
 const PUSH_FORBIDDEN_RE = /returned error:\s*403\b|HTTP(?:\/\d(?:\.\d)?)?\s+403\b|Permission to .* denied|Permission denied|Write access to repository not granted|You are not allowed to push|insufficient permission|\b403\b.*(?:Forbidden|denied|access)/iu;
 const FETCH_FORBIDDEN_RE = /returned error:\s*403\b|HTTP(?:\/\d(?:\.\d)?)?\s+403\b|\b403\b.*(?:Forbidden|denied|access|unable to access)|Access denied|Permission to .* denied|Permission denied|You do not have permission/iu;
-const NOT_FOUND_RE = /returned error:\s*404\b|HTTP(?:\/\d(?:\.\d)?)?\s+404\b|Repository not found|repository .* not found|Could not read from remote repository/iu;
+const NOT_FOUND_RE = /returned error:\s*404\b|HTTP(?:\/\d(?:\.\d)?)?\s+404\b|Repository not found|repository .* not found/iu;
 
 function makeAuthError({ safeRemote, rawStderr, baseDetails, syncMode, pullOnly }) {
   return new AgearError(

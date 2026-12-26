@@ -419,13 +419,19 @@ function formatConflictPauseResult(cfg, conflicts, logLines, {
   dupText = '',
 } = {}) {
   const serialized = serializeGitConflicts(conflicts);
-  const nextActions = [
-    ...serialized.map(c => ({
-      command: `agear resolve ${c.id} local|repo|-`,
-      reason: `Inspect or resolve ${c.file}`,
-    })),
-    { command: 'agear sync', reason: 'Complete merge, push, and apply once conflicts are resolved' },
-  ];
+  const isReadOnlyPause = syncMode === 'read-only' || pullOnly;
+  const nextActions = isReadOnlyPause
+    ? [
+        { command: 'agear sync --abort', reason: 'Abort paused merge without modifying remote' },
+        { command: 'agear config set syncMode read-write', reason: 'Switch to read-write mode if you intend to resolve and commit' },
+      ]
+    : [
+        ...serialized.map(c => ({
+          command: `agear resolve ${c.id} local|repo|-`,
+          reason: `Inspect or resolve ${c.file}`,
+        })),
+        { command: 'agear sync', reason: 'Complete merge, push, and apply once conflicts are resolved' },
+      ];
 
   if (json) {
     const payload = jsonEnvelope(
@@ -444,6 +450,7 @@ function formatConflictPauseResult(cfg, conflicts, logLines, {
     return {
       text: JSON.stringify(payload, null, 2),
       status: 'conflicts',
+      syncMode,
       conflicts: serialized,
       duplicateWorkspaceSkills,
       exitCode: EXIT_CODES.ACTION_REQUIRED,
@@ -451,6 +458,15 @@ function formatConflictPauseResult(cfg, conflicts, logLines, {
   }
 
   const width = getTerminalWidth();
+  const nextStepLines = isReadOnlyPause
+    ? [
+        'Read-only / --pull-only sync does not resolve or commit merges into the sync repo.',
+        `Run ${style.cmd('agear sync --abort')} to cancel the paused merge, or switch with ${style.cmd('agear config set syncMode read-write')} (and drop ${style.cmd('--pull-only')}) to resolve and commit.`,
+      ]
+    : [
+        `${style.dim('Manual:')}  ${style.cmd(`agear resolve ${serialized[0]?.id ?? '<id>'} local | repo | <file>`)} ${style.dim('(or edit files and run')} ${style.cmd('agear sync')}${style.dim('; cancel with')} ${style.cmd('agear sync --abort')}${style.dim(')')}`,
+        aiPromptLine('Run agear resolve -j, merge the conflicting changes, then run agear sync -j.'),
+      ];
   logLines.push(
     ...formatInlineOrBulletList(
       `${icon.err()} ${style.red(`Unresolved conflicts remain (${serialized.length}):`)}`,
@@ -458,10 +474,7 @@ function formatConflictPauseResult(cfg, conflicts, logLines, {
       { width, limit: 8, inlineMax: 1, bullet: icon.err(), formatItem: c => style.white(c.file) },
     ),
     '',
-    callout('Next steps', [
-      `${style.dim('Manual:')}  ${style.cmd(`agear resolve ${serialized[0]?.id ?? '<id>'} local | repo | <file>`)} ${style.dim('(or edit files and run')} ${style.cmd('agear sync')}${style.dim('; cancel with')} ${style.cmd('agear sync --abort')}${style.dim(')')}`,
-      aiPromptLine('Run agear resolve -j, merge the conflicting changes, then run agear sync -j.'),
-    ], 'warn', { width }),
+    callout('Next steps', nextStepLines, 'warn', { width }),
   );
   if (dupText) {
     logLines.push('', dupText);
@@ -469,6 +482,7 @@ function formatConflictPauseResult(cfg, conflicts, logLines, {
   return {
     text: logLines.join('\n'),
     status: 'conflicts',
+    syncMode,
     conflicts: serialized,
     duplicateWorkspaceSkills,
     exitCode: EXIT_CODES.ACTION_REQUIRED,
@@ -675,6 +689,15 @@ export async function runSync(opts = {}) {
       if (!opts.json && !opts.noApply && applyResult?.text && (pulledChanges || hasApplyActions || hasApplyConflicts)) {
         logLines.push('', applyResult.text);
       }
+      if (!opts.json && hasApplyConflicts) {
+        logLines.push(
+          '',
+          callout('Read-only conflict notice', [
+            'Read-only / --pull-only sync does not write local changes back into the sync repo.',
+            `Run ${style.cmd('agear diff')} to inspect differences, or ${style.cmd('agear resolve <id> repo')} to use the repo version.`,
+          ], 'warn', { width }),
+        );
+      }
       if (!opts.json && dupText) {
         logLines.push('', dupText);
       }
@@ -701,13 +724,14 @@ export async function runSync(opts = {}) {
             code: hasApplyConflicts ? 'CONFLICTS_FOUND' : 'OK',
             warnings: duplicateWarnings,
             nextActions: hasApplyConflicts
-              ? applyConflicts.map(c => ({ command: `agear resolve ${c.id} local|repo|-`, reason: `Resolve ${c.kind} conflict` }))
+              ? applyConflicts.map(c => ({ command: `agear resolve ${c.id} repo`, reason: `Use repo version for ${c.kind} conflict (read-only)` }))
               : [],
           },
         );
         return {
           text: JSON.stringify(payload, null, 2),
           status: hasApplyConflicts ? 'conflicts' : 'synced',
+          syncMode: 'read-only',
           applyResult,
           duplicateWorkspaceSkills,
           exitCode,
@@ -717,6 +741,7 @@ export async function runSync(opts = {}) {
       return {
         text: logLines.join('\n'),
         status: hasApplyConflicts ? 'conflicts' : 'synced',
+        syncMode: 'read-only',
         applyResult,
         duplicateWorkspaceSkills,
         exitCode,

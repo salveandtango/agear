@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { assertWorkspaceInitialized, loadApplied, loadConfig, saveApplied, saveConfig, SUPPORTED_HOSTS } from '../core/config.mjs';
-import { cleanupOrphanFrontmatterSecrets, collectSkillFrontmatterKeyNames, executeEnvProfileRemoval, planEnvProfileRemoval } from '../core/env.mjs';
+import { cleanupOrphanFrontmatterSecrets, collectSkillFrontmatterKeyNames, executeEnvProfileRemoval, loadAllEnvProfiles, planEnvProfileRemoval } from '../core/env.mjs';
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import { directoryHash, isValidId, isValidProjectName } from '../core/safety.mjs';
 import { callout, formatActionTag, icon, style } from '../core/ui.mjs';
@@ -368,7 +368,7 @@ function removeSkill(cfg, id, { dryRun, keepLocal = false, envOpts = {}, platfor
       saveUpstreams(cfg.repoPath, upstreams);
     }
     saveApplied({ ...ledger, skills: nextSkills });
-    if (fmKeys.length > 0) {
+    if (!keepLocal && fmKeys.length > 0) {
       cleanupOrphanFrontmatterSecrets(cfg.repoPath, fmKeys, envOpts);
     }
   }
@@ -792,7 +792,7 @@ function removeProjectSkill(cfg, projectName, id, { dryRun, keepLocal = false, e
         },
       },
     });
-    if (fmKeys.length > 0) {
+    if (!keepLocal && fmKeys.length > 0) {
       cleanupOrphanFrontmatterSecrets(cfg.repoPath, fmKeys, envOpts);
     }
   }
@@ -866,6 +866,9 @@ function removeProjectSkill(cfg, projectName, id, { dryRun, keepLocal = false, e
 export function removeWholeProject(cfg, projectName, { dryRun = false, envOpts = {}, platform = process.platform } = {}) {
   if (!isValidProjectName(projectName)) {
     throw new Error(`Invalid project name "${projectName}". Use letters, digits, dots, hyphens, or underscores.`);
+  }
+  if (cfg.syncMode === 'read-only') {
+    throw createReadOnlyRemoveError([`project/${projectName}`]);
   }
   const repoProjectDir = join(cfg.repoPath, 'projects', projectName);
   const existsInRepo = Boolean(safeLstat(repoProjectDir));
@@ -1099,6 +1102,47 @@ function targetKey(t) {
   return `extension:${t.host}/${t.id}`;
 }
 
+function targetLabel(t) {
+  if (t.kind === 'skill') return `skill/${t.id}`;
+  if (t.kind === 'project-skill') return `project/${t.project}/${t.id}`;
+  if (t.kind === 'whole-project') return `project/${t.project}`;
+  if (t.kind === 'env') return `env/${t.id}`;
+  return `extension/${t.host}/${t.id}`;
+}
+
+function targetModifiesSyncRepo(cfg, target, opts = {}) {
+  if (target.kind === 'env') {
+    const preferredScope = opts.project ? `project/${opts.project}` : null;
+    const resolved = loadAllEnvProfiles(cfg.repoPath).resolve(target.id, preferredScope);
+    return Boolean(resolved && !resolved.fromFrontmatter);
+  }
+  return true;
+}
+
+function createReadOnlyRemoveError(targetLabels) {
+  const joined = targetLabels.join(', ');
+  return new AgearError(
+    [
+      `Cannot remove ${joined} while this machine is in read-only sync mode.`,
+      '  Removing managed items modifies tracked files in the sync repo, which would block future `agear sync` runs with READ_ONLY_LOCAL_CHANGES.',
+      '  Next:',
+      '    1. To detach this machine and keep standalone local skill copies: agear eject --restore-copies',
+      '    2. To intentionally modify the shared sync repo: agear config set syncMode read-write',
+    ].join('\n'),
+    {
+      exitCode: EXIT_CODES.ACTION_REQUIRED,
+      code: 'READ_ONLY_MODE',
+      suppressPrefix: true,
+      syncMode: 'read-only',
+      details: { targets: targetLabels },
+      nextActions: [
+        { command: 'agear eject --restore-copies', reason: 'Detach this machine and keep standalone local skill copies' },
+        { command: 'agear config set syncMode read-write', reason: 'Switch to read-write mode before modifying the shared sync repo' },
+      ],
+    },
+  );
+}
+
 /**
  * Remove one or more managed skills, project skills, host extensions, or env profiles from the sync repo,
  * upstreams.json, local targets / host registrations / secrets.env, and applied ledger.
@@ -1121,6 +1165,13 @@ export function runRemove(args, opts = {}) {
     if (!seen.has(key)) {
       seen.add(key);
       targets.push(t);
+    }
+  }
+
+  if (cfg.syncMode === 'read-only') {
+    const repoMutatingTargets = targets.filter(t => targetModifiesSyncRepo(cfg, t, opts));
+    if (repoMutatingTargets.length > 0) {
+      throw createReadOnlyRemoveError(repoMutatingTargets.map(targetLabel));
     }
   }
 
