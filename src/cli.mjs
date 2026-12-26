@@ -592,7 +592,7 @@ Options:
   'self-update': `Usage: agear self-update (alias: agear upgrade) [options]
 
 Check for and install the latest version of the agear CLI itself
-(via \`npm install -g agear@latest\` for npm installs, or git pull + reinstall for Git checkouts).
+(via \`npm install -g @salveandtango/agear@latest\` for npm installs, or git pull + reinstall for Git checkouts).
 
 Options:
   --check                   Check for available update without installing

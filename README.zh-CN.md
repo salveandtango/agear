@@ -23,6 +23,8 @@ npx @salveandtango/agear --help
 npx @salveandtango/agear doctor
 ```
 
+已有安装可随时运行 `agear upgrade`（别名：`agear self-update`）升级。
+
 <p align="center">
   <img src="https://agear.cc/media/readme-tui-demo.gif" alt="Agear CLI 演示：8 款工具同步投影、TUI 逐块冲突解决与提交前密钥拦截" width="920" />
 </p>
@@ -126,8 +128,8 @@ agear sync                    # 纳入、确认、同步并应用
 | `agear resolve [<id> [local\|repo\|<file>\|-]]` | 在 TTY 下不带参数运行时打开交互式冲突解决器；传入 `<id>` 或 `-j` 则以非交互方式查看并解决冲突 |
 | `agear add <url \| owner/repo \| path \| agear>` | 从 Git、`npx skills add ...` 命令或本地目录添加技能；或安装内置 companion skill |
 | `agear update [--check \| --sync \| --force] [id...]` | 检查或拉取上游更新；默认保护本地修改，`--force` 才会覆盖 |
-| `agear list [skills\|extensions\|projects] [query]` | 列出或过滤受管条目（也可用 `search` / `find`） |
-| `agear remove [skill\|extension\|project\|env] <id>` | 从仓库、上游记录、本机宿主或 `secrets.env` 中彻底移除 |
+| `agear list [skills\|extensions\|projects] [query]` | 列出或过滤受管条目（也可用 `agear search` / `agear find`） |
+| `agear remove [skill\|extension\|project\|env] <id>` | 从仓库、上游记录、本机宿主或 `secrets.env` 中彻底移除（别名：`agear rm`） |
 | `agear import skills\|extension ...` | 高级用法：把任意目录中的本地技能或宿主扩展复制进仓库 |
 | `agear project [list\|add\|bind\|targets\|import\|rename\|unbind\|remove]` | 管理绑定项目与项目内技能目录 |
 | `agear ignore <id \| project/<name>/<id>>` | 将技能永久保留在本机（配合 `ignore --list`、`unignore`） |

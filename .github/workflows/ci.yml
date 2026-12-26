@@ -7,19 +7,65 @@ on:
     tags:
       - 'v*'
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
 
 jobs:
+  docs-sync:
+    name: docs-sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run deterministic docs, help, skill & npm pack sync checks
+        run: node scripts/check-docs-sync.mjs
+      - name: Enforce docs update when CLI commands or bin change
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          SKIP_DOCS_CHECK: ${{ contains(github.event.pull_request.labels.*.name, 'skip-docs-check') }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify "origin/${BASE_REF}" >/dev/null 2>&1; then
+            git fetch --no-tags --depth=1 origin "${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          fi
+          CHANGED_FILES="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
+          echo "Changed files against origin/${BASE_REF}:"
+          echo "${CHANGED_FILES}"
+          if echo "${CHANGED_FILES}" | grep -Eq '^(src/commands/|bin/)'; then
+            if echo "${CHANGED_FILES}" | grep -Eq '^(README\.md|README\.zh-CN\.md|CHANGELOG\.md)$'; then
+              echo "CLI/bin changes detected and docs/changelog updated."
+            elif [ "${SKIP_DOCS_CHECK}" = "true" ]; then
+              echo "CLI/bin changes detected; skipped via 'skip-docs-check' PR label."
+            else
+              echo "::error::Files under src/commands/ or bin/ changed without updating README.md, README.zh-CN.md, or CHANGELOG.md. Update the docs or add the 'skip-docs-check' label for internal-only refactors."
+              exit 1
+            fi
+          else
+            echo "No src/commands/ or bin/ changes detected."
+          fi
+
   test:
     name: Test (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        node: [20, 22, 24]
+        include:
+          - os: ubuntu-latest
+            node: 20
+          - os: ubuntu-latest
+            node: 24
+          - os: macos-latest
+            node: 22
+          - os: windows-latest
+            node: 22
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

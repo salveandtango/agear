@@ -6,12 +6,14 @@ import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCli } from '../src/cli.mjs';
+import { prepareNpmSpawn, resolveNpmBinPath, runSelfUpdate } from '../src/commands/self-update.mjs';
 import { runGit } from '../src/core/git.mjs';
 import { stripAnsi } from '../src/core/ui.mjs';
+import { resolveRealGit } from './_helpers/platform.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_PATH = join(ROOT, 'bin', 'agear.mjs');
-const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+const REAL_GIT = resolveRealGit();
 
 function withIsolatedEnv(t, overrides) {
   const keys = [
@@ -910,4 +912,94 @@ test('agear doctor reports all applicable bound-project issues across mixed seve
   assert.match(conflictProjCheck.detail, /BetaProj\/AGENTS\.md/);
   assert.match(conflictProjCheck.fix, /agear apply --dry-run/);
   assert.match(conflictProjCheck.fix, /agear sync/);
+});
+
+test('self-update resolves Windows npm.cmd shims via PATHEXT/AGEAR_NPM_BIN and prepares cmd.exe spawn cleanly', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-win-npm-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const binDir = join(root, 'npm bin with spaces');
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(binDir, 'npm'), '#!/bin/sh\necho posix\n', 'utf8');
+  const npmCmd = join(binDir, 'npm.cmd');
+  writeFileSync(npmCmd, '@echo off\r\nif "%1"=="view" echo 0.1.5\r\nexit /b 0\r\n', 'utf8');
+
+  // 1. Prefers npm.cmd over extensionless POSIX npm shim on win32
+  const winEnv = { PATH: binDir, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+  assert.equal(resolveNpmBinPath({ env: winEnv, platform: 'win32' }), npmCmd);
+
+  // 2. Honors PATHEXT priority (.EXE before .CMD)
+  const exeDir = join(root, 'exe-first');
+  mkdirSync(exeDir, { recursive: true });
+  const npmExe = join(exeDir, 'npm.exe');
+  writeFileSync(npmExe, 'stub', 'utf8');
+  writeFileSync(join(exeDir, 'npm.cmd'), '@echo off\r\n', 'utf8');
+  assert.equal(
+    resolveNpmBinPath({ env: { PATH: exeDir, PATHEXT: '.EXE;.CMD' }, platform: 'win32' }),
+    npmExe,
+  );
+  const exeSpec = prepareNpmSpawn(['view', '@salveandtango/agear', 'version'], {
+    env: { PATH: exeDir, PATHEXT: '.EXE;.CMD' },
+    platform: 'win32',
+  });
+  assert.equal(exeSpec.isCmdShim, false);
+  assert.equal(exeSpec.command, npmExe);
+  assert.deepEqual(exeSpec.options, {});
+
+  // 3. Honors AGEAR_NPM_BIN (explicit .cmd path and extensionless path where .cmd exists)
+  const customDir = join(root, 'custom bin');
+  mkdirSync(customDir, { recursive: true });
+  const customCmd = join(customDir, 'my-npm.cmd');
+  writeFileSync(customCmd, '@echo off\r\n', 'utf8');
+  assert.equal(
+    resolveNpmBinPath({ env: { AGEAR_NPM_BIN: customCmd, PATH: '' }, platform: 'win32' }),
+    customCmd,
+  );
+  assert.equal(
+    resolveNpmBinPath({ env: { AGEAR_NPM_BIN: join(customDir, 'my-npm'), PATH: '' }, platform: 'win32' }),
+    customCmd,
+  );
+
+  // 4. Falls back to npm.cmd when bare npm is absent from PATH on win32
+  assert.equal(
+    resolveNpmBinPath({ env: { PATH: join(root, 'empty-path'), PATHEXT: '.CMD' }, platform: 'win32' }),
+    'npm.cmd',
+  );
+
+  // 5. prepareNpmSpawn wraps .cmd via cmd.exe /d /s /c with windowsVerbatimArguments
+  const cmdSpec = prepareNpmSpawn(['view', '@salveandtango/agear', 'version'], {
+    env: { ...winEnv, ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+    platform: 'win32',
+  });
+  assert.equal(cmdSpec.isCmdShim, true);
+  assert.equal(cmdSpec.command, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(cmdSpec.args[0], '/d');
+  assert.equal(cmdSpec.args[1], '/s');
+  assert.equal(cmdSpec.args[2], '/c');
+  assert.ok(cmdSpec.args[3].includes(npmCmd));
+  assert.equal(cmdSpec.options.windowsVerbatimArguments, true);
+
+  // 6. POSIX leaves bare npm untouched without cmd.exe
+  const posixSpec = prepareNpmSpawn(['view', '@salveandtango/agear', 'version'], {
+    env: { PATH: binDir },
+    platform: 'linux',
+  });
+  assert.equal(posixSpec.isCmdShim, false);
+  assert.equal(posixSpec.command, 'npm');
+
+  // 7. On live Windows runner, execute runSelfUpdate without opts.runner against real npm.cmd
+  if (process.platform === 'win32') {
+    const installRoot = join(root, 'npm-install');
+    mkdirSync(installRoot, { recursive: true });
+    writeFileSync(join(installRoot, 'package.json'), JSON.stringify({ name: '@salveandtango/agear', version: '0.1.5' }));
+    const res = await runSelfUpdate({
+      installRoot,
+      check: true,
+      json: true,
+      env: { ...process.env, PATH: binDir, PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+    });
+    assert.equal(res.mode, 'npm');
+    assert.equal(res.status, 'up-to-date');
+    assert.equal(res.latestVersion, '0.1.5');
+  }
 });

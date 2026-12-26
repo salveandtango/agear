@@ -8,9 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { runCli, runCliResult } from '../src/cli.mjs';
 import { loadConfig } from '../src/core/config.mjs';
 import { runGit } from '../src/core/git.mjs';
+import { resolveRealGit } from './_helpers/platform.mjs';
 
 const BIN_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agear.mjs');
-const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+const REAL_GIT = resolveRealGit();
 
 function makeMachineEnv(home, extra = {}) {
   return {

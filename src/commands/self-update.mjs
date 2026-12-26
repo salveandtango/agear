@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SCHEMA_VERSION } from '../core/errors.mjs';
+import { prepareCommandSpawn, resolveBinPath } from '../core/exec.mjs';
 import { runGitAsync, validateGitRefName, validateGitRemoteName } from '../core/git.mjs';
 import { compareSemver, parseSemver } from '../core/semver.mjs';
 import { callout, createProgress, icon, style } from '../core/ui.mjs';
@@ -22,18 +23,38 @@ function readPackageMeta(rootDir) {
 
 export { compareSemver };
 
+export function resolveNpmBinPath({ env = process.env, platform = process.platform } = {}) {
+  const raw = (env && 'AGEAR_NPM_BIN' in env) ? (env.AGEAR_NPM_BIN || 'npm') : (process.env.AGEAR_NPM_BIN || 'npm');
+  return resolveBinPath(raw, {
+    env: env ?? process.env,
+    platform,
+    fallbackWinExt: raw === 'npm' ? '.cmd' : null,
+  });
+}
+
+export function prepareNpmSpawn(args, { env = process.env, platform = process.platform } = {}) {
+  const raw = (env && 'AGEAR_NPM_BIN' in env) ? (env.AGEAR_NPM_BIN || 'npm') : (process.env.AGEAR_NPM_BIN || 'npm');
+  return prepareCommandSpawn(raw, args, {
+    env: env ?? process.env,
+    platform,
+    fallbackWinExt: raw === 'npm' ? '.cmd' : null,
+  });
+}
+
 function spawnNpmAsync(args, { cwd, env } = {}) {
-  const npmBin = env?.AGEAR_NPM_BIN || process.env.AGEAR_NPM_BIN || 'npm';
+  const effectiveEnv = env ?? process.env;
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false;
     const stdoutChunks = [];
     const stderrChunks = [];
     let child;
     try {
-      child = spawn(npmBin, args, {
+      const spawnSpec = prepareNpmSpawn(args, { env: effectiveEnv });
+      child = spawn(spawnSpec.command, spawnSpec.args, {
         cwd,
-        env: env ?? process.env,
+        env: effectiveEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
+        ...spawnSpec.options,
       });
     } catch (error) {
       rejectPromise(new Error(`npm failed to start: ${error.message}`));
@@ -331,7 +352,7 @@ async function selfUpdateGit({ installRoot, pkgName, currentVersion, check, json
 export async function runSelfUpdate(opts = {}) {
   const installRoot = resolve(opts.installRoot ?? DEFAULT_INSTALL_ROOT);
   const pkgMeta = readPackageMeta(installRoot) ?? readPackageMeta(DEFAULT_INSTALL_ROOT);
-  const pkgName = pkgMeta?.name || 'agear';
+  const pkgName = pkgMeta?.name || '@salveandtango/agear';
   const currentVersion = String(opts.currentVersion ?? pkgMeta?.version ?? '0.0.0').replace(/^v/i, '');
   const isGitCheckout = existsSync(join(installRoot, '.git'));
   const check = Boolean(opts.check);

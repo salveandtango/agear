@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, join, sep } from 'node:path';
+import { prepareCommandSpawn, resolveBinPath } from '../core/exec.mjs';
 import { directoryHash, IGNORED_DIR_NAMES, isValidExtensionId, isValidId } from '../core/safety.mjs';
 
 export function resolveHostBin(host) {
@@ -23,47 +24,7 @@ export function resolveHostBin(host) {
 
 /** Resolve the actual executable path for a host CLI, handling Windows .cmd/.bat/.exe shims. */
 export function resolveHostBinPath(host, { env = process.env, platform = process.platform } = {}) {
-  const bin = resolveHostBin(host);
-  if (platform !== 'win32') return bin;
-
-  // If it's already a full path, use it
-  if (bin.includes('\\') || bin.includes('/')) return bin;
-
-  // On Windows, try to find the actual executable in PATH
-  const pathEnv = env.PATH || env.Path || env.path || '';
-  const pathSep = platform === 'win32' ? ';' : delimiter;
-  const pathext = (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
-
-  for (const dir of pathEnv.split(pathSep)) {
-    if (!dir) continue;
-    // Check if bin already has an extension
-    const binHasExt = /\.[A-Z]+$/i.test(bin);
-    if (binHasExt) {
-      // Try the exact name first
-      const candidate = join(dir, bin);
-      try {
-        if (existsSync(candidate) && statSync(candidate).isFile()) {
-          return candidate;
-        }
-      } catch {}
-    } else {
-      // Try PATHEXT extensions (both cases)
-      for (const ext of pathext) {
-        const extLower = ext.toLowerCase();
-        const candidates = [bin + ext, bin + extLower];
-        for (const candidateName of candidates) {
-          const candidate = join(dir, candidateName);
-          try {
-            if (existsSync(candidate) && statSync(candidate).isFile()) {
-              return candidate;
-            }
-          } catch {}
-        }
-      }
-    }
-  }
-
-  return bin;
+  return resolveBinPath(resolveHostBin(host), { env, platform });
 }
 
 function isExecutableFile(candidate, platform = process.platform) {
@@ -98,21 +59,20 @@ export function isHostCliAvailable(host) {
 }
 
 export function execHostCli(host, args, { env = process.env, timeout = 30_000 } = {}) {
-  const bin = resolveHostBinPath(host, { env });
-  const isCmdShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
-  const res = spawnSync(bin, args, {
+  const spawnSpec = prepareCommandSpawn(resolveHostBin(host), args, { env });
+  const res = spawnSync(spawnSpec.command, spawnSpec.args, {
     encoding: 'utf8',
     timeout,
     maxBuffer: 8 * 1024 * 1024,
     env,
-    shell: isCmdShim,
+    ...spawnSpec.options,
   });
   if (res.error) {
-    throw new Error(`${bin} failed to start: ${res.error.message}`);
+    throw new Error(`${spawnSpec.resolvedBin} failed to start: ${res.error.message}`);
   }
   if (res.status !== 0) {
     const detail = (res.stderr || res.stdout || '').trim().slice(-500);
-    throw new Error(`${bin} ${args.join(' ')} failed (exit ${res.status})${detail ? `: ${detail}` : ''}`);
+    throw new Error(`${spawnSpec.resolvedBin} ${args.join(' ')} failed (exit ${res.status})${detail ? `: ${detail}` : ''}`);
   }
   return res.stdout;
 }

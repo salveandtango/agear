@@ -1,6 +1,7 @@
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { prepareCommandSpawn } from './exec.mjs';
 
 const REMOTE_URL_PATTERNS = [
   /^https?:\/\/[^\s/$.?#].[^\s]*$/iu,
@@ -208,40 +209,50 @@ function buildGhAuthEnv(env = process.env) {
 
 /** Check whether `gh` is installed and has an active authenticated session. */
 export function isGhAuthenticated({ ghBin, env = process.env } = {}) {
+  const childEnv = buildGhAuthEnv(env);
   const bin = ghBin || resolveGhBin(env);
-  const res = spawnSync(bin, ['auth', 'status'], {
+  const spec = prepareCommandSpawn(bin, ['auth', 'status'], { env: childEnv });
+  const res = spawnSync(spec.command, spec.args, {
     input: '',
     encoding: 'utf8',
     timeout: 10_000,
-    env: buildGhAuthEnv(env),
+    env: childEnv,
+    ...spec.options,
   });
   return !res.error && res.status === 0;
 }
 
 /** Check whether the `gh` CLI executable is installed (regardless of auth status). */
 export function isGhInstalled({ ghBin, env = process.env } = {}) {
+  const childEnv = buildGhAuthEnv(env);
   const bin = ghBin || resolveGhBin(env);
-  const res = spawnSync(bin, ['--version'], {
+  const spec = prepareCommandSpawn(bin, ['--version'], { env: childEnv });
+  const res = spawnSync(spec.command, spec.args, {
     input: '',
     encoding: 'utf8',
     timeout: 5_000,
-    env: buildGhAuthEnv(env),
+    env: childEnv,
+    ...spec.options,
   });
   return !res.error && res.status === 0;
 }
 
 /** Run interactive `gh auth login` (HTTPS web flow) inherited on the user's TTY. Returns true on exit 0. */
 export function runGhAuthLogin({ ghBin, env = process.env } = {}) {
+  const childEnv = { ...process.env, ...env };
   const bin = ghBin || resolveGhBin(env);
-  const res = spawnSync(bin, ['auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web'], {
+  const spec = prepareCommandSpawn(bin, ['auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web'], { env: childEnv });
+  const res = spawnSync(spec.command, spec.args, {
     stdio: 'inherit',
-    env: { ...process.env, ...env },
+    env: childEnv,
+    ...spec.options,
   });
   return !res.error && res.status === 0;
 }
 
 /** Non-blocking check whether `gh` is installed and has an active authenticated session. */
 export function isGhAuthenticatedAsync({ ghBin, env = process.env } = {}) {
+  const childEnv = buildGhAuthEnv(env);
   const bin = ghBin || resolveGhBin(env);
   return new Promise(resolve => {
     let settled = false;
@@ -256,9 +267,11 @@ export function isGhAuthenticatedAsync({ ghBin, env = process.env } = {}) {
 
     let child;
     try {
-      child = spawn(bin, ['auth', 'status'], {
+      const spec = prepareCommandSpawn(bin, ['auth', 'status'], { env: childEnv });
+      child = spawn(spec.command, spec.args, {
         stdio: 'ignore',
-        env: buildGhAuthEnv(env),
+        env: childEnv,
+        ...spec.options,
       });
     } catch {
       finish(false);
@@ -516,13 +529,15 @@ export function runGit(args, { cwd, allowFailure = false, input, timeout = 60_00
     : false;
   const effectiveArgs = applyGhCredentialArgs(args, { network, targetUrl, ghBin, authed });
 
-  const result = spawnSync(gitBin, effectiveArgs, {
+  const spec = prepareCommandSpawn(gitBin, effectiveArgs, { env: childEnv });
+  const result = spawnSync(spec.command, spec.args, {
     cwd,
     input,
     encoding: 'utf8',
     timeout,
     maxBuffer: 32 * 1024 * 1024,
     env: childEnv,
+    ...spec.options,
   });
   if (result.error) {
     throw formatGitProcessError(result.error, args, timeout);
@@ -565,10 +580,12 @@ export async function runGitAsync(args, { cwd, allowFailure = false, input, time
       clearTimeout(killTimer);
     };
 
-    const child = spawn(gitBin, effectiveArgs, {
+    const spec = prepareCommandSpawn(gitBin, effectiveArgs, { env: childEnv });
+    const child = spawn(spec.command, spec.args, {
       cwd,
       env: childEnv,
       stdio: [input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      ...spec.options,
     });
 
     child.stdout.on('data', chunk => stdoutChunks.push(chunk));
@@ -638,8 +655,13 @@ export async function runGitAsync(args, { cwd, allowFailure = false, input, time
 export function checkGitInstalled(env = process.env) {
   try {
     const childEnv = buildGitChildEnv(env);
-    execFileSync(resolveGitBin(childEnv), ['--version'], { stdio: 'ignore', env: childEnv });
-    return true;
+    const spec = prepareCommandSpawn(resolveGitBin(childEnv), ['--version'], { env: childEnv });
+    const res = spawnSync(spec.command, spec.args, {
+      stdio: 'ignore',
+      env: childEnv,
+      ...spec.options,
+    });
+    return !res.error && res.status === 0;
   } catch {
     return false;
   }
@@ -943,11 +965,13 @@ export function listUnpushedPaths(dir, remote = 'origin', branch = 'main', { env
 export function readGitBlob(dir, spec, { env } = {}) {
   const childEnv = buildGitChildEnv(env);
   const gitBin = resolveGitBin(childEnv);
-  const res = spawnSync(gitBin, ['show', spec], {
+  const cmdSpec = prepareCommandSpawn(gitBin, ['show', spec], { env: childEnv });
+  const res = spawnSync(cmdSpec.command, cmdSpec.args, {
     cwd: dir,
     encoding: null,
     maxBuffer: 32 * 1024 * 1024,
     env: childEnv,
+    ...cmdSpec.options,
   });
   if (res.error || res.status !== 0) return null;
   return res.stdout;

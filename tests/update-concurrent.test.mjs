@@ -8,8 +8,9 @@ import { runCli } from '../src/cli.mjs';
 import { runGit, runGitAsync } from '../src/core/git.mjs';
 import { createProgress } from '../src/core/ui.mjs';
 import { resolveRemoteHeadAsync, shallowCloneAsync } from '../src/core/upstream.mjs';
+import { resolveRealGit } from './_helpers/platform.mjs';
 
-const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+const REAL_GIT = resolveRealGit();
 
 function createMockGh(dir, { authenticated = true, token = 'gho_async_test_token' } = {}) {
   mkdirSync(dir, { recursive: true });

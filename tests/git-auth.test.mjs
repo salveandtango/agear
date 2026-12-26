@@ -7,8 +7,9 @@ import { test } from 'node:test';
 import { runCli } from '../src/cli.mjs';
 import { runGit } from '../src/core/git.mjs';
 import { resolveRemoteHead, shallowClone } from '../src/core/upstream.mjs';
+import { resolveRealGit } from './_helpers/platform.mjs';
 
-const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+const REAL_GIT = resolveRealGit();
 
 function withIsolatedEnv(t, overrides) {
   const keys = new Set([

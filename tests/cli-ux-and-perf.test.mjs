@@ -37,9 +37,10 @@ import { buildDashboardState, renderDashboardHeader } from '../src/tui/dashboard
 import { canUseSyncWorker, executeSyncWithProgress, prepareSyncPreviewTask } from '../src/tui/sync-worker-client.mjs';
 import { createScriptedTuiIO, outputViewer } from '../src/tui/terminal.mjs';
 import { panel } from '../src/tui/theme.mjs';
+import { resolveRealGit } from './_helpers/platform.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+const REAL_GIT = resolveRealGit();
 const ALLOWED_SGR_CODES = new Set(['0', '1', '2', '31', '32', '33', '37']);
 
 function collectSgrCodes(text) {

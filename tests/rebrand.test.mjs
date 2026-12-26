@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { runCli } from '../src/cli.mjs';
 import { configDir, stateDir } from '../src/core/config.mjs';
 import { ALLOW_MARKER, formatSecretFindings, scanBufferForSecrets } from '../src/core/safety.mjs';
+import { runNpmPackSync } from './_helpers/platform.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -63,8 +64,10 @@ test('package.json and bin/agear.mjs expose only agear CLI without legacy alias'
   const binPath = join(ROOT, 'bin', 'agear.mjs');
   assert.equal(existsSync(binPath), true);
   assert.equal(existsSync(join(ROOT, 'bin', 'agent-sync.mjs')), false);
-  const mode = lstatSync(binPath).mode & 0o777;
-  assert.notEqual(mode & 0o111, 0, 'bin/agear.mjs must be executable');
+  if (process.platform !== 'win32') {
+    const mode = lstatSync(binPath).mode & 0o777;
+    assert.notEqual(mode & 0o111, 0, 'bin/agear.mjs must be executable');
+  }
 
   const verRes = spawnSync(process.execPath, [binPath, '--version'], { encoding: 'utf8' });
   assert.equal(verRes.status, 0);
@@ -75,7 +78,7 @@ test('package.json and bin/agear.mjs expose only agear CLI without legacy alias'
   assert.match(errRes.stderr, /agear:/);
   assert.match(errRes.stderr, /agear --help/);
 
-  const packRaw = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: ROOT, encoding: 'utf8' });
+  const packRaw = runNpmPackSync(['pack', '--dry-run', '--json'], { cwd: ROOT });
   const packInfo = JSON.parse(packRaw);
   const packEntry = Array.isArray(packInfo)
     ? (assert.equal(packInfo.length, 1), packInfo[0])

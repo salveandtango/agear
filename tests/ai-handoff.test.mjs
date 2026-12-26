@@ -19,10 +19,11 @@ import { runCli, runCliResult } from '../src/cli.mjs';
 import { loadConfig, saveConfig } from '../src/core/config.mjs';
 import { EXIT_CODES } from '../src/core/errors.mjs';
 import { runGit } from '../src/core/git.mjs';
+import { resolveRealGit } from './_helpers/platform.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BIN_PATH = resolve(HERE, '..', 'bin', 'agear.mjs');
-const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+const REAL_GIT = resolveRealGit();
 
 function makeEnv(home, extra = {}) {
   return {
