@@ -29,7 +29,7 @@ import {
 } from '../core/workspace-skills.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { auditBoundProjects, inspectProjects } from '../hosts/projects.mjs';
-import { auditLocalSkills, inspectSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
+import { auditLocalSkills, findUnenabledSkillTargets, inspectSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 
 function parseNodeMajor(rawVersion) {
   const cleaned = String(rawVersion ?? '').trim().replace(/^v/i, '');
@@ -95,10 +95,9 @@ function formatDoctorText(checks, summary) {
   return lines.join('\n');
 }
 
-function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger = null) {
-  const activeTargets = new Set(cfg?.skillTargets ?? []);
-  const unenabled = knownSkillTargets().filter(k => k.detected && !activeTargets.has(k.path));
+function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger = null, opts = {}) {
   const configuredTargets = cfg?.skillTargets ?? [];
+  const unenabled = findUnenabledSkillTargets(configuredTargets, knownSkillTargets(), { platform: opts?.platform });
   if (unenabled.length > 0) {
     addCheck({
       id: 'skills.targets',
@@ -636,7 +635,7 @@ export function runDoctor(opts = {}) {
       fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
     });
     addHostChecks(addCheck, cfg, null, false);
-    addSkillTargetAndHygieneChecks(addCheck, cfg, false, null);
+    addSkillTargetAndHygieneChecks(addCheck, cfg, false, null, opts);
   } else {
     addWorkspaceAndRemoteChecks(addCheck, cfg, opts);
 
@@ -656,7 +655,7 @@ export function runDoctor(opts = {}) {
     }
 
     addHostChecks(addCheck, cfg, ledger, true);
-    addSkillTargetAndHygieneChecks(addCheck, cfg, true, ledger);
+    addSkillTargetAndHygieneChecks(addCheck, cfg, true, ledger, opts);
     addSkillProjectionCheck(addCheck, cfg, ledger);
     addProjectChecks(addCheck, cfg, ledger, onboarding);
     addEnvChecks(addCheck, cfg, opts);

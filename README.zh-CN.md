@@ -36,7 +36,7 @@ GNU Stow、chezmoi 和手写软链接都是同步普通 dotfiles 与终端配置
 | 需求 | Stow / chezmoi / 手动软链接 | Agear |
 | --- | --- | --- |
 | 普通 dotfiles | 专门为此设计，通常更简单 | 不是通用 dotfiles 管理器 |
-| 多个 Agent 与项目 | 每个链接或模板都需要自己维护 | 识别 Claude Code、Codex、Cursor、OpenCode、OMP、Pi、DSH-TUI 与 OpenClaw 的目录以及绑定项目，自动把技能、扩展和项目文件投影到对应位置 |
+| 多个 Agent 与项目 | 每个链接或模板都需要自己维护 | 识别 Claude Code、Codex、Cursor、OpenCode、OMP、Pi、DSH-TUI、OpenClaw、Cline、GitHub Copilot、Roo Code 与 CodeBuddy 的目录以及绑定项目，自动把技能、扩展和项目文件投影到对应位置 |
 | 上游技能更新 | 依赖你自己的 Git 流程 | 追踪上游提交；本地改过的技能不会被覆盖，而是以 `UPSTREAM_LOCAL_MODIFIED`（退出码 2）跳过，由你决定用 `agear update --force` 还是 `agear upstream pin` |
 | Windows 免管理员 | 链接方式要自己选；原生符号链接可能需要开发者模式或管理员权限 | 用 NTFS junction 投影；链接不可用时回退到由本地账本追踪的受管副本，条件恢复后自动升级回链接 |
 | 本机凭据 | 需要另配 env 文件、模板或密钥管理工具 | 用 `agear env add` 声明变量名，真实值保存在 `~/.config/agear/secrets.env`（`0600`），通过 `agear run --skill` 按技能注入；提交前拦截明文密钥，返回 `SECRET_DETECTED`（退出码 3） |
@@ -164,7 +164,9 @@ agear sync --pull-only                  # 一次性只读拉取并应用（不�
 
 ## 支持的工具
 
-Claude Code、Codex、Cursor、OpenCode、OMP、Pi、DSH-TUI、OpenClaw，以及自定义路径。用 `agear config set tools claude,codex,opencode,cursor,omp,pi,dsh-tui,openclaw` 选一次工具，Agear 会自动推导全局技能目录、项目子目录与扩展宿主。
+Claude Code、Codex、Cursor、OpenCode、OMP、Pi、DSH-TUI、OpenClaw、Cline、GitHub Copilot、Roo Code、CodeBuddy，以及自定义路径。用 `agear config set tools claude,codex,opencode,cursor,omp,pi,dsh-tui,openclaw,cline,copilot,roo,codebuddy` 选一次工具，Agear 会自动推导全局技能目录、项目子目录与扩展宿主。
+
+说明：GitHub Copilot（`~/.copilot/skills`、`.github/skills`）与 Roo Code（`~/.roo/skills`、`.roo/skills`）同样原生兼容读取 `~/.agents/skills` 与 `.agents/skills`，因此既可以使用专属预设，也可以仅启用 `~/.agents/skills` 且不会产生重复冲突（项目级 Copilot 检测仅检查 `.github/skills`，绝不将普通 `.github/` 目录误判为技能目录）。`skillTargets` 仅管理 `SKILL.md` 规范的技能目录，各工具专属的 Rules、Workflows、Instructions 与 Roo `skills-<mode>/` 目录不在本范围内。
 
 ## 链接
 

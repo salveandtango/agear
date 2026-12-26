@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
-import { skillsTargetDir, stateDir } from '../core/config.mjs';
+import { knownSkillTargets, skillsTargetDir, stateDir } from '../core/config.mjs';
 import { formatDirectoryDiff } from '../core/diff.mjs';
 import { assertDirectoryHasNoSecrets, directoryHash, isValidId } from '../core/safety.mjs';
 import { createYielder } from '../core/ui.mjs';
@@ -173,25 +173,35 @@ export function inspectSkillsForTarget(repoDir, targetBase, recordedForTarget = 
   return items;
 }
 
+export function skillTargetPhysicalKey(targetPath, { platform = process.platform } = {}) {
+  const st = safeLstat(targetPath);
+  let physRaw = safeRealpath(targetPath);
+  if (!physRaw) {
+    if (st?.isSymbolicLink()) {
+      try {
+        physRaw = normalizeLinkTarget(readlinkSync(targetPath), targetPath, { platform });
+      } catch {
+        physRaw = resolve(targetPath);
+      }
+    } else {
+      physRaw = resolve(targetPath);
+    }
+  }
+  return pathKey(physRaw, { platform });
+}
+
+export function findUnenabledSkillTargets(activeTargets = [], known = knownSkillTargets(), { platform = process.platform } = {}) {
+  const activeKeys = new Set((activeTargets ?? []).filter(Boolean).map(t => skillTargetPhysicalKey(t, { platform })));
+  return known.filter(k => k.detected && !activeKeys.has(skillTargetPhysicalKey(k.path, { platform })));
+}
+
 export function groupSkillTargets(targets = [skillsTargetDir()], { platform = process.platform } = {}) {
   const seen = new Map();
   const ordered = [];
   for (const t of targets) {
     if (!t) continue;
     const st = safeLstat(t);
-    let physRaw = safeRealpath(t);
-    if (!physRaw) {
-      if (st?.isSymbolicLink()) {
-        try {
-          physRaw = normalizeLinkTarget(readlinkSync(t), t, { platform });
-        } catch {
-          physRaw = resolve(t);
-        }
-      } else {
-        physRaw = resolve(t);
-      }
-    }
-    const key = pathKey(physRaw, { platform });
+    const key = skillTargetPhysicalKey(t, { platform });
     if (!seen.has(key)) {
       seen.set(key, ordered.length);
       ordered.push({ target: t, isSym: Boolean(st?.isSymbolicLink()), aliases: [t] });

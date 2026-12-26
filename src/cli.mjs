@@ -381,7 +381,7 @@ Subcommands:
   list                          List projects in the repo and their local bindings & untracked counts
   add <path>                    Declare a project from one path (root, skill dir, or skill) and import its skills
   bind <name> <local-dir>       Bind <repo>/projects/<name> to a local project directory on this machine
-  targets <name> [dirs]         View or set project skill subdirectories (agents, claude, opencode, cursor, or relative paths)
+  targets <name> [dirs]         View or set project skill subdirectories (agents, claude, opencode, cursor, cline, copilot, roo, codebuddy, or relative paths)
   import <name> [source-dir]    Import local skills from a project's skill dirs into <repo>/projects/<name>/skills/
   rename <old> <new>            Rename a project (repo folder, local binding, upstreams, and ledger)
   unbind <name>                 Remove the local binding for <name> (leaves local files untouched)
@@ -400,8 +400,8 @@ List all projects under <repo>/projects/ and show local bindings, custom skill d
        agear project add .
 
 Declare a project from one pasted path. No questions are asked:
-  - Project root: name = folder name; existing .agents/.claude/.opencode/.cursor skill dirs are detected
-    (none → default .agents/skills).
+  - Project root: name = folder name; existing .agents/.claude/.opencode/.cursor/.cline/.github/.roo/.codebuddy
+    skill dirs are detected (none → default .agents/skills; .github requires .github/skills).
   - Skill directory inside a project (e.g. <root>/.claude/skills or <root>/docs/ai-skills) or a single
     skill folder: the root is inferred (parent of .<tool>/skills, an already-bound project, or the nearest
     folder containing .git) and that directory is registered as a skill dir.
@@ -411,8 +411,8 @@ New skills added later are adopted automatically by \`agear sync\`.
 
 Options:
   --name <name>             Project name in <repo>/projects/ (default: root folder name)
-  --targets <dirs>          Override skill dirs: presets (agents,claude,opencode,cursor), relative subdirs,
-                            or +dir/-dir relative to the inferred list (alias: --skill-dirs)
+  --targets <dirs>          Override skill dirs: presets (agents,claude,opencode,cursor,cline,copilot,roo,codebuddy),
+                            relative subdirs, or +dir/-dir relative to the inferred list (alias: --skill-dirs)
   --no-import               Bind only without importing existing local skills
   --overwrite               Overwrite existing skills of the same name in <repo>/projects/<name>/skills/
   --no-apply                Skip mirroring imported skills back to configured project skill dirs
@@ -425,13 +425,13 @@ Bind <repo>/projects/<name> to <local-dir>. Then run \`agear apply --adopt\` to 
   • projects/<name>/files/**          → <local-dir>/**
 
 Options:
-  --skill-dirs <dirs>       Comma-separated presets (agents,claude,opencode,cursor) or relative subdirs
+  --skill-dirs <dirs>       Comma-separated presets (agents,claude,opencode,cursor,cline,copilot,roo,codebuddy) or relative subdirs
   --import                  Immediately import existing local skills from the bound project
   --overwrite               Overwrite existing repo skills when importing
   --no-apply                Skip projecting immediately after --import
   -h, --help                Show this help`,
 
-  'project targets': `Usage: agear project targets <name> [agents,claude,opencode | +dir/-dir | <rel-dir> | auto]
+  'project targets': `Usage: agear project targets <name> [agents,claude,opencode,cline,copilot,roo,codebuddy | +dir/-dir | <rel-dir> | auto]
 Inspect or customize which subdirectories inside a bound project receive project skills (must remain inside project root).`,
 
   'project import': `Usage: agear project import <name> [source-dir] [--overwrite] [--no-apply]
