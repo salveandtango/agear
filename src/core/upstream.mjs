@@ -5,6 +5,9 @@ import { buildBuiltinSkillMeta, getBuiltinAgearSkill, isBuiltinSkillMeta } from 
 import { stateDir, userHome, writeJsonAtomic } from './config.mjs';
 import { createMemoizedGhAuthCheck, redactGitCredentials, runGit, runGitAsync, stripUrlCredentials, validateGitRefName, validateGitRemoteUrl } from './git.mjs';
 import { directoryHash, IGNORED_DIR_NAMES, isValidId, isValidProjectName } from './safety.mjs';
+import { safeLstat } from '../hosts/common.mjs';
+
+export const MAX_SKILL_LOCK_BYTES = 2 * 1024 * 1024;
 
 function toSafeMapObject(raw) {
   const out = Object.create(null);
@@ -692,7 +695,14 @@ export function projectSkillLockPaths(projectRoot) {
 }
 
 function readStandardSkillLock(lockFilePath, { strict = false } = {}) {
-  if (!lockFilePath || !existsSync(lockFilePath)) return null;
+  if (!lockFilePath) return null;
+  let st;
+  try {
+    st = safeLstat(lockFilePath);
+  } catch {
+    return null;
+  }
+  if (!st || !st.isFile() || st.size > MAX_SKILL_LOCK_BYTES) return null;
   const raw = JSON.parse(readFileSync(lockFilePath, 'utf8'));
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (raw.version !== undefined) {

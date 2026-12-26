@@ -22,7 +22,7 @@ import {
   validateGitRemoteUrl,
 } from '../core/git.mjs';
 import { inspectOnboarding } from '../core/onboarding.mjs';
-import { isValidId } from '../core/safety.mjs';
+import { directoryHash, isValidId } from '../core/safety.mjs';
 import { summarizeSkillsTokenFootprint } from '../core/skill-meta.mjs';
 import { callout, formatSampleList, icon, section, stripControlChars, style } from '../core/ui.mjs';
 import {
@@ -41,6 +41,7 @@ import {
   discoverRepoSkillEntries,
   findUnenabledSkillTargets,
   inspectSkills,
+  normalizeSkillLedger,
   skillTargetPhysicalKey,
   uniqueUntrackedSkills,
 } from '../hosts/skills.mjs';
@@ -131,8 +132,10 @@ function formatSkillsMetadataLines(estimate) {
   return lines;
 }
 
-function collectSkillInventory(cfg, repoInitialized, { platform = process.platform, repoSkills = null } = {}) {
+function collectSkillInventory(cfg, repoInitialized, { platform = process.platform, repoSkills = null, recordedSkills = null } = {}) {
   const configuredTargets = Array.isArray(cfg?.skillTargets) ? cfg.skillTargets.filter(Boolean) : [];
+  const recordedByTarget = recordedSkills ? normalizeSkillLedger(recordedSkills, configuredTargets[0]) : {};
+  const hashCache = new Map();
   const known = knownSkillTargets();
   const configuredKeys = new Set(configuredTargets.map(t => skillTargetPhysicalKey(t, { platform })));
 
@@ -166,6 +169,7 @@ function collectSkillInventory(cfg, repoInitialized, { platform = process.platfo
       byPhysKey.set(cand.key, {
         alias: cand.alias,
         path: cand.path,
+        physKey: cand.key,
         enabled: cand.enabled,
         detected: cand.detected,
         isSym,
@@ -192,6 +196,47 @@ function collectSkillInventory(cfg, repoInitialized, { platform = process.platfo
       instancesById.set(id, rec);
     }
     rec.physKeys.add(physKey);
+  };
+
+  const resolveManagedCopyTarget = (target, name, resolvedDir) => {
+    if (!recordedSkills) return null;
+    const candidates = [];
+    const direct = recordedByTarget?.[target.path]?.[name];
+    if (direct) candidates.push(direct);
+    for (const [recTarget, map] of Object.entries(recordedByTarget ?? {})) {
+      if (!map || typeof map !== 'object' || recTarget === target.path) continue;
+      if (skillTargetPhysicalKey(recTarget, { platform }) === target.physKey && map[name]) {
+        candidates.push(map[name]);
+      }
+    }
+    const copyCandidates = candidates.filter(rec => rec?.mode === 'copy' && typeof rec.target === 'string' && rec.target);
+    if (!copyCandidates.length) return null;
+    let localHash;
+    try {
+      localHash = directoryHash(resolvedDir, { cache: hashCache });
+    } catch {
+      return null;
+    }
+    for (const rec of copyCandidates) {
+      let targetStat = null;
+      try {
+        targetStat = safeLstat(rec.target);
+      } catch {
+        targetStat = null;
+      }
+      if (!targetStat || !targetStat.isDirectory()) continue;
+      if (typeof rec.treeHash === 'string' && localHash === rec.treeHash) {
+        return rec.target;
+      }
+      try {
+        if (localHash === directoryHash(rec.target, { cache: hashCache })) {
+          return rec.target;
+        }
+      } catch {
+        // Ignore unreadable target while checking remaining candidates.
+      }
+    }
+    return null;
   };
 
   if (repoInitialized && Array.isArray(repoSkills)) {
@@ -231,7 +276,10 @@ function collectSkillInventory(cfg, repoInitialized, { platform = process.platfo
         if (!resolvedStat || !resolvedStat.isDirectory()) continue;
         if (!existsSync(join(resolved, 'SKILL.md'))) continue;
         skill_count += 1;
-        recordInstance(name, resolved);
+        const instanceDir = !entryStat.isSymbolicLink()
+          ? (resolveManagedCopyTarget(target, name, resolved) ?? resolved)
+          : resolved;
+        recordInstance(name, instanceDir);
       }
     }
     scanned_targets.push({
@@ -925,18 +973,19 @@ export function runDoctor(opts = {}) {
     addSkillTargetAndHygieneChecks(addCheck, cfg, false, null, opts, skillInventory);
   } else {
     repoInitialized = true;
+    const ledger = loadApplied();
     repoSkills = discoverRepoSkillEntries(cfg.repoPath);
-    const invRes = collectSkillInventory(cfg, true, { platform: opts.platform, repoSkills });
+    const invRes = collectSkillInventory(cfg, true, {
+      platform: opts.platform,
+      repoSkills,
+      recordedSkills: ledger.skills,
+    });
     skillInventory = invRes.inventory;
-    skillsTokenEstimate = summarizeSkillsTokenFootprint(
-      repoSkills.map(s => ({ id: s.id, skillDir: s.path })),
-      { scope: 'global-unique' },
-    );
+    skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
     shadowedGlobalSkills = detectShadowedGlobalSkills(cfg.repoPath, cfg, { repoSkills });
 
     addWorkspaceAndRemoteChecks(addCheck, cfg, opts);
 
-    const ledger = loadApplied();
     const onboardingOpts = {
       env: opts.env,
       secretsFile: opts.secretsFile,

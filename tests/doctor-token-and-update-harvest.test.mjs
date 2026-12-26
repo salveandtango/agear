@@ -6,9 +6,12 @@ import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runCli, runCliResult } from '../src/cli.mjs';
+import { saveApplied } from '../src/core/config.mjs';
 import { EXIT_CODES } from '../src/core/errors.mjs';
 import { runGit } from '../src/core/git.mjs';
+import { directoryHash } from '../src/core/safety.mjs';
 import { stripAnsi } from '../src/core/ui.mjs';
+import { MAX_SKILL_LOCK_BYTES } from '../src/core/upstream.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -477,5 +480,116 @@ test('project lockfile inheritance works via project add, sync auto-adopt, and u
   assert.equal(readUpstreams()['project/lock-app/from-root-lock'].subpath, 'skills/from-root-lock');
   for (const id of ['from-root-lock', 'from-agents-lock', 'from-adopt-lock', 'from-cmd-lock']) {
     assert.match(readFileSync(join(appDir, '.agents', 'skills', id, 'SKILL.md'), 'utf8'), new RegExp(`${id} v2`));
+  }
+});
+
+test('doctor normalizes Windows mode=copy managed copies, aligns transitional token count with unique_skills, and readStandardSkillLock guards size and symlinks', async t => {
+  const root = makeTempDir(t, 'agear-pr1-review-fixes-');
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  withIsolatedEnv(t, baseMachineEnv(home));
+
+  await runCli(['init', '--no-agear-skill']);
+  await runCli(['config', 'set', 'skillTargets', 'agents,claude']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+
+  // P1-1: Real (non-symlink) managed copy-mode directories matching ledger treeHash/target must NOT report duplicates
+  const repoSkill = join(repo, 'skills', 'win-copy-skill');
+  const agentsDir = join(home, '.agents', 'skills');
+  const claudeDir = join(home, '.claude', 'skills');
+  writeSkill(join(repo, 'skills'), 'win-copy-skill', 'Windows copy fallback skill.');
+  writeSkill(agentsDir, 'win-copy-skill', 'Windows copy fallback skill.');
+  writeSkill(claudeDir, 'win-copy-skill', 'Windows copy fallback skill.');
+  const v1Hash = directoryHash(repoSkill);
+  const repoSkillReal = realpathSync(repoSkill);
+  saveApplied({
+    version: 1,
+    skills: {
+      [agentsDir]: { 'win-copy-skill': { target: repoSkillReal, treeHash: v1Hash, mode: 'copy' } },
+      [claudeDir]: { 'win-copy-skill': { target: repoSkillReal, treeHash: v1Hash, mode: 'copy' } },
+    },
+    extensions: {},
+    projects: {},
+    mcp: {},
+  });
+
+  const copyDoc = JSON.parse((await runCliResult(['doctor', '--no-fetch', '-j'], { cwd: home })).text);
+  assert.equal(copyDoc.skillInventory.unique_skills, 1);
+  assert.equal(copyDoc.skillInventory.total_instances, 1);
+  assert.equal(copyDoc.skillInventory.duplicate_instances, 0);
+  assert.deepEqual(copyDoc.skillInventory.duplicate_skill_ids, []);
+
+  // Even when repo updates ahead of local managed copy (needs-copy-update), matching recorded.treeHash keeps 0 duplicates
+  writeSkill(join(repo, 'skills'), 'win-copy-skill', 'Windows copy fallback skill v2.');
+  const copyPendingDoc = JSON.parse((await runCliResult(['doctor', '--no-fetch', '-j'], { cwd: home })).text);
+  assert.equal(copyPendingDoc.skillInventory.duplicate_instances, 0);
+  assert.deepEqual(copyPendingDoc.skillInventory.duplicate_skill_ids, []);
+
+  // Unmanaged real copy in an unrecorded target (~/.cursor/skills) IS still flagged as duplicate
+  writeSkill(join(home, '.cursor', 'skills'), 'win-copy-skill', 'Unmanaged cursor copy.');
+  const unmanagedDoc = JSON.parse((await runCliResult(['doctor', '--no-fetch', '-j'], { cwd: home })).text);
+  assert.equal(unmanagedDoc.skillInventory.duplicate_instances, 1);
+  assert.deepEqual(unmanagedDoc.skillInventory.duplicate_skill_ids, ['win-copy-skill']);
+
+  // P2-1: Pre-first-sync transitional state keeps unique_skills and skillsTokenEstimate.skill_count strictly equal
+  writeSkill(agentsDir, 'unsynced-local', 'Not yet synced into repo.');
+  const transDoc = JSON.parse((await runCliResult(['doctor', '--no-fetch', '-j'], { cwd: home })).text);
+  assert.equal(transDoc.skillInventory.unique_skills, 2);
+  assert.equal(transDoc.skillsTokenEstimate.skill_count, 2);
+
+  // P2-2: Oversized (> 2 MiB) and symlinked skills-lock.json are rejected safely
+  const bigProj = join(root, 'big-lock-proj');
+  mkdirSync(join(bigProj, '.git'), { recursive: true });
+  writeSkill(join(bigProj, '.agents', 'skills'), 'big-lock-skill', 'desc');
+  const bigLock = join(bigProj, 'skills-lock.json');
+  writeFileSync(
+    bigLock,
+    JSON.stringify({
+      version: 1,
+      skills: {
+        'big-lock-skill': {
+          source: 'org/repo',
+          sourceType: 'github',
+          sourceUrl: 'https://github.com/org/repo.git',
+          pad: 'x'.repeat(MAX_SKILL_LOCK_BYTES + 1024),
+        },
+      },
+    }),
+    'utf8',
+  );
+  await runCli(['project', 'add', bigProj]);
+  const upstreamsPath = join(repo, 'upstreams.json');
+  const upAfterBig = existsSync(upstreamsPath) ? JSON.parse(readFileSync(upstreamsPath, 'utf8')).skills : {};
+  assert.equal(upAfterBig['project/big-lock-proj/big-lock-skill'], undefined);
+  await assert.rejects(
+    () => runCliResult(['upstream', 'import-lock', bigLock]),
+    /Invalid skill lockfile format/,
+  );
+
+  const symProj = join(root, 'sym-lock-proj');
+  mkdirSync(join(symProj, '.git'), { recursive: true });
+  writeSkill(join(symProj, '.agents', 'skills'), 'sym-lock-skill', 'desc');
+  const externalLock = join(root, 'external-lock.json');
+  writeFileSync(
+    externalLock,
+    JSON.stringify({
+      version: 1,
+      skills: {
+        'sym-lock-skill': {
+          source: 'org/repo',
+          sourceType: 'github',
+          sourceUrl: 'https://github.com/org/repo.git',
+        },
+      },
+    }),
+    'utf8',
+  );
+  try {
+    symlinkSync(externalLock, join(symProj, 'skills-lock.json'));
+    await runCli(['project', 'add', symProj]);
+    const upAfterSym = existsSync(upstreamsPath) ? JSON.parse(readFileSync(upstreamsPath, 'utf8')).skills : {};
+    assert.equal(upAfterSym['project/sym-lock-proj/sym-lock-skill'], undefined);
+  } catch {
+    // Skip symlink assertion on restricted environments without symlink permission.
   }
 });
