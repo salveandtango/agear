@@ -267,11 +267,8 @@ export function knownProjectSkillTargets(localDir, globalSkillTargets = []) {
     const targetPath = join(localDir, preset.rel);
     const detectPath = join(localDir, preset.detectDir);
     let detected = existsSync(detectPath);
-    if (!detected && preset.alias === 'claude') {
-      detected = globalSkillTargets.some(t => globalSkillTargetMatches(t, '/.claude/skills'));
-    }
-    if (!detected && preset.alias === 'opencode') {
-      detected = globalSkillTargets.some(t => globalSkillTargetMatches(t, '/opencode/skills'));
+    if (!detected && preset.globalSuffix) {
+      detected = globalSkillTargets.some(t => globalSkillTargetMatches(t, preset.globalSuffix));
     }
     return {
       ...preset,
@@ -290,17 +287,11 @@ export function effectiveProjectSkillTargetRels(localDir, globalSkillTargets = [
     return { mode: 'custom', rels: [...new Set(configuredRels)] };
   }
   const rels = ['.agents/skills'];
-  const wantsClaude = globalSkillTargets.some(t => globalSkillTargetMatches(t, '/.claude/skills')) || existsSync(join(localDir, '.claude'));
-  if (wantsClaude) {
-    rels.push('.claude/skills');
-  }
-  const wantsOpencode = globalSkillTargets.some(t => globalSkillTargetMatches(t, '/opencode/skills')) || existsSync(join(localDir, '.opencode'));
-  if (wantsOpencode) {
-    rels.push('.opencode/skills');
-  }
-  const wantsCursor = globalSkillTargets.some(t => globalSkillTargetMatches(t, '/.cursor/skills')) || existsSync(join(localDir, '.cursor'));
-  if (wantsCursor) {
-    rels.push('.cursor/skills');
+  for (const preset of PROJECT_SKILL_TARGET_PRESETS) {
+    if (preset.rel === '.agents/skills') continue;
+    const wantsPreset = (preset.globalSuffix && globalSkillTargets.some(t => globalSkillTargetMatches(t, preset.globalSuffix)))
+      || existsSync(join(localDir, preset.detectDir));
+    if (wantsPreset) rels.push(preset.rel);
   }
   return { mode: 'auto', rels };
 }

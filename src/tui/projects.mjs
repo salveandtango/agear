@@ -287,7 +287,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         badge: effective.rels.join(', '),
         badgeTone: 'muted',
         mode: 'confirm',
-        description: 'Choose presets (agents, claude, opencode, cursor) or add custom in-project relative folders.',
+        description: 'Choose presets (agents, claude, opencode, cursor, cline, copilot, roo, codebuddy) or add custom in-project relative folders.',
         safetyNote: 'Asks confirmation before saving config and projecting skills.',
       },
       {

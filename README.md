@@ -36,7 +36,7 @@ GNU Stow, chezmoi, and hand-written symlinks are solid tools for keeping ordinar
 | Need | Stow / chezmoi / manual symlinks | Agear |
 | --- | --- | --- |
 | Ordinary dotfiles | Purpose-built and often simpler | Not a general dotfiles manager |
-| Multiple agents and projects | You define every link or template yourself | Knows Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw directories plus bound projects, and projects skills, extensions, and project files into them |
+| Multiple agents and projects | You define every link or template yourself | Knows Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, OpenClaw, Cline, GitHub Copilot, Roo Code, and CodeBuddy directories plus bound projects, and projects skills, extensions, and project files into them |
 | Upstream skill updates | Managed by your own Git workflow | Tracks upstream commits; locally edited skills are skipped with `UPSTREAM_LOCAL_MODIFIED` (exit 2) instead of being overwritten. Choose `agear update --force` or `agear upstream pin` |
 | Windows without admin | You pick the link strategy; native symlinks can require Developer Mode or admin | Projects skill folders with NTFS junctions; when linking is unavailable it falls back to a tracked managed copy and upgrades it back when possible |
 | Local-only credentials | Handled separately with env files, templates, or a secret manager | Declares env keys with `agear env add`, stores values in `~/.config/agear/secrets.env` (`0600`), injects them per skill with `agear run --skill`, and blocks plaintext secrets before commit with `SECRET_DETECTED` (exit 3) |
@@ -168,7 +168,9 @@ agear sync --pull-only                  # one-shot pull + apply without changing
 
 ## Supported tools
 
-Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw, plus custom paths. Choose your tools once with `agear config set tools claude,codex,opencode,cursor,omp,pi,dsh-tui,openclaw`, and Agear derives global skill directories, project subdirectories, and extension hosts.
+Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, OpenClaw, Cline, GitHub Copilot, Roo Code, and CodeBuddy, plus custom paths. Choose your tools once with `agear config set tools claude,codex,opencode,cursor,omp,pi,dsh-tui,openclaw,cline,copilot,roo,codebuddy`, and Agear derives global skill directories, project subdirectories, and extension hosts.
+
+Note: GitHub Copilot (`~/.copilot/skills`, `.github/skills`) and Roo Code (`~/.roo/skills`, `.roo/skills`) also natively read `~/.agents/skills` and `.agents/skills`, so you can use either their dedicated presets or `~/.agents/skills` without duplication conflicts (project Copilot detection checks `.github/skills` only, never `.github/`). `skillTargets` manages `SKILL.md` skill directories only — tool-specific Rules, Workflows, Instructions, and Roo `skills-<mode>/` folders are outside scope.
 
 ## Links
 

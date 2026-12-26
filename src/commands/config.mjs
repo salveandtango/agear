@@ -17,6 +17,7 @@ import { AgearError, SCHEMA_VERSION } from '../core/errors.mjs';
 import { getRemoteUrl, isGitRepo, redactGitCredentials, setRemoteUrl, validateGitRefName, validateGitRemoteUrl } from '../core/git.mjs';
 import { callout, icon, kv, section, style } from '../core/ui.mjs';
 import { HOST_PROJECTORS } from '../hosts/index.mjs';
+import { dedupeSkillTargets } from '../hosts/skills.mjs';
 
 function createTerminalPromptIO() {
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -38,7 +39,7 @@ function createTerminalPromptIO() {
 }
 
 const CONFIG_KEYS = [
-  { key: 'tools', desc: 'AI tools you use (claude,codex,opencode,cursor,omp,pi,dsh-tui,openclaw; auto derives dirs & hosts)' },
+  { key: 'tools', desc: 'AI tools you use (claude,codex,opencode,cursor,omp,pi,dsh-tui,openclaw,cline,copilot,roo,codebuddy; auto derives dirs & hosts)' },
   { key: 'skillTargets', desc: 'Directories where shared Skills are symlinked (supports presets & +alias/-alias)' },
   { key: 'hosts', desc: 'Enabled host extension integrations (auto or comma-separated host list)' },
   { key: 'remote', desc: 'Git remote URL for syncing across machines (validated HTTPS/SSH/local bare path)' },
@@ -74,7 +75,7 @@ export function parseSkillTargetsValue(value, currentTargets, known = knownSkill
   const trimmed = value.trim();
   if (trimmed === 'default') return null;
   if (trimmed === 'all-detected') {
-    const detected = known.filter(k => k.detected).map(k => k.path);
+    const detected = dedupeSkillTargets(known.filter(k => k.detected).map(k => k.path));
     return detected.length ? detected : [known[0].path];
   }
 
@@ -171,8 +172,9 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
     const active = new Set(inferSelectedAiTools(cfg, catalog));
     const idWidth = Math.max(9, ...catalog.map(c => c.id.length));
     const nameWidth = Math.max(12, ...catalog.map(c => c.name.length));
+    const numWidth = `[${catalog.length}]`.length;
     const rows = catalog.map((c, idx) => {
-      const num = style.dim(`[${idx + 1}]`);
+      const num = style.dim(`[${idx + 1}]`.padEnd(numWidth));
       const tagParts = [
         c.detected ? style.ok('detected') : style.dim('not found'),
         active.has(c.id) ? style.green('active') : null,
@@ -183,13 +185,14 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
     return [
       kv('Active AI tools:', active.size ? style.white([...active].join(', ')) : style.dim('auto')),
       style.dim('Selecting AI tools once automatically configures global skill dirs, project skill dirs, and extension hosts.'),
+      style.dim('Note: GitHub Copilot and Roo Code also read ~/.agents/skills (.agents/skills); Rules/Workflows are outside skillTargets.'),
       '',
       section('Supported AI tools:'),
       ...rows,
       '',
       section('Examples:'),
-      `  ${style.cmd('agear config set tools claude,codex,cursor,opencode')}`,
-      `  ${style.cmd('agear config set tools +cursor')}`,
+      `  ${style.cmd('agear config set tools claude,codex,cursor,opencode,cline,copilot,roo,codebuddy')}`,
+      `  ${style.cmd('agear config set tools +cline')}`,
       `  ${style.cmd('agear config set tools -claude')}`,
       `  ${style.cmd('agear config set tools auto')}`,
     ].join('\n');
@@ -244,6 +247,7 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
     const exRow = (cmd, comment) => `  ${style.cmd(cmd.padEnd(49))}  ${style.dim(comment)}`;
     return [
       kv('Current skillTargets:', style.white(cfg.skillTargets.join(', '))),
+      style.dim('Note: GitHub Copilot and Roo Code also read ~/.agents/skills; Rules/Workflows are outside skillTargets.'),
       '',
       section('Well-known & detected Agent Skill directories:'),
       ...rows,

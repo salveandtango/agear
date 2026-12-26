@@ -59,7 +59,7 @@ test('inferProjectFromPath treats a sibling of a bound project as a new root on 
   assert.deepEqual(resolved.rels, ['.agents/skills']);
 });
 
-test('global skill targets match claude/opencode/cursor presets with Windows backslash paths', t => {
+test('global skill targets match claude/opencode/cursor/cline/copilot/roo/codebuddy presets with Windows backslash paths', t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-project-targets-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const localDir = join(root, 'DemoProj');
@@ -69,14 +69,63 @@ test('global skill targets match claude/opencode/cursor presets with Windows bac
     'C:\\Users\\me\\.claude\\skills',
     'C:\\Users\\me\\opencode\\skills',
     'C:\\Users\\me\\.cursor\\skills',
+    'C:\\Users\\me\\.cline\\skills',
+    'C:\\Users\\me\\.copilot\\skills',
+    'C:\\Users\\me\\.roo\\skills',
+    'C:\\Users\\me\\.codebuddy\\skills',
   ];
   assert.deepEqual(
     effectiveProjectSkillTargetRels(localDir, winTargets).rels,
-    ['.agents/skills', '.claude/skills', '.opencode/skills', '.cursor/skills'],
+    [
+      '.agents/skills',
+      '.claude/skills',
+      '.opencode/skills',
+      '.cursor/skills',
+      '.cline/skills',
+      '.github/skills',
+      '.roo/skills',
+      '.codebuddy/skills',
+    ],
   );
   const detected = knownProjectSkillTargets(localDir, winTargets);
-  assert.equal(detected.find(p => p.alias === 'claude').detected, true);
-  assert.equal(detected.find(p => p.alias === 'opencode').detected, true);
+  for (const alias of ['claude', 'opencode', 'cursor', 'cline', 'copilot', 'roo', 'codebuddy']) {
+    assert.equal(detected.find(p => p.alias === alias).detected, true, `${alias} should match Windows global target`);
+  }
+});
+
+test('inferProjectFromPath handles Batch-1 project skill dirs and ignores ordinary .github/workflows repos', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-project-batch1-infer-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const workflowOnly = join(root, 'workflow-only');
+  mkdirSync(join(workflowOnly, '.github', 'workflows'), { recursive: true });
+  writeFileSync(join(workflowOnly, '.github', 'workflows', 'ci.yml'), 'name: CI\n', 'utf8');
+  assert.equal(knownProjectSkillTargets(workflowOnly, []).find(p => p.alias === 'copilot').detected, false);
+  const workflowInferred = inferProjectFromPath(workflowOnly, {
+    projects: {},
+    skillTargets: [join(root, 'home', '.agents', 'skills')],
+  });
+  assert.deepEqual(workflowInferred.rels, ['.agents/skills']);
+
+  for (const [name, rel] of [
+    ['cline-app', '.cline/skills'],
+    ['copilot-app', '.github/skills'],
+    ['roo-app', '.roo/skills'],
+    ['codebuddy-app', '.codebuddy/skills'],
+  ]) {
+    const appDir = join(root, name);
+    const skillDir = join(appDir, rel, 'sample-skill');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: sample-skill\n---\n# Sample\n', 'utf8');
+    const inferred = inferProjectFromPath(join(appDir, rel), {
+      projects: {},
+      skillTargets: [join(root, 'home', '.agents', 'skills')],
+    });
+    assert.equal(inferred.kind, 'skills-dir');
+    assert.equal(realpathSync(inferred.root), realpathSync(appDir));
+    assert.equal(inferred.name, name);
+    assert.deepEqual(inferred.rels, [rel]);
+  }
 });
 
 test('project bind/apply converts legacy symlinks into in-workspace managed copies (agy-compatible), updates, and prunes', async t => {

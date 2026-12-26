@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { discoverRepoProjectNames } from '../hosts/projects.mjs';
+import { findUnenabledSkillTargets } from '../hosts/skills.mjs';
 import { BUILTIN_AGEAR_ID } from './builtin-skill.mjs';
 import { isSkillIgnored, knownSkillTargets } from './config.mjs';
 import { buildEnvLookup, evaluateProfile, loadAllEnvProfiles } from './env.mjs';
@@ -32,13 +33,12 @@ function isApplicableEnvScope(scope, boundProjects) {
  * 3. Global or bound-project `env-profiles.json` profiles missing required local vars.
  */
 export function inspectOnboarding(cfg, repoDir, envOpts = {}) {
-  const activeTargets = new Set(cfg?.skillTargets ?? []);
   const boundProjects = cfg?.projects ?? {};
   const repoExists = envOpts.repoExists !== undefined
     ? Boolean(envOpts.repoExists)
     : Boolean(repoDir && isGitRepo(repoDir));
 
-  const unenabledTargets = knownSkillTargets().filter(k => k.detected && !activeTargets.has(k.path));
+  const unenabledTargets = findUnenabledSkillTargets(cfg?.skillTargets, knownSkillTargets(), { platform: envOpts.platform });
   const unboundProjects = repoExists
     ? discoverRepoProjectNames(repoDir).filter(p => !Object.hasOwn(boundProjects, p.name))
     : [];
