@@ -5,6 +5,7 @@ import { isSkillIgnored, normalizeProjectSkillTargetRel, PROJECT_SKILL_TARGET_PR
 import { formatDirectoryDiff, formatUnifiedDiff } from '../core/diff.mjs';
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import { assertDirectoryHasNoSecrets, deriveProjectName, createSecretBlockError, directoryHash, IGNORED_DIR_NAMES, isBinaryBuffer, isValidId, isValidProjectName, loadAllowSecretRules, scanMappedFilesForSecrets } from '../core/safety.mjs';
+import { inheritProjectUpstreamsFromLock } from '../core/upstream.mjs';
 import { copyTreeDereference, safeLstat, safeRealpath } from './common.mjs';
 import { removeEntrySync } from './links.mjs';
 
@@ -703,6 +704,10 @@ export function importProjectSkills(
     });
   }
 
+  const upstreams = imported.length > 0 && localDir
+    ? inheritProjectUpstreamsFromLock(repoDir, projectName, localDir, imported.map(i => i.id))
+    : [];
+
   return {
     imported,
     skipped,
@@ -710,6 +715,7 @@ export function importProjectSkills(
     conflicts,
     scannedDirs,
     repoSkillsDir,
+    upstreams,
   };
 }
 

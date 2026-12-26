@@ -265,6 +265,11 @@ test('skip matrix silently skips BOTH display AND background refresh for every f
     { name: 'agear self-update', argv: ['self-update'] },
     { name: 'agear self-update --check', argv: ['self-update', '--check'] },
     { name: 'agear upgrade alias', argv: ['upgrade'] },
+    { name: 'agear doctor', argv: ['doctor'] },
+    { name: 'agear doctor --no-fetch', argv: ['doctor', '--no-fetch'] },
+    { name: 'agear completion zsh', argv: ['completion', 'zsh'] },
+    { name: 'agear completion bash', argv: ['completion', 'bash'] },
+    { name: 'agear __complete status', argv: ['__complete', 'status'] },
     { name: '--version', argv: ['--version'] },
     { name: '-v', argv: ['-v'] },
     { name: '--help', argv: ['--help'] },
@@ -300,6 +305,16 @@ test('skip matrix silently skips BOTH display AND background refresh for every f
     assert.equal(res.refreshTriggered, false, `${tc.name}: expected refreshTriggered=false`);
     assert.equal(refreshCount, 0, `${tc.name}: must not spawn background refresh`);
     assert.equal(stderr.output(), '', `${tc.name}: must not write to stderr`);
+  }
+
+  for (const cmd of ['doctor', 'completion', '__complete']) {
+    const res = shouldSkipUpdateCheck({
+      argv: [cmd],
+      env: baseEnv,
+      stderr: makeFakeStderr(true),
+      installRoot,
+    });
+    assert.deepEqual(res, { skip: true, reason: `command:${cmd}` });
   }
 
   // Non-truthy CI / opt-out values must NOT skip
@@ -552,14 +567,42 @@ test('bin/agear.mjs in a non-git install emits stderr notice only, preserves std
     `Update available: v${pkg.version} → v99.0.0 · run agear self-update`,
   );
 
-  // 3. Non-zero exit code (doctor --no-fetch returns exit 1 when workspace is not initialized) is preserved
-  const doctorRes = runForcedTty(['doctor', '--no-fetch']);
-  assert.equal(doctorRes.status, 1);
-  assert.doesNotMatch(doctorRes.stdout, /Update available/);
+  // 3. Non-zero exit code (status --no-fetch returns exit 4 when workspace is not initialized) is preserved
+  const statusRes = runForcedTty(['status', '--no-fetch']);
+  assert.equal(statusRes.status, 4);
+  assert.doesNotMatch(statusRes.stdout, /Update available/);
   assert.equal(
-    stripAnsi(doctorRes.stderr).trim(),
+    stripAnsi(statusRes.stderr).trim(),
     `Update available: v${pkg.version} → v99.0.0 · run agear self-update`,
   );
+
+  // 3b. doctor --no-fetch under a completely empty HOME writes zero files and emits no update notice
+  const emptyHome = makeTempDir(t, 'agear-doctor-empty-home-');
+  const emptyEnv = {
+    PATH: process.env.PATH,
+    HOME: emptyHome,
+    XDG_CONFIG_HOME: join(emptyHome, '.config'),
+    XDG_STATE_HOME: join(emptyHome, '.local', 'state'),
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+  };
+  const doctorHarness = [
+    "Object.defineProperty(process.stderr, 'isTTY', { value: true, configurable: true });",
+    `process.argv = [process.execPath, ${JSON.stringify(binFile)}, 'doctor', '--no-fetch'];`,
+    `await import(${JSON.stringify(pathToFileURL(binFile).href)});`,
+  ].join('\n');
+  const doctorRes = spawnSync(process.execPath, ['--input-type=module', '-e', doctorHarness], {
+    cwd: installDir,
+    encoding: 'utf8',
+    env: emptyEnv,
+  });
+  assert.equal(doctorRes.status, 1);
+  assert.equal(doctorRes.stderr, '');
+  assert.equal(existsSync(join(emptyHome, '.local', 'state', 'agear')), false);
+  assert.equal(existsSync(join(emptyHome, '.config', 'agear')), false);
   const repoDir = join(home, '.local', 'state', 'agear', 'repo');
   // 4. Opt-out / CI / JSON / path / --version suppress stderr notice completely
   const optOutRes = runForcedTty(['config', 'list'], { AGEAR_NO_UPDATE_CHECK: '1' });
@@ -590,6 +633,50 @@ test('bin/agear.mjs in a non-git install emits stderr notice only, preserves std
   const gitCheckoutRes = runForcedTty(['config', 'list']);
   assert.equal(gitCheckoutRes.status, 0);
   assert.equal(gitCheckoutRes.stderr, '');
+});
+
+test('doctor, completion, and __complete perform zero HTTP requests and zero disk writes in subprocess', async t => {
+  const home = makeTempDir(t, 'agear-zero-write-sub-');
+  const installRoot = makeNonGitInstallRoot(t);
+  let requestCount = 0;
+  const registryUrl = await startLocalServer(t, (_req, res) => {
+    requestCount += 1;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ name: '@salveandtango/agear', version: '99.0.0' }));
+  });
+  const moduleUrl = pathToFileURL(join(ROOT, 'src', 'core', 'update-check.mjs')).href;
+  for (const argv of [['doctor'], ['doctor', '--no-fetch'], ['completion', 'zsh'], ['__complete', 'status']]) {
+    const script = [
+      `import { runCliUpdateCheck } from ${JSON.stringify(moduleUrl)};`,
+      `const res = runCliUpdateCheck(${JSON.stringify(argv)}, {`,
+      `  currentVersion: '0.1.6',`,
+      `  installRoot: ${JSON.stringify(installRoot)},`,
+      `  registryUrl: ${JSON.stringify(registryUrl)},`,
+      `  isTTY: true,`,
+      `});`,
+      `console.log(JSON.stringify(res));`,
+    ].join('\n');
+    const sub = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        XDG_CONFIG_HOME: join(home, '.config'),
+        XDG_STATE_HOME: join(home, '.local', 'state'),
+      },
+    });
+    assert.equal(sub.status, 0, sub.stderr);
+    const parsed = JSON.parse(sub.stdout);
+    assert.equal(parsed.skipped, true);
+    assert.equal(parsed.reason, `command:${argv[0]}`);
+    assert.equal(parsed.refreshTriggered, false);
+    assert.equal(parsed.notified, false);
+    assert.equal(sub.stderr, '');
+  }
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(requestCount, 0);
+  assert.equal(existsSync(join(home, '.local', 'state', 'agear')), false);
+  assert.equal(existsSync(join(home, '.config', 'agear')), false);
 });
 
 test('TUI header renders subtle single-line update indicator only when cached update is available', async t => {

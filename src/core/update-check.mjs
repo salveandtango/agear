@@ -12,7 +12,7 @@ export const DEFAULT_UPDATE_CHECK_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_FETCH_TIMEOUT_MS = 2500;
 export const UPDATE_CHECK_WORKER_PATH = fileURLToPath(new URL('./update-check-worker.mjs', import.meta.url));
 
-const SKIP_COMMANDS = new Set(['run', 'path', 'self-update', 'upgrade', 'help']);
+const SKIP_COMMANDS = new Set(['run', 'path', 'self-update', 'upgrade', 'help', 'doctor', 'completion', '__complete']);
 
 const VALUE_FLAGS = new Set([
   '-m', '--message', '--path', '-b', '--branch', '--host', '--project',

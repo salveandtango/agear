@@ -5,6 +5,9 @@ import { buildBuiltinSkillMeta, getBuiltinAgearSkill, isBuiltinSkillMeta } from 
 import { stateDir, userHome, writeJsonAtomic } from './config.mjs';
 import { createMemoizedGhAuthCheck, redactGitCredentials, runGit, runGitAsync, stripUrlCredentials, validateGitRefName, validateGitRemoteUrl } from './git.mjs';
 import { directoryHash, IGNORED_DIR_NAMES, isValidId, isValidProjectName } from './safety.mjs';
+import { safeLstat } from '../hosts/common.mjs';
+
+export const MAX_SKILL_LOCK_BYTES = 2 * 1024 * 1024;
 
 function toSafeMapObject(raw) {
   const out = Object.create(null);
@@ -682,22 +685,69 @@ export function defaultSkillLockPath() {
   return join(userHome(), '.agents', '.skill-lock.json');
 }
 
-function lockEntryToUpstream(entry, previous = null) {
+/** Standard project-level `npx skills` lockfile paths, checked strictly in order. */
+export function projectSkillLockPaths(projectRoot) {
+  if (!projectRoot) return [];
+  return [
+    join(projectRoot, 'skills-lock.json'),
+    join(projectRoot, '.agents', '.skill-lock.json'),
+  ];
+}
+
+function readStandardSkillLock(lockFilePath, { strict = false } = {}) {
+  if (!lockFilePath) return null;
+  let st;
   try {
-    const rawUrl = entry?.sourceUrl || (entry?.source ? normalizeRepoSpec(entry.source).url : null);
+    st = safeLstat(lockFilePath);
+  } catch {
+    return null;
+  }
+  if (!st || !st.isFile() || st.size > MAX_SKILL_LOCK_BYTES) return null;
+  const raw = JSON.parse(readFileSync(lockFilePath, 'utf8'));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (raw.version !== undefined) {
+    if (typeof raw.version !== 'number' || !Number.isInteger(raw.version) || raw.version < 1) {
+      return null;
+    }
+  } else if (strict) {
+    return null;
+  }
+  if (!raw.skills || typeof raw.skills !== 'object' || Array.isArray(raw.skills)) {
+    return null;
+  }
+  return raw.skills;
+}
+
+function lockEntryToUpstream(entry, previous = null, { project = null, skillId = null, skillDir = null } = {}) {
+  try {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    const rawUrl = entry.sourceUrl || (entry.source ? normalizeRepoSpec(entry.source).url : null);
     if (!rawUrl) return null;
     const url = stripUrlCredentials(validateGitRemoteUrl(rawUrl));
     const source = entry.source
       ? redactGitCredentials(stripUrlCredentials(entry.source))
       : normalizeRepoSpec(url).source;
+    const ref = entry.ref
+      ? validateGitRefName(String(entry.ref), 'Git ref')
+      : (previous?.ref ?? null);
+    const rawCommit = typeof entry.commit === 'string' ? entry.commit.trim().toLowerCase() : '';
+    const commit = /^[0-9a-f]{7,40}$/u.test(rawCommit) ? rawCommit : (previous?.commit ?? null);
+    const exclude = Array.isArray(previous?.exclude) ? previous.exclude : [];
+    const treeHash = previous?.treeHash ?? (
+      skillDir && existsSync(skillDir)
+        ? directoryHash(skillDir, exclude.length ? { ignoreRelPaths: new Set(exclude) } : {})
+        : null
+    );
     return {
       source,
       url,
-      subpath: normalizeSubpath(entry.skillPath),
-      ref: null,
-      commit: previous?.commit ?? null,
-      skillFolderHash: entry.skillFolderHash ?? null,
-      exclude: previous?.exclude ?? [],
+      subpath: normalizeSubpath(entry.skillPath ?? entry.subpath ?? null),
+      ref,
+      commit,
+      ...(treeHash ? { treeHash } : {}),
+      skillFolderHash: entry.skillFolderHash ?? entry.computedHash ?? null,
+      exclude,
+      ...(project ? { project, skillId } : {}),
       updatedAt: entry.updatedAt ?? new Date().toISOString(),
     };
   } catch {
@@ -720,19 +770,20 @@ export function inheritUpstreamsFromLock(repoDir, ids, lockFilePath = defaultSki
   if (!ids?.length || !existsSync(lockFilePath)) return [];
   let lockSkills;
   try {
-    const raw = JSON.parse(readFileSync(lockFilePath, 'utf8'));
-    lockSkills = raw?.skills && typeof raw.skills === 'object' ? raw.skills : {};
+    lockSkills = readStandardSkillLock(lockFilePath, { strict: false });
   } catch {
     return [];
   }
+  if (!lockSkills) return [];
   const upstreams = loadUpstreams(repoDir);
   const inherited = [];
   for (const id of ids) {
     if (!isValidId(id) || Object.hasOwn(upstreams.skills, id)) continue;
     const entry = lockSkills[id];
     if (!isGithubLockEntry(entry)) continue;
-    if (!existsSync(join(repoDir, 'skills', id, 'SKILL.md'))) continue;
-    const record = lockEntryToUpstream(entry);
+    const skillDir = join(repoDir, 'skills', id);
+    if (!existsSync(join(skillDir, 'SKILL.md'))) continue;
+    const record = lockEntryToUpstream(entry, null, { skillDir });
     if (!record) continue;
     upstreams.skills[id] = record;
     inherited.push({ id, source: record.source, subpath: record.subpath });
@@ -741,30 +792,91 @@ export function inheritUpstreamsFromLock(repoDir, ids, lockFilePath = defaultSki
   return inherited;
 }
 
-export function importFromSkillLock(repoDir, lockFilePath) {
+/**
+ * Record GitHub upstreams from standard project `npx skills` lockfiles (`skills-lock.json` and
+ * `.agents/.skill-lock.json`) for freshly imported/adopted project skills.
+ * Never guesses absent lockfiles or overwrites existing upstreams.json entries.
+ */
+export function inheritProjectUpstreamsFromLock(repoDir, projectName, projectRoot, ids, lockFilePaths = null) {
+  if (!isValidProjectName(projectName) || !projectRoot || !ids?.length) return [];
+  const candidates = lockFilePaths ?? projectSkillLockPaths(projectRoot);
+  const lockMaps = [];
+  for (const candidate of candidates) {
+    try {
+      const skillsMap = readStandardSkillLock(candidate, { strict: true });
+      if (skillsMap) lockMaps.push(skillsMap);
+    } catch {
+      // Ignore unreadable or non-standard lockfiles silently.
+    }
+  }
+  if (!lockMaps.length) return [];
+
+  const upstreams = loadUpstreams(repoDir);
+  const inherited = [];
+  for (const id of ids) {
+    if (!isValidId(id)) continue;
+    const upKey = `project/${projectName}/${id}`;
+    if (Object.hasOwn(upstreams.skills, upKey)) continue;
+    let entry = null;
+    for (const skillsMap of lockMaps) {
+      if (Object.hasOwn(skillsMap, id)) {
+        entry = skillsMap[id];
+        break;
+      }
+    }
+    if (!isGithubLockEntry(entry)) continue;
+    const skillDir = join(repoDir, 'projects', projectName, 'skills', id);
+    if (!existsSync(join(skillDir, 'SKILL.md'))) continue;
+    const record = lockEntryToUpstream(entry, null, { project: projectName, skillId: id, skillDir });
+    if (!record) continue;
+    upstreams.skills[upKey] = record;
+    inherited.push({ id: upKey, project: projectName, skillId: id, source: record.source, subpath: record.subpath });
+  }
+  if (inherited.length) saveUpstreams(repoDir, upstreams);
+  return inherited;
+}
+
+export function importFromSkillLock(repoDir, lockFilePath, { project = null } = {}) {
+  if (project && !isValidProjectName(project)) {
+    throw new Error(`Invalid project name "${project}". Use letters, digits, dots, hyphens, or underscores.`);
+  }
   if (!existsSync(lockFilePath)) {
     throw new Error(`Skill lockfile not found: ${lockFilePath}`);
   }
-  const raw = JSON.parse(readFileSync(lockFilePath, 'utf8'));
-  const lockSkills = raw?.skills && typeof raw.skills === 'object' ? raw.skills : {};
+  const lockSkills = readStandardSkillLock(lockFilePath, { strict: false });
+  if (!lockSkills) {
+    throw new Error(`Invalid skill lockfile format: ${lockFilePath}`);
+  }
   const upstreams = loadUpstreams(repoDir);
   const imported = [];
   const skipped = [];
 
   for (const [id, entry] of Object.entries(lockSkills)) {
     if (!isValidId(id)) continue;
-    const localSkillDir = join(repoDir, 'skills', id);
+    const localSkillDir = project
+      ? join(repoDir, 'projects', project, 'skills', id)
+      : join(repoDir, 'skills', id);
+    const upKey = project ? `project/${project}/${id}` : id;
     if (!existsSync(join(localSkillDir, 'SKILL.md'))) {
-      skipped.push({ id, reason: 'not-in-repo' });
+      skipped.push({ id: upKey, reason: 'not-in-repo' });
       continue;
     }
-    const record = lockEntryToUpstream(entry, upstreams.skills[id]);
+    const record = lockEntryToUpstream(entry, upstreams.skills[upKey], {
+      project,
+      skillId: project ? id : null,
+      skillDir: localSkillDir,
+    });
     if (!record) {
-      skipped.push({ id, reason: 'missing-url' });
+      skipped.push({ id: upKey, reason: 'missing-url' });
       continue;
     }
-    upstreams.skills[id] = record;
-    imported.push({ id, source: record.source, subpath: record.subpath });
+    upstreams.skills[upKey] = record;
+    imported.push({
+      id: upKey,
+      ...(project ? { project, skillId: id } : {}),
+      source: record.source,
+      subpath: record.subpath,
+    });
   }
 
   saveUpstreams(repoDir, upstreams);

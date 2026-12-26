@@ -2,7 +2,7 @@ import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { isSkillIgnored, loadApplied, saveApplied } from './config.mjs';
 import { createSecretBlockError, directoryHash, IGNORED_DIR_NAMES, loadAllowSecretRules, scanMappedFilesForSecrets } from './safety.mjs';
-import { inheritUpstreamsFromLock } from './upstream.mjs';
+import { inheritProjectUpstreamsFromLock, inheritUpstreamsFromLock } from './upstream.mjs';
 import { copyTreeDereference, safeLstat, safeRealpath } from '../hosts/common.mjs';
 import { removeEntrySync, resolveLinkOps } from '../hosts/links.mjs';
 import { auditProjectSkillsInDir, discoverRepoProjectSkillEntries, resolveProjectSkillTargets } from '../hosts/projects.mjs';
@@ -278,6 +278,17 @@ export function adoptNewSkills(repoDir, cfg, ledger, {
 
   const globalIds = adopted.filter(a => a.scope === 'global').map(a => a.id);
   const upstreams = globalIds.length ? inheritUpstreamsFromLock(repoDir, globalIds, lockFile) : [];
+  const projectIdsByName = new Map();
+  for (const a of adopted) {
+    if (a.scope !== 'project' || !a.project) continue;
+    if (!projectIdsByName.has(a.project)) projectIdsByName.set(a.project, []);
+    projectIdsByName.get(a.project).push(a.id);
+  }
+  for (const [projectName, ids] of projectIdsByName.entries()) {
+    const projectRoot = cfg.projects?.[projectName];
+    if (!projectRoot) continue;
+    upstreams.push(...inheritProjectUpstreamsFromLock(repoDir, projectName, projectRoot, ids));
+  }
 
   return {
     adopted,

@@ -186,8 +186,12 @@ function formatAdoptLines(adoptResult, width = getTerminalWidth()) {
     ));
   }
   if (adoptResult.upstreams.length) {
+    const hasProjectUpstreams = adoptResult.upstreams.some(u => u.project);
+    const label = hasProjectUpstreams
+      ? 'Tracked upstream from skill lockfile:'
+      : 'Tracked upstream from ~/.agents/.skill-lock.json:';
     lines.push(...formatInlineOrBulletList(
-      style.dim('Tracked upstream from ~/.agents/.skill-lock.json:'),
+      style.dim(label),
       adoptResult.upstreams,
       { width, indent: '  ', limit: 8, inlineMax: 1, formatItem: u => `${style.white(u.id)} ${style.dim(`(${u.source})`)}` },
     ));
@@ -527,6 +531,7 @@ export async function runSync(opts = {}) {
   const duplicateWorkspaceSkills = detectDuplicateWorkspaceSkills(repoDir, cfg, {
     cwd: opts.cwd,
     platform: opts.platform,
+    env: opts.env,
   });
   const duplicateWarnings = formatDuplicateWorkspaceSkillWarnings(duplicateWorkspaceSkills);
   const dupText = formatDuplicateWorkspaceSkillsText(duplicateWorkspaceSkills, { limit: 5 });
@@ -999,6 +1004,7 @@ export async function runSync(opts = {}) {
           checkGhAuth: opts.checkGhAuth,
           json: Boolean(opts.json),
           fromSync: true,
+          alreadyHarvested: true,
         });
         updatedUpstreams = upRes.updated ?? [];
         skippedUpstreams = upRes.skippedModified ?? [];

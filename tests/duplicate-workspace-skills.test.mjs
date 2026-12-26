@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCli, runCliResult } from '../src/cli.mjs';
 import { EXIT_CODES } from '../src/core/errors.mjs';
-import { MAX_SKILL_MD_BYTES } from '../src/core/workspace-skills.mjs';
+import { runGit } from '../src/core/git.mjs';
+import { stripAnsi } from '../src/core/ui.mjs';
+import {
+  formatDuplicateWorkspaceSkillsText,
+  latestTreeMtimeIso,
+  MAX_SKILL_MD_BYTES,
+  resolveGlobalSkillMtime,
+} from '../src/core/workspace-skills.mjs';
+import { createNodeScriptBin } from './_helpers/platform.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -109,13 +117,15 @@ test('duplicateWorkspaceSkills detects identical vs diverged raw bytes (LF vs CR
   assert.equal(statusJsonRes.exitCode, EXIT_CODES.OK);
   const statusJson = JSON.parse(statusJsonRes.text);
   assert.equal(statusJson.duplicateWorkspaceSkills.length, 1);
-  assert.deepEqual(statusJson.duplicateWorkspaceSkills[0], {
-    id: 'db-report',
-    path: '.claude/skills/db-report/SKILL.md',
-    content: 'diverged',
-    local_hash: sha(crlfBytes),
-    global_hash: sha(lfBytes),
-  });
+  const firstHit = statusJson.duplicateWorkspaceSkills[0];
+  assert.equal(firstHit.id, 'db-report');
+  assert.equal(firstHit.path, '.claude/skills/db-report/SKILL.md');
+  assert.equal(firstHit.content, 'diverged');
+  assert.equal(firstHit.local_hash, sha(crlfBytes));
+  assert.equal(firstHit.global_hash, sha(lfBytes));
+  assert.match(firstHit.local_mtime, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.match(firstHit.global_mtime, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.ok(['git', 'fs'].includes(firstHit.global_mtime_source));
   assert.ok(statusJson.warnings.some(w => w.includes('db-report')));
   assert.ok(!(statusJson.next_actions ?? []).some(a => /project add/i.test(a.command)));
 
@@ -206,4 +216,119 @@ test('bundled skills/agear/SKILL.md includes collaborator sharing and duplicate 
   assert.match(text, /^## Duplicate workspace skill warnings$/m);
   assert.match(text, /duplicateWorkspaceSkills/);
   assert.match(text, /explicit consent/i);
+});
+
+test('duplicateWorkspaceSkills reports tree-max local_mtime, git vs fs global_mtime, guards NaN, and dims dates on diverged items only', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-dup-mtime-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const workspace = join(root, 'app');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(workspace, { recursive: true });
+  withIsolatedEnv(t, baseMachineEnv(home));
+
+  await runCli(['init', '--no-agear-skill']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+
+  // Seed committed global skill with explicit Git committer date
+  const gitSkillDir = join(repo, 'skills', 'git-dated');
+  mkdirSync(gitSkillDir, { recursive: true });
+  writeFileSync(join(gitSkillDir, 'SKILL.md'), '---\nname: git-dated\n---\n# global v1\n');
+  runGit(['add', '-A'], { cwd: repo });
+  runGit(['commit', '-m', 'seed git-dated'], {
+    cwd: repo,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_DATE: '2026-12-20T08:30:00+08:00',
+      GIT_COMMITTER_DATE: '2026-12-20T08:30:00+08:00',
+    },
+  });
+  const committedFsTime = new Date('2026-12-01T00:00:00.000Z');
+  utimesSync(join(gitSkillDir, 'SKILL.md'), committedFsTime, committedFsTime);
+
+  // Seed uncommitted global skill -> must fall back to 'fs'
+  const fsSkillDir = join(repo, 'skills', 'fs-dated');
+  mkdirSync(fsSkillDir, { recursive: true });
+  const fsGlobalMd = join(fsSkillDir, 'SKILL.md');
+  writeFileSync(fsGlobalMd, '---\nname: fs-dated\n---\n# global uncommitted\n');
+  const fsGlobalTime = new Date('2026-12-18T12:00:00.000Z');
+  utimesSync(fsGlobalMd, fsGlobalTime, fsGlobalTime);
+
+  // Local workspace copies:
+  // 1) git-dated diverged, with SKILL.md older than scripts/helper.sh
+  const localGitDir = join(workspace, '.claude', 'skills', 'git-dated');
+  mkdirSync(join(localGitDir, 'scripts'), { recursive: true });
+  writeFileSync(join(localGitDir, 'SKILL.md'), '---\nname: git-dated\n---\n# local edit\n');
+  writeFileSync(join(localGitDir, 'scripts', 'helper.sh'), '#!/bin/sh\necho hi\n');
+  const olderTime = new Date('2026-12-10T00:00:00.000Z');
+  const newerScriptTime = new Date('2026-12-25T15:00:00.000Z');
+  utimesSync(join(localGitDir, 'SKILL.md'), olderTime, olderTime);
+  utimesSync(join(localGitDir, 'scripts', 'helper.sh'), newerScriptTime, newerScriptTime);
+
+  // 2) fs-dated identical -> no date hint in human output
+  const localFsDir = join(workspace, '.claude', 'skills', 'fs-dated');
+  mkdirSync(localFsDir, { recursive: true });
+  writeFileSync(join(localFsDir, 'SKILL.md'), '---\nname: fs-dated\n---\n# global uncommitted\n');
+
+  const statusJsonRes = await runCliResult(['status', '--no-fetch', '-j'], { cwd: workspace });
+  assert.equal(statusJsonRes.exitCode, EXIT_CODES.OK);
+  const statusJson = JSON.parse(statusJsonRes.text);
+  const byId = Object.fromEntries(statusJson.duplicateWorkspaceSkills.map(d => [d.id, d]));
+
+  assert.equal(byId['git-dated'].content, 'diverged');
+  assert.equal(byId['git-dated'].local_mtime, '2026-12-25T15:00:00.000Z');
+  assert.equal(byId['git-dated'].global_mtime, '2026-12-20T00:30:00.000Z');
+  assert.equal(byId['git-dated'].global_mtime_source, 'git');
+
+  assert.equal(byId['fs-dated'].content, 'identical');
+  assert.equal(byId['fs-dated'].global_mtime, '2026-12-18T12:00:00.000Z');
+  assert.equal(byId['fs-dated'].global_mtime_source, 'fs');
+
+  // Verify latestTreeMtimeIso ignores node_modules/.git
+  mkdirSync(join(localGitDir, 'node_modules', 'dep'), { recursive: true });
+  writeFileSync(join(localGitDir, 'node_modules', 'dep', 'index.js'), 'x');
+  const futureTime = new Date('2030-01-01T00:00:00.000Z');
+  utimesSync(join(localGitDir, 'node_modules', 'dep', 'index.js'), futureTime, futureTime);
+  assert.equal(latestTreeMtimeIso(localGitDir), '2026-12-25T15:00:00.000Z');
+
+  // Garbage git output & non-zero exit must never throw RangeError (NaN guard -> fallback to fs)
+  const garbageGit = createNodeScriptBin(
+    join(root, 'garbage-git'),
+    'git',
+    "process.stdout.write('not-a-valid-iso-date\\n'); process.exit(0);\n",
+  );
+  const failGit = createNodeScriptBin(
+    join(root, 'fail-git'),
+    'git',
+    "process.stderr.write('boom\\n'); process.exit(128);\n",
+  );
+  assert.deepEqual(
+    resolveGlobalSkillMtime(repo, 'fs-dated', fsSkillDir, { env: { ...process.env, AGEAR_GIT_BIN: garbageGit } }),
+    { mtime: '2026-12-18T12:00:00.000Z', source: 'fs' },
+  );
+  assert.deepEqual(
+    resolveGlobalSkillMtime(repo, 'fs-dated', fsSkillDir, { env: { ...process.env, AGEAR_GIT_BIN: failGit } }),
+    { mtime: '2026-12-18T12:00:00.000Z', source: 'fs' },
+  );
+
+  // Human output dims short dates for diverged items and omits dates for identical items
+  const prevForce = process.env.FORCE_COLOR;
+  const prevNoColor = process.env.NO_COLOR;
+  process.env.FORCE_COLOR = '1';
+  delete process.env.NO_COLOR;
+  t.after(() => {
+    if (prevForce === undefined) delete process.env.FORCE_COLOR;
+    else process.env.FORCE_COLOR = prevForce;
+    if (prevNoColor === undefined) delete process.env.NO_COLOR;
+    else process.env.NO_COLOR = prevNoColor;
+  });
+
+  const multiText = formatDuplicateWorkspaceSkillsText(statusJson.duplicateWorkspaceSkills);
+  const multiPlain = stripAnsi(multiText);
+  assert.match(multiText, /\x1b\[2m\(local 2026-12-25 vs global 2026-12-20\)\x1b\[0m/);
+  const fsLine = multiPlain.split('\n').find(l => l.includes('fs-dated'));
+  assert.doesNotMatch(fsLine, /\(local /);
+
+  const singleText = formatDuplicateWorkspaceSkillsText([byId['git-dated']]);
+  assert.match(singleText, /\x1b\[2m\(local 2026-12-25 vs global 2026-12-20\)\x1b\[0m/);
 });
