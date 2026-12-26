@@ -680,7 +680,8 @@ export async function runSync(opts = {}) {
       const hasApplyActions = Boolean(
         applyResult?.skillActions?.length
         || applyResult?.hostActions?.length
-        || applyResult?.projectActions?.length,
+        || applyResult?.projectActions?.length
+        || applyResult?.mcpActions?.length,
       );
 
       logLines.push(pulledChanges
@@ -722,7 +723,7 @@ export async function runSync(opts = {}) {
           {
             ok: !hasApplyConflicts,
             code: hasApplyConflicts ? 'CONFLICTS_FOUND' : 'OK',
-            warnings: duplicateWarnings,
+            warnings: [...duplicateWarnings, ...(applyResult?.mcpWarnings ?? [])],
             nextActions: hasApplyConflicts
               ? applyConflicts.map(c => ({ command: `agear resolve ${c.id} repo`, reason: `Use repo version for ${c.kind} conflict (read-only)` }))
               : [],
@@ -1129,7 +1130,7 @@ export async function runSync(opts = {}) {
     const applyConflicts = applyResult?.conflicts ?? [];
     const hasApplyConflicts = applyConflicts.length > 0;
     const exitCode = hasApplyConflicts ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
-    const allWarnings = [...upstreamErrors, ...duplicateWarnings];
+    const allWarnings = [...upstreamErrors, ...duplicateWarnings, ...(applyResult?.mcpWarnings ?? [])];
 
     if (!opts.json && dupText) {
       logLines.push('', dupText);

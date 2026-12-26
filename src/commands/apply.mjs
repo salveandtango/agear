@@ -14,7 +14,9 @@ import {
   icon,
   style,
 } from '../core/ui.mjs';
+import { MCP_HOSTS } from '../core/mcp.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
+import { applyMcp } from '../hosts/mcp.mjs';
 import { applyProjects, auditBoundProjects, discoverRepoProjectSkillEntries } from '../hosts/projects.mjs';
 import { applySkillsAsync, auditLocalSkills, discoverRepoSkillsAsync, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 
@@ -45,6 +47,7 @@ export async function runApply(opts = {}) {
   const hostActions = [];
   const reloadHints = [];
   let projectResult;
+  let mcpResult;
   let projectAudit;
   let audit;
   let onboarding;
@@ -102,6 +105,25 @@ export async function runApply(opts = {}) {
       ? { actions: [], nextProjects: ledger.projects ?? {} }
       : applyProjects(cfg.repoPath, cfg, ledger, { dryRun, adopt, migrateLegacy, prune });
 
+    const shouldApplyMcp = !opts.host || MCP_HOSTS.includes(opts.host);
+    mcpResult = shouldApplyMcp
+      ? applyMcp(cfg.repoPath, cfg, ledger, {
+          dryRun,
+          prune,
+          force: Boolean(opts.forceMcp),
+          onlyHost: opts.host && MCP_HOSTS.includes(opts.host) ? opts.host : null,
+          env: opts.env,
+          secretsFile: opts.secretsFile,
+          stderr: opts.stderr,
+          platform: opts.platform,
+          hostPaths: opts.mcpHostPaths,
+          wrapperNodePath: opts.wrapperNodePath,
+          wrapperBinPath: opts.wrapperBinPath,
+          renameSyncImpl: opts.renameSyncImpl,
+          retryDelays: opts.retryDelays,
+        })
+      : { actions: [], nextMcp: ledger.mcp ?? {}, warnings: [], conflicts: [], missingEnv: [], invalidTemplates: [] };
+
     if (!dryRun) {
       progress.update('Saving projection state...');
       saveApplied({
@@ -109,6 +131,7 @@ export async function runApply(opts = {}) {
         skills: skillResult.nextSkills,
         extensions: nextExtensions,
         projects: projectResult.nextProjects,
+        mcp: mcpResult.nextMcp,
       });
     }
 
@@ -147,6 +170,7 @@ export async function runApply(opts = {}) {
     ...skillResult.actions.map(a => formatAction(`skill/${a.id}`, a)),
     ...hostActions.map(a => formatAction(`extension/${a.host}/${a.id}`, a)),
     ...projectResult.actions.map(a => formatAction(`project/${a.project}/${a.id}`, a)),
+    ...mcpResult.actions.map(a => formatAction(`mcp/${a.host}/${a.id}`, a)),
   ];
 
   if (!allActions.length) {
@@ -168,7 +192,8 @@ export async function runApply(opts = {}) {
   const skillConflicts = skillResult.actions.filter(a => a.action === 'conflict');
   const projectConflicts = projectResult.actions.filter(a => a.action === 'conflict');
   const projectLocalModified = projectResult.actions.filter(a => a.action === 'local-modified');
-  const totalConflicts = skillConflicts.length + projectConflicts.length;
+  const mcpConflicts = mcpResult.conflicts ?? [];
+  const totalConflicts = skillConflicts.length + projectConflicts.length + mcpConflicts.length;
 
   if (hasSkippedAdoptable) {
     tips.push(`${style.yellow('Identical local skill/project entries were skipped:')} run ${style.cmd('agear apply --adopt')} to adopt them.`);
@@ -201,19 +226,51 @@ export async function runApply(opts = {}) {
       `  ${icon.bullet()} ${style.dim('Harvest & push local project edits:')} run ${style.cmd('agear sync')}`
     );
   }
-  if (totalConflicts > 0) {
+  if (skillConflicts.length + projectConflicts.length > 0) {
     const conflictNames = [
       ...skillConflicts.map(c => `skill/${c.id}`),
       ...projectConflicts.map(c => `project/${c.project}/${c.id}`),
     ];
     tips.push(
       ...formatInlineOrBulletList(
-        style.red(`${totalConflicts} conflict(s) protected (not overwritten):`),
+        style.red(`${conflictNames.length} conflict(s) protected (not overwritten):`),
         conflictNames,
         { width: null, limit: 6, inlineMax: 1, bullet: icon.err() },
       ),
       `  ${icon.bullet()} ${style.dim('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('or')} ${style.cmd('agear resolve <id> local | repo | <file>')} ${style.dim('(preview:')} ${style.cmd('agear apply --dry-run')}${style.dim(')')}`,
       `  ${icon.bullet()} ${aiPromptLine('Run agear resolve -j, merge the conflicting local and repo items, then run agear apply -j.')}`,
+    );
+  }
+  if (mcpConflicts.length > 0) {
+    tips.push(
+      ...formatInlineOrBulletList(
+        style.red(`${mcpConflicts.length} MCP conflict(s) protected (not overwritten):`),
+        mcpConflicts.map(c => c.id),
+        { width: null, limit: 6, inlineMax: 1, bullet: icon.err() },
+      ),
+      `  ${icon.bullet()} ${style.dim('Overwrite locally modified MCP entries:')} ${style.cmd('agear mcp apply --force')} ${style.dim('or')} ${style.cmd('agear apply --force-mcp')}`,
+    );
+  }
+  for (const w of mcpResult.warnings ?? []) {
+    tips.push(`${icon.warn()} ${style.yellow(w)}`);
+  }
+  if (mcpResult.invalidTemplates?.length > 0) {
+    tips.push(
+      ...formatInlineOrBulletList(
+        style.red(`${mcpResult.invalidTemplates.length} invalid MCP template(s):`),
+        mcpResult.invalidTemplates,
+        { width: null, limit: 6, inlineMax: 1, bullet: icon.err(), formatItem: e => `${style.white(e.file)} ${style.dim(`(${e.error})`)}` },
+      ),
+    );
+  }
+  if (mcpResult.missingEnv?.length > 0) {
+    tips.push(
+      ...formatInlineOrBulletList(
+        style.yellow(`MCP server(s) missing local env variable(s):`),
+        mcpResult.missingEnv,
+        { width: null, limit: 6, inlineMax: 1, formatItem: m => `${style.white(m.id)} ${style.dim(`(${m.missingKeys.join(', ')})`)}` },
+      ),
+      `  ${icon.bullet()} ${style.dim('Configure locally:')} ${mcpResult.missingEnv.map(m => style.cmd(`agear env setup ${m.profile}`)).join(style.dim(', '))}`,
     );
   }
 
@@ -271,25 +328,31 @@ export async function runApply(opts = {}) {
     lines.push('', callout('Tips & Next steps', tips, 'warn', { width }));
   }
 
-  const projectionConflicts = totalConflicts > 0
-    ? collectConflicts(cfg, dryRun ? ledger : loadApplied())
-        .filter(c => c.kind !== 'git-merge')
-        .map(c => ({
-          id: c.id,
-          kind: c.kind,
-          ...(c.project ? { project: c.project } : {}),
-          ...(c.itemId ? { itemId: c.itemId } : {}),
-          repoPath: c.repoPath,
-          localPaths: c.localPaths,
-          diff: c.diff,
-        }))
-    : [];
+  const projectionConflicts = [
+    ...(skillConflicts.length + projectConflicts.length > 0
+      ? collectConflicts(cfg, dryRun ? ledger : loadApplied())
+          .filter(c => c.kind !== 'git-merge')
+          .map(c => ({
+            id: c.id,
+            kind: c.kind,
+            ...(c.project ? { project: c.project } : {}),
+            ...(c.itemId ? { itemId: c.itemId } : {}),
+            repoPath: c.repoPath,
+            localPaths: c.localPaths,
+            diff: c.diff,
+          }))
+      : []),
+    ...mcpConflicts,
+  ];
   const exitCode = totalConflicts > 0 ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
   const data = {
     dryRun,
     skills: skillResult.actions,
     extensions: hostActions,
     projects: projectResult.actions,
+    mcp: mcpResult.actions,
+    mcpWarnings: mcpResult.warnings ?? [],
+    mcpMissingEnv: mcpResult.missingEnv ?? [],
     reloadHints,
     conflicts: projectionConflicts,
     untrackedSkills: uniqueUntracked.map(s => s.id),
@@ -297,13 +360,21 @@ export async function runApply(opts = {}) {
   };
 
   if (opts.json) {
-    const nextActions = projectionConflicts.map(c => ({
-      command: `agear resolve ${c.id} local|repo|-`,
-      reason: `Resolve ${c.kind} conflict`,
-    }));
+    const nextActions = [
+      ...projectionConflicts
+        .filter(c => !String(c.kind).startsWith('mcp-'))
+        .map(c => ({
+          command: `agear resolve ${c.id} local|repo|-`,
+          reason: `Resolve ${c.kind} conflict`,
+        })),
+      ...(mcpConflicts.length > 0
+        ? [{ command: 'agear mcp apply --force', reason: 'Overwrite locally modified MCP entries if intended' }]
+        : []),
+    ];
     const payload = jsonEnvelope(data, {
       ok: totalConflicts === 0,
       code: totalConflicts > 0 ? 'CONFLICTS_FOUND' : 'OK',
+      warnings: mcpResult.warnings ?? [],
       nextActions,
     });
     return {
@@ -314,6 +385,8 @@ export async function runApply(opts = {}) {
       skillActions: skillResult.actions,
       hostActions,
       projectActions: projectResult.actions,
+      mcpActions: mcpResult.actions,
+      mcpWarnings: mcpResult.warnings ?? [],
       reloadHints,
       projectAudit,
       audit,
@@ -329,6 +402,8 @@ export async function runApply(opts = {}) {
     skillActions: skillResult.actions,
     hostActions,
     projectActions: projectResult.actions,
+    mcpActions: mcpResult.actions,
+    mcpWarnings: mcpResult.warnings ?? [],
     reloadHints,
     projectAudit,
     audit,

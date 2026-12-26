@@ -17,7 +17,12 @@ export function isAvailable() {
 }
 
 function readOpenCodeConfig(configPath) {
-  const existing = readJsonOptional(configPath);
+  let existing;
+  try {
+    existing = readJsonOptional(configPath);
+  } catch {
+    return null;
+  }
   if (existing && typeof existing === 'object') return existing;
   return { $schema: 'https://opencode.ai/config.json', plugins: [] };
 }
@@ -35,6 +40,7 @@ export function inspect(repoDir, ledger) {
   const repoExts = discoverHostExtensions(repoDir, HOST);
   const byId = new Map(repoExts.map(e => [e.id, e]));
   const oc = readOpenCodeConfig(paths.opencodeConfig);
+  if (!oc) return [];
   const rawPlugins = Array.isArray(oc.plugins) ? oc.plugins : [];
   const entries = rawPlugins.map(e => resolvePluginEntry(e, paths.opencodeDir));
   const recordedHost = ledger.extensions?.[HOST] ?? {};
@@ -80,6 +86,16 @@ export function apply(repoDir, ledger, { dryRun = false, prune = true, onlyIds =
   let configChanged = false;
 
   const oc = readOpenCodeConfig(paths.opencodeConfig);
+  if (!oc) {
+    return {
+      host: HOST,
+      actions: [],
+      next,
+      needsReload: false,
+      reloadHint: 'Reopen OpenCode to load plugin changes.',
+      inspected: [],
+    };
+  }
   const plugins = Array.isArray(oc.plugins) ? [...oc.plugins] : [];
 
   for (const item of inspected) {

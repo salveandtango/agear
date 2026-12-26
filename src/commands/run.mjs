@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
+import { join } from 'node:path';
 import { loadConfig } from '../core/config.mjs';
 import { createSecretStore, loadAllEnvProfiles, resolveProfilesForSkill } from '../core/env.mjs';
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
-import { isGitRepo } from '../core/git.mjs';
+import { prepareCommandSpawn } from '../core/exec.mjs';
 import { defaultPromptSecret } from './env.mjs';
 const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
 
@@ -13,7 +15,7 @@ const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
  */
 export async function runRun(opts = {}) {
   const cfg = loadConfig();
-  if (!isGitRepo(cfg.repoPath)) {
+  if (!existsSync(join(cfg.repoPath, '.git'))) {
     throw new AgearError(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`, {
       exitCode: EXIT_CODES.NOT_INITIALIZED,
       code: 'NOT_INITIALIZED',
@@ -176,14 +178,16 @@ export async function runRun(opts = {}) {
   }
 
   const [cmd, ...cmdArgs] = afterDash;
+  const spec = prepareCommandSpawn(cmd, cmdArgs, { env: childEnv, platform: opts.platform });
   return new Promise((resolvePromise) => {
     let child;
     try {
-      child = spawn(cmd, cmdArgs, {
+      child = spawn(spec.command, spec.args, {
         stdio: opts.stdio ?? 'inherit',
         env: childEnv,
         shell: false,
         cwd: opts.cwd,
+        ...spec.options,
       });
     } catch (error) {
       stderr?.write?.(`agear run: failed to execute "${cmd}": ${error.message}\n`);

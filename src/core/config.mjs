@@ -652,7 +652,7 @@ export function saveConfig(next) {
 export function loadApplied() {
   const file = appliedFile();
   if (!existsSync(file)) {
-    return { version: 1, skills: {}, extensions: {}, projects: {} };
+    return { version: 1, skills: {}, extensions: {}, projects: {}, mcp: {} };
   }
   try {
     const raw = JSON.parse(readFileSync(file, 'utf8'));
@@ -661,6 +661,7 @@ export function loadApplied() {
       skills: raw.skills && typeof raw.skills === 'object' ? raw.skills : {},
       extensions: raw.extensions && typeof raw.extensions === 'object' ? raw.extensions : {},
       projects: raw.projects && typeof raw.projects === 'object' ? raw.projects : {},
+      mcp: raw.mcp && typeof raw.mcp === 'object' && !Array.isArray(raw.mcp) ? raw.mcp : {},
     };
   } catch (error) {
     throw new Error(`Invalid applied ledger at ${file}: ${error.message}`);
@@ -673,6 +674,7 @@ export function saveApplied(ledger) {
     skills: ledger.skills ?? {},
     extensions: ledger.extensions ?? {},
     projects: ledger.projects ?? {},
+    mcp: ledger.mcp ?? {},
   };
   writeJsonAtomic(appliedFile(), clean);
   return clean;

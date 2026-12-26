@@ -98,6 +98,160 @@ export function decodeTextForSecurityScan(relativePath, buf) {
   return buf.toString('utf8');
 }
 
+const MCP_TEMPLATE_PATH_RE = /^(?:.*\/)?mcp\/[^/]+\.json$/iu;
+const MCP_PLACEHOLDER_SINGLE_RE = /^(?:\$\{[A-Z][A-Z0-9_]*\}|\$\{env:[A-Z][A-Z0-9_]*\}|\{env:[A-Z][A-Z0-9_]*\})$/u;
+const MCP_PLACEHOLDER_GLOBAL_RE = /\$\{[A-Z][A-Z0-9_]*\}|\$\{env:[A-Z][A-Z0-9_]*\}|\{env:[A-Z][A-Z0-9_]*\}/gu;
+const MCP_SENSITIVE_HEADER_RE = /(?:^authorization$|^proxy-authorization$|^cookie$|^set-cookie$|auth|token|secret|key|password|credential|bearer|session)/iu;
+const MCP_AUTH_SCHEME_RE = /\b(?:Bearer|Basic|Token|ApiKey|Digest)\b/giu;
+const MCP_SENSITIVE_QUERY_PARAM_RE = /^(?:api[_-]?key|apikey|token|access[_-]?token|auth[_-]?token|secret|client[_-]?secret|key|password|passwd|auth)$/iu;
+const MCP_SECRET_CLI_FLAG_RE = /^--?(?:api[-_]?key|token|access[-_]?token|auth[-_]?token|secret|password|passwd|bearer)$/iu;
+
+function shannonEntropy(str) {
+  const s = String(str ?? '');
+  if (!s.length) return 0;
+  const counts = new Map();
+  for (const ch of s) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  let h = 0;
+  for (const count of counts.values()) {
+    const p = count / s.length;
+    h -= p * Math.log2(p);
+  }
+  return h;
+}
+
+function isLikelyPlaintextToken(token) {
+  const tok = String(token ?? '').trim();
+  if (tok.length < 20) return false;
+  if (/^[a-z0-9.+-]+\/[a-z0-9.+-]+(?:;\s*[a-z0-9._=-]+)?$/iu.test(tok)) return false;
+  if (/^\d+(?:\.\d+)*$/u.test(tok)) return false;
+  if (/^[0-9a-f]{24,}$/iu.test(tok)) return true;
+  const hasLower = /[a-z]/u.test(tok);
+  const hasUpper = /[A-Z]/u.test(tok);
+  const hasDigit = /\d/u.test(tok);
+  const classes = (hasLower ? 1 : 0) + (hasUpper ? 1 : 0) + (hasDigit ? 1 : 0);
+  if (tok.length >= 24 && /^[A-Za-z0-9+/=_-]+$/u.test(tok) && classes >= 2) {
+    return shannonEntropy(tok) >= 3.2;
+  }
+  return classes >= 2 && shannonEntropy(tok) >= 3.5;
+}
+
+function findLineNumber(lines, needles) {
+  for (const needle of needles) {
+    if (!needle) continue;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].includes(needle)) return i + 1;
+    }
+  }
+  return 1;
+}
+
+function scanMcpJsonSecrets(relativePath, text, lines) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+
+  const findings = [];
+  const push = (line, rule) => {
+    const idx = line - 1;
+    if (idx >= 0 && idx < lines.length && lines[idx].includes(ALLOW_MARKER)) return;
+    findings.push({ file: relativePath, line, rule });
+  };
+
+  // 1. env: object values must be placeholders; array entries must not contain '='
+  if (parsed.env && typeof parsed.env === 'object') {
+    if (Array.isArray(parsed.env)) {
+      for (const item of parsed.env) {
+        if (typeof item === 'string' && item.includes('=')) {
+          const line = findLineNumber(lines, [JSON.stringify(item), item.split('=')[0], '"env"']);
+          push(line, 'mcp-plaintext-env');
+        }
+      }
+    } else {
+      for (const [key, val] of Object.entries(parsed.env)) {
+        if (typeof val !== 'string') continue;
+        const trimmed = val.trim();
+        if (trimmed.length > 0 && !MCP_PLACEHOLDER_SINGLE_RE.test(trimmed)) {
+          const line = findLineNumber(lines, [JSON.stringify(key), '"env"']);
+          push(line, 'mcp-plaintext-env');
+        }
+      }
+    }
+  }
+
+  // 2. headers: sensitive headers may only contain auth schemes + placeholders; others checked for token entropy
+  if (parsed.headers && typeof parsed.headers === 'object' && !Array.isArray(parsed.headers)) {
+    for (const [headerName, val] of Object.entries(parsed.headers)) {
+      if (typeof val !== 'string') continue;
+      const residual = val.replace(MCP_PLACEHOLDER_GLOBAL_RE, '');
+      const line = findLineNumber(lines, [JSON.stringify(headerName), '"headers"']);
+      if (MCP_SENSITIVE_HEADER_RE.test(headerName)) {
+        const cleaned = residual.replace(MCP_AUTH_SCHEME_RE, '').replace(/[\s:=,;]+/gu, '');
+        if (cleaned.length > 0) {
+          push(line, 'mcp-plaintext-header');
+        }
+      } else {
+        const hasSchemeLiteral = /\b(?:Bearer|Basic|Token)\s+\S+/iu.test(residual);
+        const hasHighEntropy = residual
+          .split(/[\s,;]+/u)
+          .filter(Boolean)
+          .some(isLikelyPlaintextToken);
+        if (hasSchemeLiteral || hasHighEntropy) {
+          push(line, 'mcp-plaintext-header');
+        }
+      }
+    }
+  }
+
+  // 3. url: sensitive query parameters must use placeholders
+  if (typeof parsed.url === 'string' && parsed.url.trim()) {
+    const marker = '__AGEAR_MCP_PH__';
+    const safeUrl = parsed.url.replace(MCP_PLACEHOLDER_GLOBAL_RE, marker);
+    try {
+      const u = new URL(safeUrl);
+      for (const [param, val] of u.searchParams.entries()) {
+        if (!MCP_SENSITIVE_QUERY_PARAM_RE.test(param)) continue;
+        const stripped = val.replaceAll(marker, '').trim();
+        if (stripped.length > 0) {
+          const line = findLineNumber(lines, [`${param}=`, '"url"']);
+          push(line, 'mcp-plaintext-url-secret');
+        }
+      }
+    } catch {
+      // ignore unparseable URLs
+    }
+  }
+
+  // 4. args: secret CLI flags must not carry plaintext literal values
+  if (Array.isArray(parsed.args)) {
+    for (let i = 0; i < parsed.args.length; i++) {
+      const arg = parsed.args[i];
+      if (typeof arg !== 'string') continue;
+      const eqIdx = arg.indexOf('=');
+      if (eqIdx > 0) {
+        const flag = arg.slice(0, eqIdx);
+        const val = arg.slice(eqIdx + 1).trim();
+        if (MCP_SECRET_CLI_FLAG_RE.test(flag) && val.length > 0 && !MCP_PLACEHOLDER_SINGLE_RE.test(val)) {
+          const line = findLineNumber(lines, [JSON.stringify(arg), JSON.stringify(flag), '"args"']);
+          push(line, 'mcp-plaintext-arg');
+        }
+      } else if (MCP_SECRET_CLI_FLAG_RE.test(arg) && i + 1 < parsed.args.length) {
+        const nextVal = String(parsed.args[i + 1] ?? '').trim();
+        if (nextVal.length > 0 && !MCP_PLACEHOLDER_SINGLE_RE.test(nextVal)) {
+          const line = findLineNumber(lines, [JSON.stringify(arg), '"args"']);
+          push(line, 'mcp-plaintext-arg');
+        }
+        i += 1;
+      }
+    }
+  }
+
+  return findings;
+}
+
 export function scanBufferForSecrets(relativePath, buf) {
   const findings = [];
   const base = relativePath.split('/').at(-1) ?? '';
@@ -126,6 +280,19 @@ export function scanBufferForSecrets(relativePath, buf) {
       }
     }
   }
+
+  const normalizedRel = String(relativePath ?? '').replace(/\\/gu, '/');
+  if (MCP_TEMPLATE_PATH_RE.test(normalizedRel)) {
+    const seen = new Set(findings.map(f => `${f.file}\0${f.line}\0${f.rule}`));
+    for (const f of scanMcpJsonSecrets(relativePath, text, lines)) {
+      const key = `${f.file}\0${f.line}\0${f.rule}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        findings.push(f);
+      }
+    }
+  }
+
   return findings;
 }
 

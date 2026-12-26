@@ -28,6 +28,7 @@ import {
   formatDuplicateWorkspaceSkillWarnings,
 } from '../core/workspace-skills.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
+import { inspectMcp } from '../hosts/mcp.mjs';
 import { auditBoundProjects, inspectProjects } from '../hosts/projects.mjs';
 import { auditLocalSkills, findUnenabledSkillTargets, inspectSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 
@@ -433,6 +434,81 @@ function addEnvChecks(addCheck, cfg, opts) {
   }
 }
 
+function addMcpChecks(addCheck, cfg, ledger, opts) {
+  const report = inspectMcp(cfg.repoPath, cfg, ledger, {
+    env: opts.env,
+    secretsFile: opts.secretsFile,
+    stderr: opts.stderr,
+    platform: opts.platform,
+    hostPaths: opts.mcpHostPaths,
+    wrapperNodePath: opts.wrapperNodePath,
+    wrapperBinPath: opts.wrapperBinPath,
+  });
+
+  const allItems = Object.values(report.hosts).flatMap(h => h.items);
+  const conflicts = [
+    ...allItems.filter(i => i.status === 'mcp-modified' || i.status === 'mcp-conflict').map(i => `${i.host}/${i.id}`),
+    ...report.stale.filter(i => i.status === 'stale-modified').map(i => `${i.host}/${i.id}`),
+  ];
+  const pending = [
+    ...allItems.filter(i => i.status === 'needs-apply' || i.status === 'needs-update').map(i => `${i.host}/${i.id}`),
+    ...report.stale.filter(i => i.status === 'stale-removed').map(i => `${i.host}/${i.id}`),
+  ];
+
+  if (report.invalidTemplates.length > 0) {
+    addCheck({
+      id: 'mcp.config',
+      title: 'MCP configs',
+      status: 'fail',
+      detail: `${report.invalidTemplates.length} invalid MCP template(s): ${formatSampleList(report.invalidTemplates, 4, e => `${e.file} (${e.error})`)}`,
+      fix: 'Fix invalid JSON/schema under <repo>/mcp/*.json',
+    });
+  } else if (conflicts.length > 0 || report.warnings.length > 0 || pending.length > 0 || report.missingEnv.length > 0) {
+    const parts = [];
+    const fixes = [];
+    if (conflicts.length > 0) {
+      parts.push(`${conflicts.length} conflict(s): ${formatSampleList(conflicts, 4)}`);
+      fixes.push('agear mcp apply --force');
+    }
+    if (pending.length > 0) {
+      parts.push(`${pending.length} pending projection(s): ${formatSampleList(pending, 4)}`);
+      fixes.push('agear apply');
+    }
+    if (report.missingEnv.length > 0) {
+      parts.push(`missing env: ${report.missingEnv.map(m => `${m.id} (${m.missingKeys.join(', ')})`).join('; ')}`);
+      fixes.push(...report.missingEnv.map(m => `agear env setup ${m.profile}`));
+    }
+    if (report.warnings.length > 0) {
+      parts.push(...report.warnings);
+    }
+    addCheck({
+      id: 'mcp.config',
+      title: 'MCP configs',
+      status: 'warn',
+      detail: parts.join('; '),
+      ...(fixes.length > 0 ? { fix: [...new Set(fixes)].join(' && ') } : {}),
+    });
+  } else {
+    addCheck({
+      id: 'mcp.config',
+      title: 'MCP configs',
+      status: 'pass',
+      detail: report.servers.length > 0
+        ? `${report.servers.length} MCP server template(s) synced`
+        : 'No MCP server templates configured',
+    });
+  }
+
+  return {
+    servers: report.servers.map(s => ({ id: s.id, transport: s.transport, enabled: s.enabled, env: s.env })),
+    conflicts,
+    pending,
+    warnings: report.warnings,
+    missingEnv: report.missingEnv,
+    invalidTemplates: report.invalidTemplates,
+  };
+}
+
 function addRuntimeChecks(addCheck, opts) {
   const { cleaned: nodeVer, major: nodeMajor } = parseNodeMajor(opts.nodeVersion ?? process.versions.node);
   if (Number.isFinite(nodeMajor) && nodeMajor >= 20) {
@@ -610,6 +686,7 @@ export function runDoctor(opts = {}) {
 
   let cfg = null;
   let configError = null;
+  let mcpSummary = null;
   try {
     cfg = loadConfig();
   } catch (error) {
@@ -659,6 +736,7 @@ export function runDoctor(opts = {}) {
     addSkillProjectionCheck(addCheck, cfg, ledger);
     addProjectChecks(addCheck, cfg, ledger, onboarding);
     addEnvChecks(addCheck, cfg, opts);
+    mcpSummary = addMcpChecks(addCheck, cfg, ledger, opts);
   }
 
   const summary = summarizeChecks(checks);
@@ -669,6 +747,7 @@ export function runDoctor(opts = {}) {
     : [];
   const duplicateWarnings = formatDuplicateWorkspaceSkillWarnings(duplicateWorkspaceSkills);
 
+  const combinedWarnings = [...duplicateWarnings, ...(mcpSummary?.warnings ?? [])];
   const payload = {
     schema_version: SCHEMA_VERSION,
     ok,
@@ -676,8 +755,9 @@ export function runDoctor(opts = {}) {
     summary,
     repoPath: cfg?.repoPath ?? null,
     checks,
+    ...(mcpSummary ? { mcp: mcpSummary } : {}),
     duplicateWorkspaceSkills,
-    ...(duplicateWarnings.length ? { warnings: duplicateWarnings } : {}),
+    ...(combinedWarnings.length ? { warnings: combinedWarnings } : {}),
   };
 
   if (opts.json) {

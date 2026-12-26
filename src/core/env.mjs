@@ -80,6 +80,7 @@ function normalizeProfileEntry(id, raw, scope, sourceFile) {
     sourceFile,
     description: raw?.description ? stripControlChars(raw.description).trim() : '',
     skills: Array.isArray(raw?.skills) ? raw.skills.map(String) : [],
+    mcp: Array.isArray(raw?.mcp) ? raw.mcp.map(String) : [],
     keys,
     vars: keys,
   };
@@ -470,6 +471,117 @@ export function upsertSkillEnvProfile(repoPath, skillId, rawKeys, { profileId = 
     filePath,
     skills: doc.profiles[id].skills,
     keys: doc.profiles[id].keys,
+  };
+}
+
+/**
+ * Create or update an MCP server env declaration in `<repo>/env-profiles.json`.
+ * Uses `mcp: [...]` (keeping `skills` untouched) so dangling-skill audits ignore MCP entries.
+ */
+export function upsertMcpEnvProfile(repoPath, mcpId, rawKeys, { profileId = `mcp-${mcpId}`, description = '' } = {}) {
+  if (!mcpId || !isValidId(mcpId)) {
+    throw new Error(`Invalid MCP server id "${mcpId}".`);
+  }
+  const id = String(profileId ?? `mcp-${mcpId}`).trim();
+  if (!id || FORBIDDEN_PROFILE_KEYS.has(id) || !isValidId(id)) {
+    throw new Error(`Invalid env profile id "${profileId}".`);
+  }
+  const parsedKeys = [];
+  const seenKeyNames = new Set();
+  for (const raw of rawKeys ?? []) {
+    const keyName = String(raw ?? '').trim();
+    if (!ENV_KEY_RE.test(keyName)) {
+      throw new Error(`Invalid env var key "${raw}". Use uppercase letters, digits, and underscores.`);
+    }
+    if (!seenKeyNames.has(keyName)) {
+      seenKeyNames.add(keyName);
+      parsedKeys.push(keyName);
+    }
+  }
+  if (!parsedKeys.length) {
+    throw new Error('Provide at least one environment variable name for the MCP env profile.');
+  }
+
+  const filePath = join(repoPath, 'env-profiles.json');
+  let doc = { version: 1, profiles: {} };
+  if (existsSync(filePath)) {
+    doc = JSON.parse(readFileSyncSafe(filePath));
+    if (!doc.profiles || typeof doc.profiles !== 'object') doc.profiles = {};
+  }
+
+  const existing = Object.hasOwn(doc.profiles, id) ? doc.profiles[id] : { skills: [], mcp: [], keys: [] };
+  const skillsList = Array.isArray(existing.skills) ? existing.skills.map(String) : [];
+  const mcpSet = new Set(Array.isArray(existing.mcp) ? existing.mcp.map(String) : []);
+  mcpSet.add(mcpId);
+
+  const existingKeys = Array.isArray(existing.keys)
+    ? existing.keys
+    : Array.isArray(existing.vars)
+      ? existing.vars
+      : [];
+  const keyByName = new Map();
+  for (const k of existingKeys) {
+    const kName = typeof k === 'string' ? k : String(k?.name ?? k?.key ?? '');
+    if (kName) keyByName.set(kName, k);
+  }
+  for (const kName of parsedKeys) {
+    if (!keyByName.has(kName)) keyByName.set(kName, kName);
+  }
+
+  doc.profiles[id] = {
+    description: description || existing.description || `MCP server ${mcpId}`,
+    skills: skillsList,
+    mcp: [...mcpSet],
+    keys: [...keyByName.values()],
+  };
+  writeJsonAtomic(filePath, doc, 0o644);
+  return {
+    profile: id,
+    scope: 'global',
+    filePath,
+    skills: doc.profiles[id].skills,
+    mcp: doc.profiles[id].mcp,
+    keys: doc.profiles[id].keys,
+  };
+}
+
+/**
+ * Remove `mcpId` from an MCP env profile's `mcp` list in `<repo>/env-profiles.json`.
+ * Deletes the profile entry if neither `mcp` nor `skills` references remain.
+ */
+export function cleanupMcpEnvProfile(repoPath, mcpId, profileId = `mcp-${mcpId}`) {
+  if (!profileId || FORBIDDEN_PROFILE_KEYS.has(profileId)) {
+    throw new Error(`Invalid profile id "${profileId}".`);
+  }
+  const filePath = join(repoPath, 'env-profiles.json');
+  if (!existsSync(filePath)) {
+    return { updated: false, removedProfile: false, filePath };
+  }
+  const doc = JSON.parse(readFileSyncSafe(filePath));
+  if (!doc?.profiles || !Object.hasOwn(doc.profiles, profileId)) {
+    return { updated: false, removedProfile: false, filePath };
+  }
+  const entry = doc.profiles[profileId];
+  const currentMcp = Array.isArray(entry?.mcp) ? entry.mcp.map(String) : [];
+  if (!currentMcp.includes(mcpId)) {
+    return { updated: false, removedProfile: false, filePath };
+  }
+  const remainingMcp = currentMcp.filter(id => id !== mcpId);
+  const remainingSkills = Array.isArray(entry?.skills) ? entry.skills.map(String) : [];
+  if (remainingMcp.length === 0 && remainingSkills.length === 0) {
+    delete doc.profiles[profileId];
+    writeJsonAtomic(filePath, doc, 0o644);
+    return { updated: true, removedProfile: true, filePath, profile: profileId };
+  }
+  entry.mcp = remainingMcp;
+  writeJsonAtomic(filePath, doc, 0o644);
+  return {
+    updated: true,
+    removedProfile: false,
+    filePath,
+    profile: profileId,
+    remainingMcp,
+    remainingSkills,
   };
 }
 

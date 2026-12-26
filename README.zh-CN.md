@@ -134,6 +134,7 @@ agear sync                    # 纳入、确认、同步并应用
 | `agear eject [--restore-copies] [--dry-run] [-j]` | 将本机所有受管技能软链接/Junction 无损还原为独立实体目录并清理本机状态账本（默认保留同步仓库；别名：`agear unlink`） |
 | `agear import skills\|extension ...` | 高级用法：把任意目录中的本地技能或宿主扩展复制进仓库 |
 | `agear project [list\|add\|bind\|targets\|import\|rename\|unbind\|remove]` | 管理绑定项目与项目内技能目录 |
+| `agear mcp [list\|add\|remove\|apply\|import --dry-run]` | 管理仓库 `mcp/<id>.json` 模板并无损投影到 Claude Code、Cursor 与 OpenCode |
 | `agear ignore <id \| project/<name>/<id>>` | 将技能永久保留在本机（配合 `ignore --list`、`unignore`） |
 | `agear upstream [list\|import-lock\|pin\|remove]` | 查看或管理已追踪的上游来源 |
 | `agear env [list\|add\|check\|setup\|set\|unset\|remove]` | 声明、检查并存储本机密钥变量 |
@@ -161,6 +162,28 @@ agear sync --pull-only                  # 一次性只读拉取并应用（不�
 - `--pull-only` 与写操作专属参数（`-m/--message`、`--with-updates`、`--delete-removed`、`--restore-removed`、`--no-push`）组合时会报 `UNSUPPORTED_OPTION`。
 - 遇到远端错误绝不删本地文件：分支保护拒推（`PUSH_PROTECTED`）、推送 403（`PUSH_FORBIDDEN`）、拉取 401（`REMOTE_AUTH_FAILED`）、拉取 403（`REMOTE_ACCESS_DENIED`）、拉取 404（`REMOTE_NOT_FOUND`）及断网/超时都会保留本地提交且绝不移除本机受管技能。账号权限边界始终留在你的 Git 托管平台上。
 - 未绑定工作区同名技能提醒：运行 `agear status`、`agear doctor`、`agear sync` 时，若当前目录存在未绑定到 Agear 且与全局同名的 Skill（扫描 `.agents/skills`、`.claude/skills`、`.opencode/skills`、`.cursor/skills`、`.cline/skills`、`.github/skills`、`.roo/skills`、`.codebuddy/skills`），会以只读方式提醒并计算原始字节 SHA-256（`-j` 输出中的 `duplicateWorkspaceSkills` 与 `warnings`，绝不放进 `next_actions`，也不改变原有退出码）。
+
+### MCP 配置模板同步（v1）
+
+Agear 支持在仓库 `<repo>/mcp/<id>.json`（每 server 一文件，`schema_version: 1`，支持 `stdio` 与 `http`）维护规范模板，并外科手术式合并到 **Claude Code**（`~/.claude.json`）、**Cursor**（`~/.cursor/mcp.json`）与 **OpenCode**（`~/.config/opencode/opencode.json`）：
+
+```sh
+# stdio server：使用绝对 Node 路径 + agear run -p mcp-<id> 注入本地密钥，stdout 纯净
+agear mcp add github --command npx --arg -y --arg @modelcontextprotocol/server-github --env GITHUB_TOKEN
+
+# http server：按宿主原生占位符语法转写 ${VAR}，绝不落盘明文密钥
+agear mcp add docs --url https://mcp.example.com/mcp --header 'Authorization=Bearer ${DOCS_TOKEN}'
+
+# 查看状态、只读预览本机已有配置（脱敏且建议变量名）或安全移除
+agear mcp list -j
+agear mcp import --dry-run
+agear mcp remove github
+```
+
+- **非侵入合并与冲突保护**：保留宿主配置中的无关字段（如 `~/.claude.json` 的账号、历史、UI 状态以及用户手写的非受管 MCP），保留原缩进与换行符，首次写入前保存一次性 `.agear.bak` 备份，并在本机 `v2-applied.json` 的 `mcp` 分区追踪哈希。本地改过的条目会标为 `mcp-modified` 并受保护，除非显式传入 `agear mcp apply --force` 或 `agear apply --force-mcp`。
+- **JSONC 安全跳过**：若 OpenCode 仅存在 `opencode.jsonc` 或配置文件包含注释/尾逗号无法用纯 `JSON.parse` 解析，Agear 会安全跳过且绝不覆盖，并输出警告（`Skipped opencode MCP config (JSONC comments unsupported in v1; use plain JSON): ...`）。
+- **密钥拦截与 GUI 兼容**：提交前扫描会拦截 `mcp/*.json` 中 `headers`、`env`、URL 查询参数或敏感 CLI 参数里的明文密钥（`SECRET_DETECTED`，退出码 `3`）。包装后的 `stdio` 命令使用绝对 `process.execPath` 与绝对 `bin/agear.mjs`，免受 GUI 宿主 `PATH` 缺失及 Windows `.cmd` shim 影响。
+- **主链路集成与只读限制**：`agear apply`、`agear sync`、`agear status`、`agear doctor` 自动包含 MCP 投影、冲突、JSONC 跳过警告与缺失环境变量名；`read-only` 模式下 `agear mcp add` / `remove` 会返回 `READ_ONLY_MODE`（退出码 `2`）。v1 的 `agear mcp import` 仅支持 `--dry-run` 只读预览。
 
 ## 支持的工具
 

@@ -134,6 +134,7 @@ Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](h
 | `agear eject [--restore-copies] [--dry-run] [-j]` | Restore all managed skill links/junctions to standalone local folders and clear local state (preserves sync repo; alias: `agear unlink`) |
 | `agear import skills\|extension ...` | Advanced: copy local skills or host extensions into the repo |
 | `agear project [list\|add\|bind\|targets\|import\|rename\|unbind\|remove]` | Manage bound projects and per-project skill directories |
+| `agear mcp [list\|add\|remove\|apply\|import --dry-run]` | Manage canonical `mcp/<id>.json` templates and project into Claude Code, Cursor, and OpenCode |
 | `agear ignore <id \| project/<name>/<id>>` | Keep a skill machine-local forever (`ignore --list`, `unignore`) |
 | `agear upstream [list\|import-lock\|pin\|remove]` | Inspect or manage tracked upstream sources |
 | `agear env [list\|add\|check\|setup\|set\|unset\|remove]` | Declare, check, and store local secret variables |
@@ -165,6 +166,28 @@ agear sync --pull-only                  # one-shot pull + apply without changing
 - `--pull-only` rejects write-only flags (`-m/--message`, `--with-updates`, `--delete-removed`, `--restore-removed`, `--no-push`) with `UNSUPPORTED_OPTION`.
 - Remote errors stay non-destructive: branch protection (`PUSH_PROTECTED`), push 403 (`PUSH_FORBIDDEN`), fetch 401 (`REMOTE_AUTH_FAILED`), fetch 403 (`REMOTE_ACCESS_DENIED`), fetch 404 (`REMOTE_NOT_FOUND`), and network timeouts keep local commits and never remove local skills. Repository permissions stay on your Git host.
 - Unbound workspace check: `agear status`, `agear doctor`, and `agear sync` warn (read-only, without changing exit codes) if the current directory contains `.agents/skills`, `.claude/skills`, `.opencode/skills`, `.cursor/skills`, `.cline/skills`, `.github/skills`, `.roo/skills`, or `.codebuddy/skills` entries with the same ID as a global skill (`duplicateWorkspaceSkills` in `-j` output, never added to `next_actions`).
+
+### MCP config template sync (v1)
+
+Agear can keep one canonical JSON template per MCP server under `<repo>/mcp/<id>.json` (`schema_version: 1`, `stdio` or `http`) and project it non-invasively into **Claude Code** (`~/.claude.json`), **Cursor** (`~/.cursor/mcp.json`), and **OpenCode** (`~/.config/opencode/opencode.json`):
+
+```sh
+# stdio server with secrets injected at launch via absolute node + agear run -p mcp-<id>
+agear mcp add github --command npx --arg -y --arg @modelcontextprotocol/server-github --env GITHUB_TOKEN
+
+# http server with host-specific ${VAR} placeholder rewriting (never writes plaintext secrets)
+agear mcp add docs --url https://mcp.example.com/mcp --header 'Authorization=Bearer ${DOCS_TOKEN}'
+
+# Inspect, preview existing host configs (read-only, redacted), or remove cleanly
+agear mcp list -j
+agear mcp import --dry-run
+agear mcp remove github
+```
+
+- **Surgical merge & conflict protection:** preserves unrelated host fields (such as Claude Code account/history/UI state and user-managed MCP servers), keeps original indentation and line endings, writes a one-time `.agear.bak` backup, and tracks entry hashes in local `v2-applied.json`. Locally edited entries are reported as `mcp-modified` and never overwritten unless you pass `agear mcp apply --force` or `agear apply --force-mcp`.
+- **Safe JSONC skipping:** if OpenCode uses `opencode.jsonc` or a config contains comments/trailing commas that plain `JSON.parse` cannot read, Agear skips it untouched with a warning (`Skipped opencode MCP config (JSONC comments unsupported in v1; use plain JSON): ...`).
+- **Secret guard & GUI safety:** plaintext secrets in `mcp/*.json` (`headers`, `env`, secret query params, or secret CLI flags) are blocked before commit with exit `3` (`SECRET_DETECTED`). Wrapped `stdio` servers invoke absolute `process.execPath` + absolute `bin/agear.mjs run -p <profile> -- ...` so GUI hosts work without inheriting shell `PATH` while keeping `stdout` 100% pure for JSON-RPC.
+- **Lifecycle & read-only guard:** `agear apply`, `agear sync`, `agear status`, and `agear doctor` include MCP status automatically; `agear mcp add` and `agear mcp remove` are blocked in `read-only` mode (`READ_ONLY_MODE`, exit `2`). `agear mcp import` without `--dry-run` is not yet implemented in v1.
 
 ## Supported tools
 
