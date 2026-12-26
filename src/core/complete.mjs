@@ -3,6 +3,14 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const MAX_COMPLETIONS = 200;
+const MAX_COMPLETION_READ_BYTES = 1024 * 1024;
+
+const JSON_HELP_FLAGS = Object.freeze([
+  ['--json', 'Output structured JSON'],
+  ['-j', 'Output structured JSON'],
+  ['--help', 'Show help'],
+  ['-h', 'Show help'],
+]);
 
 const TOP_LEVEL_COMMANDS = Object.freeze([
   ['add', 'Add skill(s) from GitHub, npx skills, or local path'],
@@ -327,6 +335,9 @@ const COMMAND_FLAGS = Object.freeze({
     ['--help', 'Show help'],
     ['-h', 'Show help'],
   ],
+  'project list': JSON_HELP_FLAGS,
+  'project rename': JSON_HELP_FLAGS,
+  'project unbind': JSON_HELP_FLAGS,
   'project add': [
     ['--name', 'Project name in <repo>/projects/'],
     ['--targets', 'Override project skill dirs'],
@@ -392,6 +403,7 @@ const COMMAND_FLAGS = Object.freeze({
     ['--help', 'Show help'],
     ['-h', 'Show help'],
   ],
+  'mcp list': JSON_HELP_FLAGS,
   'mcp add': [
     ['--command', 'Executable for stdio MCP server'],
     ['--arg', 'Argument for stdio command (repeatable)'],
@@ -442,6 +454,8 @@ const COMMAND_FLAGS = Object.freeze({
     ['--help', 'Show help'],
     ['-h', 'Show help'],
   ],
+  'env list': JSON_HELP_FLAGS,
+  'env unset': JSON_HELP_FLAGS,
   'env add': [
     ['--project', 'Declare env vars on a project skill'],
     ['--profile', 'Custom env profile name'],
@@ -590,6 +604,18 @@ const COMMAND_ALIASES = Object.freeze({
   unlink: 'eject',
 });
 
+const SUBCOMMAND_ALIASES = Object.freeze({
+  project: Object.freeze({ ls: 'list', mv: 'rename', rm: 'remove', 'skill-dirs': 'targets' }),
+  mcp: Object.freeze({ ls: 'list', rm: 'remove' }),
+  env: Object.freeze({ ls: 'list', rm: 'unset' }),
+});
+
+function readSmallRegularFile(filePath) {
+  const info = statSync(filePath);
+  if (!info.isFile() || info.size > MAX_COMPLETION_READ_BYTES) return null;
+  return readFileSync(filePath, 'utf8');
+}
+
 function sanitizeText(raw) {
   return String(raw ?? '')
     .replace(/[\u0000-\u001f\u007f]+/gu, ' ')
@@ -729,7 +755,8 @@ function readSkillDescription(skillDir) {
   try {
     const file = join(skillDir, 'SKILL.md');
     if (!existsSync(file)) return '';
-    const text = readFileSync(file, 'utf8');
+    const text = readSmallRegularFile(file);
+    if (text === null) return '';
     const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(text)?.[1] ?? '';
     if (!fm) return '';
     let desc = '';
@@ -837,11 +864,14 @@ function listMcpServerIds(repoPath) {
       if (!id) continue;
       let desc = 'MCP server template';
       try {
-        const parsed = JSON.parse(readFileSync(join(dir, entry.name), 'utf8'));
-        const transport = sanitizeText(parsed?.transport || '');
-        const target = sanitizeText(parsed?.command || parsed?.url || '');
-        if (transport && target) desc = `${transport}: ${target}`;
-        else if (transport) desc = `${transport} MCP server`;
+        const raw = readSmallRegularFile(join(dir, entry.name));
+        if (raw !== null) {
+          const parsed = JSON.parse(raw);
+          const transport = sanitizeText(parsed?.transport || '');
+          const target = sanitizeText(parsed?.command || parsed?.url || '');
+          if (transport && target) desc = `${transport}: ${target}`;
+          else if (transport) desc = `${transport} MCP server`;
+        }
       } catch {
         desc = 'MCP server template';
       }
@@ -956,7 +986,8 @@ function completeCommaSeparated(items, current) {
 
 function completeFlags(command, subcommand, before, current) {
   const canonical = COMMAND_ALIASES[command] ?? command;
-  const subKey = subcommand ? `${canonical} ${subcommand}` : '';
+  const canonicalSub = subcommand ? (SUBCOMMAND_ALIASES[canonical]?.[subcommand] ?? subcommand) : '';
+  const subKey = canonicalSub ? `${canonical} ${canonicalSub}` : '';
   const list = COMMAND_FLAGS[subKey] ?? COMMAND_FLAGS[canonical] ?? GLOBAL_FLAGS;
   const used = new Set();
   for (const tok of before) {

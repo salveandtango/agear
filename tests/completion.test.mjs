@@ -569,3 +569,98 @@ test('agear __complete is fail-safe, read-only, injection-safe, and fast on miss
   const maxMs = process.platform === 'win32' ? 500 : 250;
   assert.ok(warm.elapsedMs < maxMs, `expected fast __complete (<${maxMs}ms), took ${warm.elapsedMs}ms`);
 });
+
+test('subcommand aliases normalize to exact flag tables without leaking parent options', t => {
+  const fx = createFixtureWorkspace(t);
+
+  const jsonHelpDoubleCases = [
+    ['--shell', 'zsh', '--cword', '3', '--', 'agear', 'project', 'list', '--'],
+    ['--shell', 'zsh', '--cword', '3', '--', 'agear', 'project', 'ls', '--'],
+    ['--shell', 'zsh', '--cword', '4', '--', 'agear', 'project', 'rename', 'app', '--'],
+    ['--shell', 'zsh', '--cword', '4', '--', 'agear', 'project', 'mv', 'app', '--'],
+    ['--shell', 'zsh', '--cword', '4', '--', 'agear', 'project', 'unbind', 'app', '--'],
+    ['--shell', 'zsh', '--cword', '4', '--', 'agear', 'project', 'skill-dirs', 'app', '--'],
+    ['--shell', 'zsh', '--cword', '3', '--', 'agear', 'mcp', 'list', '--'],
+    ['--shell', 'zsh', '--cword', '3', '--', 'agear', 'mcp', 'ls', '--'],
+    ['--shell', 'zsh', '--cword', '3', '--', 'agear', 'env', 'list', '--'],
+    ['--shell', 'zsh', '--cword', '3', '--', 'agear', 'env', 'ls', '--'],
+    ['--shell', 'zsh', '--cword', '4', '--', 'agear', 'env', 'unset', 'KEY', '--'],
+    ['--shell', 'zsh', '--cword', '4', '--', 'agear', 'env', 'rm', 'KEY', '--'],
+  ];
+
+  for (const args of jsonHelpDoubleCases) {
+    const res = runCompleteBin(args, fx.env);
+    assert.equal(res.status, 0);
+    assert.equal(res.stderr, '');
+    assert.deepEqual(parseLines(res.stdout).map(i => i.value), ['--help', '--json'], `unexpected flags for ${args.join(' ')}`);
+
+    const shortArgs = [...args.slice(0, -1), '-'];
+    const shortRes = runCompleteBin(shortArgs, fx.env);
+    assert.equal(shortRes.status, 0);
+    assert.equal(shortRes.stderr, '');
+    assert.deepEqual(parseLines(shortRes.stdout).map(i => i.value), ['--help', '--json', '-h', '-j'], `unexpected short flags for ${shortArgs.join(' ')}`);
+  }
+
+  const projectRmFlags = parseLines(runCompleteBin(
+    ['--shell', 'zsh', '--cword', '4', '--', 'agear', 'project', 'rm', 'app', '--'],
+    fx.env,
+  ).stdout).map(i => i.value);
+  assert.deepEqual(projectRmFlags, ['--dry-run', '--help', '--json']);
+
+  const mcpRmFlags = parseLines(runCompleteBin(
+    ['--shell', 'zsh', '--cword', '4', '--', 'agear', 'mcp', 'rm', 'github', '--'],
+    fx.env,
+  ).stdout).map(i => i.value);
+  assert.deepEqual(mcpRmFlags, ['--dry-run', '--force', '--help', '--json']);
+});
+
+test('readSkillDescription and listMcpServerIds skip non-regular files and files larger than 1 MiB', t => {
+  const fx = createFixtureWorkspace(t);
+  const oversizedBytes = 1024 * 1024 + 64;
+
+  // Oversized SKILL.md with valid frontmatter at the top
+  const bigSkillDir = join(fx.repoPath, 'skills', 'zzz-big-skill');
+  mkdirSync(bigSkillDir, { recursive: true });
+  const bigHeader = '---\nname: zzz-big-skill\ndescription: Should not be read\n---\n\n';
+  writeFileSync(join(bigSkillDir, 'SKILL.md'), bigHeader + 'x'.repeat(oversizedBytes - bigHeader.length), 'utf8');
+
+  // Non-regular SKILL.md (directory)
+  const dirSkillDir = join(fx.repoPath, 'skills', 'zzz-dir-skill');
+  mkdirSync(join(dirSkillDir, 'SKILL.md'), { recursive: true });
+
+  const skillItems = parseLines(runCompleteBin(
+    ['--shell', 'zsh', '--cword', '2', '--', 'agear', 'ignore', 'zzz-'],
+    fx.env,
+  ).stdout);
+  assert.deepEqual(skillItems, [
+    { value: 'zzz-big-skill', description: 'global skill' },
+    { value: 'zzz-dir-skill', description: 'global skill' },
+  ]);
+
+  // Oversized MCP template JSON
+  const bigMcpPrefix = '{"schema_version":1,"id":"zzz-big-mcp","transport":"stdio","command":"npx","pad":"';
+  const bigMcpSuffix = '"}';
+  writeFileSync(
+    join(fx.repoPath, 'mcp', 'zzz-big-mcp.json'),
+    bigMcpPrefix + 'y'.repeat(oversizedBytes - bigMcpPrefix.length - bigMcpSuffix.length) + bigMcpSuffix,
+    'utf8',
+  );
+
+  const mcpRes = runCompleteBin(['--shell', 'zsh', '--cword', '3', '--', 'agear', 'mcp', 'remove', 'zzz-'], fx.env);
+  assert.equal(mcpRes.status, 0);
+  assert.equal(mcpRes.stderr, '');
+  assert.deepEqual(parseLines(mcpRes.stdout), [
+    { value: 'zzz-big-mcp', description: 'MCP server template' },
+  ]);
+});
+
+test('shouldSkipUpdateCheck skips doctor, completion, and __complete superset', t => {
+  const installRoot = makeTempDir(t, 'agear-skip-root-');
+  const stderr = { isTTY: true, write() { return true; } };
+  for (const cmd of ['doctor', 'completion', '__complete']) {
+    assert.deepEqual(
+      shouldSkipUpdateCheck({ argv: [cmd], env: {}, stderr, installRoot }),
+      { skip: true, reason: `command:${cmd}` },
+    );
+  }
+});

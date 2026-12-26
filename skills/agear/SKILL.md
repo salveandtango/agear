@@ -136,7 +136,7 @@ When `agear status`, `agear doctor`, or `agear sync` reports `Duplicate workspac
 2. Bind the workspace explicitly with `agear project add .`.
 3. Rename or remove the local copy.
 
-If the `-j` payload also includes `local_mtime` / `global_mtime`, show both modification dates and ask the user whether to keep the newer or older copy (or leave both untouched). Remind the user that filesystem `mtime` inside a freshly cloned repository may reflect checkout time rather than the last content edit.
+If the `-j` payload also includes `local_mtime` / `global_mtime`, show both modification dates and ask the user whether to keep the newer or older copy (or leave both untouched). Remind the user that when `global_mtime_source === "fs"`, filesystem `mtime` inside a freshly cloned repository may reflect checkout time rather than the last content edit.
 
 Rules:
 - Do **not** scan the filesystem proactively during ordinary conversation for duplicate skills.
