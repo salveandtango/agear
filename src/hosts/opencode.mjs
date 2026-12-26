@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { expandHome, hostPaths, writeJsonAtomic } from '../core/config.mjs';
 import { isValidExtensionId } from '../core/safety.mjs';
 import {
@@ -17,14 +17,21 @@ export function isAvailable() {
 }
 
 function readOpenCodeConfig(configPath) {
+  if (!existsSync(configPath)) {
+    if (existsSync(join(dirname(configPath), 'opencode.jsonc'))) {
+      return null;
+    }
+    return { $schema: 'https://opencode.ai/config.json', plugins: [] };
+  }
   let existing;
   try {
-    existing = readJsonOptional(configPath);
+    const raw = readFileSync(configPath, 'utf8').replace(/^\uFEFF/u, '');
+    existing = JSON.parse(raw);
   } catch {
     return null;
   }
-  if (existing && typeof existing === 'object') return existing;
-  return { $schema: 'https://opencode.ai/config.json', plugins: [] };
+  if (existing && typeof existing === 'object' && !Array.isArray(existing)) return existing;
+  return null;
 }
 
 function resolvePluginEntry(entry, baseDir) {

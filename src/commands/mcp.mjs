@@ -7,6 +7,7 @@ import {
   extractCanonicalEnvRefs,
   mcpTemplateFile,
   normalizeMcpHostList,
+  validateAndScanMcpTemplate,
   writeMcpTemplate,
 } from '../core/mcp.mjs';
 import { isValidId } from '../core/safety.mjs';
@@ -152,6 +153,77 @@ function serializeServers(servers) {
   }));
 }
 
+const MCP_SUBCOMMAND_ALLOWED_FLAGS = Object.freeze({
+  list: new Set(['json', 'help', 'version']),
+  add: new Set(['command', 'args', 'url', 'headers', 'envVars', 'profiles', 'delivery', 'hosts', 'noApply', 'dryRun', 'overwrite', 'json', 'help', 'version']),
+  remove: new Set(['dryRun', 'overwrite', 'json', 'help', 'version']),
+  apply: new Set(['dryRun', 'overwrite', 'json', 'help', 'version']),
+  import: new Set(['dryRun', 'json', 'help', 'version']),
+});
+
+function inferUsedOptionKeysFromOpts(opts = {}) {
+  const keys = [];
+  if (opts.command) keys.push({ key: 'command', token: '--command' });
+  if (Array.isArray(opts.args) && opts.args.length) keys.push({ key: 'args', token: '--arg' });
+  if (opts.url) keys.push({ key: 'url', token: '--url' });
+  if (Array.isArray(opts.headers) && opts.headers.length) keys.push({ key: 'headers', token: '--header' });
+  if (Array.isArray(opts.envVars) && opts.envVars.length) keys.push({ key: 'envVars', token: '--env' });
+  if (Array.isArray(opts.profiles) && opts.profiles.length) keys.push({ key: 'profiles', token: '--profile' });
+  if (opts.delivery) keys.push({ key: 'delivery', token: '--delivery' });
+  if (Array.isArray(opts.hosts) && opts.hosts.length) keys.push({ key: 'hosts', token: '--hosts' });
+  if (opts.noApply) keys.push({ key: 'noApply', token: '--no-apply' });
+  if (opts.dryRun) keys.push({ key: 'dryRun', token: '--dry-run' });
+  if (opts.overwrite) keys.push({ key: 'overwrite', token: '--force' });
+  if (opts.json) keys.push({ key: 'json', token: '--json' });
+  return keys;
+}
+
+function assertMcpSubcommandArgs(canonicalSub, rest, opts = {}) {
+  const allowed = MCP_SUBCOMMAND_ALLOWED_FLAGS[canonicalSub];
+  const used = Array.isArray(opts.usedOptions) ? opts.usedOptions : inferUsedOptionKeysFromOpts(opts);
+  for (const opt of used) {
+    if (!allowed.has(opt.key)) {
+      throw new AgearError(
+        `Option ${opt.token} is not supported by \`agear mcp ${canonicalSub}\`. Run \`agear mcp ${canonicalSub} --help\` for usage.`,
+        { exitCode: EXIT_CODES.ERROR, code: 'UNSUPPORTED_OPTION' },
+      );
+    }
+  }
+  const maxPos = (canonicalSub === 'add' || canonicalSub === 'remove') ? 1 : 0;
+  if (rest.length > maxPos) {
+    throw new AgearError(
+      `Unexpected extra argument "${rest[maxPos]}" for \`agear mcp ${canonicalSub}\`. Run \`agear mcp ${canonicalSub} --help\` for usage.`,
+      { exitCode: EXIT_CODES.ERROR, code: 'INVALID_ARGS' },
+    );
+  }
+}
+
+function missingEnvNextActions(missingEnv = []) {
+  const actions = [];
+  for (const m of missingEnv) {
+    if (m.delivery === 'env-ref') {
+      const note = m.inSecretsOnly?.length
+        ? `Export in host shell (found in secrets.env only, invisible to env-ref/HTTP): ${m.missingKeys.join(', ')}`
+        : `Export in the shell/OS environment that launches your AI host: ${m.missingKeys.join(', ')}`;
+      actions.push({ command: `export ${m.missingKeys[0]}=<value>`, reason: note });
+    } else {
+      actions.push({ command: `agear env setup ${m.profile}`, reason: `Set missing variable(s): ${m.missingKeys.join(', ')}` });
+    }
+  }
+  return actions;
+}
+
+function formatMissingEnvState(missing) {
+  if (!missing) return style.ok('ready');
+  if (missing.delivery === 'env-ref') {
+    const note = missing.inSecretsOnly?.length
+      ? `in secrets.env only; export in host shell: ${missing.inSecretsOnly.join(', ')}`
+      : 'export in host shell';
+    return style.yellow(`missing in host env: ${missing.missingKeys.join(', ')} (${note})`);
+  }
+  return style.yellow(`missing: ${missing.missingKeys.join(', ')}`);
+}
+
 function handleList(cfg, ledger, opts) {
   const report = inspectMcp(cfg.repoPath, cfg, ledger, hostOptsFromOpts(opts));
   const serializedServers = serializeServers(report.servers);
@@ -162,9 +234,7 @@ function handleList(cfg, ledger, opts) {
   } else if (report.hasPending) {
     nextActions.push({ command: 'agear apply', reason: 'Project pending MCP server configs to hosts' });
   }
-  for (const m of report.missingEnv) {
-    nextActions.push({ command: `agear env setup ${m.profile}`, reason: `Set missing variable(s): ${m.missingKeys.join(', ')}` });
-  }
+  nextActions.push(...missingEnvNextActions(report.missingEnv));
 
   if (opts.json) {
     const payload = jsonEnvelope(
@@ -204,9 +274,7 @@ function handleList(cfg, ledger, opts) {
     lines.push(`  ${icon.bullet()} ${style.white(srv.id)} ${style.dim(`[${modeTag}]`)}${disabledTag}${hostStatuses.length ? `  ${hostStatuses.join(style.dim(', '))}` : ''}`);
     if (srv.env.length > 0) {
       const missing = report.missingEnv.find(m => m.id === srv.id);
-      const envState = missing
-        ? style.yellow(`missing: ${missing.missingKeys.join(', ')}`)
-        : style.ok('ready');
+      const envState = formatMissingEnvState(missing);
       lines.push(`    ${style.dim(`env (${srv.envProfile ?? `mcp-${srv.id}`}):`)} ${srv.env.join(', ')} ${style.dim('·')} ${envState}`);
     }
   }
@@ -255,13 +323,39 @@ function handleAdd(cfg, ledger, id, opts) {
       code: 'INVALID_ARGS',
     });
   }
+  if (hasCommand && Array.isArray(opts.headers) && opts.headers.length > 0) {
+    throw new AgearError('`--header` is only supported with `--url` (http transport).', {
+      exitCode: EXIT_CODES.ERROR,
+      code: 'INVALID_ARGS',
+    });
+  }
+  if (hasUrl && Array.isArray(opts.args) && opts.args.length > 0) {
+    throw new AgearError('`--arg` is only supported with `--command` (stdio transport).', {
+      exitCode: EXIT_CODES.ERROR,
+      code: 'INVALID_ARGS',
+    });
+  }
 
   const targetFile = mcpTemplateFile(cfg.repoPath, id);
-  if (existsSync(targetFile) && !opts.overwrite) {
+  const existedBefore = existsSync(targetFile);
+  if (existedBefore && !opts.overwrite) {
     throw new AgearError(
       `MCP server "${id}" already exists at ${targetFile}. Pass \`--force\` to overwrite it.`,
       { exitCode: EXIT_CODES.ERROR, code: 'MCP_ALREADY_EXISTS' },
     );
+  }
+  let prevProfileId = null;
+  if (existedBefore) {
+    try {
+      const prevParsed = JSON.parse(readFileSync(targetFile, 'utf8').replace(/^\uFEFF/u, ''));
+      if (typeof prevParsed?.envProfile === 'string' && prevParsed.envProfile.trim()) {
+        prevProfileId = prevParsed.envProfile.trim();
+      } else if (Array.isArray(prevParsed?.env) && prevParsed.env.length > 0) {
+        prevProfileId = `mcp-${id}`;
+      }
+    } catch {
+      prevProfileId = `mcp-${id}`;
+    }
   }
 
   const envList = parseEnvListFlags(opts.envVars);
@@ -307,14 +401,81 @@ function handleAdd(cfg, ledger, id, opts) {
         enabled: true,
       };
 
+  const dryRun = Boolean(opts.dryRun);
+  if (dryRun) {
+    // True read-only dry-run: validate + secret-scan (exit 3) without writing any file.
+    const checked = validateAndScanMcpTemplate(cfg.repoPath, template);
+    const previewEnvProfile = checked.env.length > 0
+      ? {
+          profile: checked.envProfile ?? `mcp-${checked.id}`,
+          keys: checked.env,
+        }
+      : null;
+    const applyRes = opts.noApply
+      ? null
+      : applyMcp(cfg.repoPath, cfg, ledger, {
+          ...hostOptsFromOpts(opts),
+          dryRun: true,
+          prune: false,
+          force: Boolean(opts.overwrite),
+          extraTemplates: [checked],
+        });
+    const warnings = applyRes?.warnings ?? [];
+    const conflicts = applyRes?.conflicts ?? [];
+    const nextActions = [
+      { command: `agear mcp add ${checked.id} ...`, reason: 'Re-run without --dry-run to save template and apply' },
+      ...missingEnvNextActions(applyRes?.missingEnv ?? []),
+    ];
+    if (opts.json) {
+      const payload = jsonEnvelope(
+        {
+          dryRun: true,
+          server: serializeServers([checked])[0],
+          filePath: checked.filePath,
+          envProfile: previewEnvProfile,
+          actions: applyRes?.actions ?? [],
+          conflicts,
+          missingEnv: applyRes?.missingEnv ?? [],
+        },
+        {
+          ok: conflicts.length === 0,
+          code: conflicts.length > 0 ? 'CONFLICTS_FOUND' : 'OK',
+          warnings,
+          nextActions,
+        },
+      );
+      return {
+        text: JSON.stringify(payload, null, 2),
+        data: payload,
+        exitCode: conflicts.length > 0 ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK,
+      };
+    }
+    const lines = [
+      `${icon.info()} ${style.yellow(`Dry run — would save MCP template mcp/${checked.id}.json`)} ${style.dim(`(${checked.transport}/${checked.secretDelivery}):`)}`,
+      ...(previewEnvProfile ? [`  ${kv('Env profile:', `${style.white(previewEnvProfile.profile)} ${style.dim(`(${previewEnvProfile.keys.join(', ')})`)}`)}`] : []),
+      ...(applyRes?.actions ?? []).map(a => `  ${icon.bullet()} ${style.white(`mcp/${a.host}/${a.id}`)}: ${formatActionTag(a.action)}${a.hint ? ` ${style.dim(`(${a.hint})`)}` : ''}`),
+      ...warnings.map(w => `  ${icon.warn()} ${style.yellow(w)}`),
+    ];
+    return {
+      text: lines.join('\n'),
+      data: { dryRun: true, server: checked, envProfile: previewEnvProfile, actions: applyRes?.actions ?? [], conflicts },
+      exitCode: conflicts.length > 0 ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK,
+    };
+  }
+
   // Validate and secret-scan (exit 3) BEFORE touching env-profiles.json or host configs.
   const saved = writeMcpTemplate(cfg.repoPath, template);
+
+  if (prevProfileId && (saved.env.length === 0 || prevProfileId !== saved.envProfile)) {
+    cleanupMcpEnvProfile(cfg.repoPath, saved.id, prevProfileId);
+  }
 
   let envProfile = null;
   if (saved.env.length > 0) {
     envProfile = upsertMcpEnvProfile(cfg.repoPath, saved.id, saved.env, {
       profileId: saved.envProfile ?? `mcp-${saved.id}`,
       description: `MCP server ${saved.id}`,
+      replaceKeys: existedBefore,
     });
   }
 
@@ -333,7 +494,11 @@ function handleAdd(cfg, ledger, id, opts) {
   const conflicts = applyRes?.conflicts ?? [];
   const nextActions = [];
   if (envProfile) {
-    nextActions.push({ command: `agear env setup ${envProfile.profile}`, reason: 'Set secret value(s) locally (never committed)' });
+    if (saved.transport === 'http' || saved.secretDelivery === 'env-ref') {
+      nextActions.push(...missingEnvNextActions(applyRes?.missingEnv ?? []));
+    } else {
+      nextActions.push({ command: `agear env setup ${envProfile.profile}`, reason: 'Set secret value(s) locally (never committed)' });
+    }
   }
   nextActions.push({ command: 'agear sync', reason: 'Commit and sync MCP template across machines' });
 
@@ -369,7 +534,14 @@ function handleAdd(cfg, ledger, id, opts) {
   ];
   const tipLines = [];
   if (envProfile) {
-    tipLines.push(`Set local secret(s): ${style.cmd(`agear env setup ${envProfile.profile}`)}`);
+    if (saved.transport === 'http' || saved.secretDelivery === 'env-ref') {
+      const missingForSelf = (applyRes?.missingEnv ?? []).find(m => m.id === saved.id);
+      if (missingForSelf) {
+        tipLines.push(`Export in host shell / OS env (env-ref / HTTP does NOT read secrets.env): ${missingForSelf.missingKeys.map(k => style.cmd(`export ${k}=<value>`)).join(style.dim(', '))}`);
+      }
+    } else {
+      tipLines.push(`Set local secret(s): ${style.cmd(`agear env setup ${envProfile.profile}`)}`);
+    }
   }
   tipLines.push(`Sync across machines: ${style.cmd('agear sync')}`);
   lines.push('', callout('Next steps', tipLines, 'info'));
@@ -593,6 +765,7 @@ export function runMcp(args = [], opts = {}) {
   const sub = rawSub ? String(rawSub).toLowerCase() : 'list';
 
   if (sub === 'import') {
+    assertMcpSubcommandArgs('import', rest, opts);
     return handleImport(cfg, loadApplied(), opts);
   }
 
@@ -600,15 +773,19 @@ export function runMcp(args = [], opts = {}) {
   const ledger = loadApplied();
 
   if (sub === 'list' || sub === 'ls') {
+    assertMcpSubcommandArgs('list', rest, opts);
     return handleList(cfg, ledger, opts);
   }
   if (sub === 'add') {
+    assertMcpSubcommandArgs('add', rest, opts);
     return handleAdd(cfg, ledger, rest[0], opts);
   }
   if (sub === 'remove' || sub === 'rm') {
+    assertMcpSubcommandArgs('remove', rest, opts);
     return handleRemove(cfg, ledger, rest[0], opts);
   }
   if (sub === 'apply') {
+    assertMcpSubcommandArgs('apply', rest, opts);
     return handleApply(cfg, ledger, opts);
   }
 

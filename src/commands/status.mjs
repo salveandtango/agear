@@ -601,7 +601,15 @@ export async function runStatus(opts = {}) {
       lines.push(...wrapIndented(`    ${icon.warn()} `, style.yellow(w), { width, continuationIndent: '      ' }));
     }
     if (mcpReport.missingEnv.length > 0) {
-      const missingText = mcpReport.missingEnv.map(m => `${m.id} (${m.missingKeys.join(', ')})`).join(', ');
+      const missingText = mcpReport.missingEnv.map(m => {
+        if (m.delivery === 'env-ref') {
+          const onlyInSecrets = m.inSecretsOnly?.length
+            ? `; in secrets.env only, export in host shell: ${m.inSecretsOnly.join(', ')}`
+            : '; export in host shell';
+          return `${m.id} (${m.missingKeys.join(', ')}${onlyInSecrets})`;
+        }
+        return `${m.id} (${m.missingKeys.join(', ')})`;
+      }).join(', ');
       lines.push(...wrapIndented(`    ${icon.warn()} `, style.yellow(`Missing MCP env: ${missingText}`), { width, continuationIndent: '      ' }));
     }
   }
@@ -747,6 +755,13 @@ export async function runStatus(opts = {}) {
     } else if (skillHasConflict || projectHasConflict) {
       lines.push(callout('Next — inspect unmanaged conflict(s) (read-only)', [
         `${style.dim('Manual:')}  ${style.cmd('agear diff')} ${style.dim('to inspect local differences, or')} ${style.cmd('agear resolve <id> repo')} ${style.dim('to use the repo version (read-only mode never writes local changes back to the repo).')}`,
+        ...(mcpHasConflicts
+          ? [`${style.dim('MCP:')}     ${style.cmd('agear mcp list')} ${style.dim('to inspect locally modified MCP entries, or')} ${style.cmd('agear mcp apply --force')} ${style.dim('to reset them to the repo template.')}`]
+          : []),
+      ], 'warn', { width }));
+    } else if (mcpHasConflicts) {
+      lines.push(callout('Next — inspect MCP conflict(s) (read-only)', [
+        `${style.dim('Manual:')}  ${style.cmd('agear mcp list')} ${style.dim('to inspect locally modified MCP entries, or')} ${style.cmd('agear mcp apply --force')} ${style.dim('to reset them to the repo template.')}`,
       ], 'warn', { width }));
     } else if (readOnlyModifiedFiles.length > 0) {
       lines.push(callout('Next — local edits in read-only mode', [
@@ -792,7 +807,14 @@ export async function runStatus(opts = {}) {
   } else if (skillHasConflict || projectHasConflict) {
     lines.push(callout('Next — resolve unmanaged conflict(s)', [
       `${style.dim('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('or')} ${style.cmd('agear resolve <id> local | repo | <file>')} ${style.dim('(preview:')} ${style.cmd('agear apply --dry-run')}${style.dim(')')}`,
+      ...(mcpHasConflicts
+        ? [`${style.dim('MCP:')}     ${style.cmd('agear mcp list')} ${style.dim('or')} ${style.cmd('agear mcp apply --force')} ${style.dim('(or')} ${style.cmd('agear apply --force-mcp')}${style.dim(')')}`]
+        : []),
       aiPromptLine('Run agear resolve -j, merge the conflicting local and repo items, then run agear apply -j.'),
+    ], 'warn', { width }));
+  } else if (mcpHasConflicts) {
+    lines.push(callout('Next — resolve MCP conflict(s)', [
+      `${style.dim('Manual:')}  ${style.cmd('agear mcp list')} ${style.dim('to inspect locally modified MCP entries, or')} ${style.cmd('agear mcp apply --force')} ${style.dim('(or')} ${style.cmd('agear apply --force-mcp')}${style.dim(') to overwrite them.')}`,
     ], 'warn', { width }));
   } else if (deletedItems.length) {
     lines.push(callout('Next — confirm locally deleted skill(s)', [
@@ -830,16 +852,29 @@ export async function runStatus(opts = {}) {
 
   if (opts.json) {
     const detailedConflicts = hasConflicts
-      ? collectConflicts(cfg, ledger).map(c => ({
-          id: c.id,
-          kind: c.kind,
-          ...(c.file ? { file: c.file } : {}),
-          ...(c.project ? { project: c.project } : {}),
-          ...(c.itemId ? { itemId: c.itemId } : {}),
-          repoPath: c.repoPath,
-          localPaths: c.localPaths,
-          hasMarkers: Boolean(c.hasMarkers),
-        }))
+      ? [
+          ...(nonMcpHasConflicts
+            ? collectConflicts(cfg, ledger).map(c => ({
+                id: c.id,
+                kind: c.kind,
+                ...(c.file ? { file: c.file } : {}),
+                ...(c.project ? { project: c.project } : {}),
+                ...(c.itemId ? { itemId: c.itemId } : {}),
+                repoPath: c.repoPath,
+                localPaths: c.localPaths,
+                hasMarkers: Boolean(c.hasMarkers),
+              }))
+            : []),
+          ...(mcpReport.conflicts ?? []).map(c => ({
+            id: c.id,
+            kind: c.kind,
+            host: c.host,
+            itemId: c.itemId,
+            filePath: c.filePath,
+            localPaths: c.localPaths,
+            hint: c.hint,
+          })),
+        ]
       : [];
     const readOnlyDirtyWarning = cfg.syncMode === 'read-only' && readOnlyModifiedFiles.length > 0
       ? `Local edits in ${readOnlyModifiedFiles.length} managed file(s) are not pushed in read-only mode.`
@@ -857,6 +892,17 @@ export async function runStatus(opts = {}) {
         nextActions.push({ command: 'agear sync --abort', reason: 'Abort paused merge in read-only mode' });
       } else if (skillHasConflict || projectHasConflict) {
         nextActions.push({ command: 'agear diff', reason: 'Inspect unmanaged local conflicts in read-only mode' });
+        if (mcpHasConflicts) {
+          nextActions.push(
+            { command: 'agear mcp list', reason: 'Inspect locally modified MCP entries' },
+            { command: 'agear mcp apply --force', reason: 'Reset locally modified MCP entries to repo templates' },
+          );
+        }
+      } else if (mcpHasConflicts) {
+        nextActions.push(
+          { command: 'agear mcp list', reason: 'Inspect locally modified MCP entries' },
+          { command: 'agear mcp apply --force', reason: 'Reset locally modified MCP entries to repo templates' },
+        );
       } else if (readOnlyModifiedFiles.length > 0) {
         nextActions.push({ command: 'agear diff', reason: 'Inspect local edits in managed files (not pushed in read-only mode)' });
       } else if (syncCounts.ahead > 0 && syncCounts.behind > 0) {
@@ -879,7 +925,15 @@ export async function runStatus(opts = {}) {
         nextActions.push({ command: 'agear apply', reason: 'Project repo assets locally (read-only)' });
       }
     } else if (hasConflicts) {
-      nextActions.push({ command: 'agear resolve', reason: 'Inspect or resolve active conflicts' });
+      if (nonMcpHasConflicts) {
+        nextActions.push({ command: 'agear resolve', reason: 'Inspect or resolve active conflicts' });
+      }
+      if (mcpHasConflicts) {
+        nextActions.push(
+          { command: 'agear mcp list', reason: 'Inspect locally modified MCP entries' },
+          { command: 'agear mcp apply --force', reason: 'Overwrite locally modified MCP entries if intended' },
+        );
+      }
     } else if (deletedItems.length) {
       nextActions.push(
         { command: 'agear sync --delete-removed', reason: `Remove ${deletedItems.length} locally deleted skill(s) from repo` },

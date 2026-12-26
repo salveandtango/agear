@@ -24,14 +24,18 @@ import {
   resolveAgearWrapperInvocation,
   rewriteEnvPlaceholders,
 } from '../core/mcp.mjs';
+import { redactDetectedSecrets } from '../core/safety.mjs';
 import { isHostCliAvailable } from './common.mjs';
 import { pathKey, samePath } from './links.mjs';
 
 const RETRYABLE_RENAME_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
 const SENSITIVE_HEADER_RE = /(?:^authorization$|^proxy-authorization$|^cookie$|^set-cookie$|auth|token|secret|key|password|credential|bearer|session)/iu;
 const AUTH_SCHEME_PREFIX_RE = /^(Bearer|Basic|Token|ApiKey|Digest)\s+/iu;
-const SENSITIVE_QUERY_PARAM_RE = /^(?:api[_-]?key|apikey|token|access[_-]?token|auth[_-]?token|secret|client[_-]?secret|key|password|passwd|auth)$/iu;
-const SECRET_CLI_FLAG_RE = /^--?(?:api[-_]?key|token|access[-_]?token|auth[-_]?token|secret|password|passwd|bearer)$/iu;
+const AUTH_SCHEME_ANY_RE = /\b(Bearer|Basic|Token|ApiKey|Digest)\s+\S+/iu;
+const SENSITIVE_QUERY_PARAM_RE = /(?:api[_-]?key|apikey|token|secret|password|passwd|pwd|auth|bearer|credential|cred|jwt|session|dsn|connection[_-]?string|database[_-]?url|private[_-]?key|access[_-]?key|client[_-]?secret|signing[_-]?key|webhook[_-]?key)|^key$/iu;
+const SECRET_CLI_FLAG_RE = /^--?(?:.*(?:api[-_]?key|apikey|token|secret|password|passwd|auth|bearer|credential|private[-_]?key|access[-_]?key|signing[-_]?key|jwt|dsn|connection[-_]?string|database[-_]?url|db[-_]?url).*)$/iu;
+const HEADER_CLI_FLAG_RE = /^(?:-H|--header)$/iu;
+const ANY_SCHEME_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@"'<>]*):([^/\s@"'<>]+)@([^\s"'<>]+)/giu;
 const ALREADY_PLACEHOLDER_RE = /^(?:\$\{[A-Z][A-Z0-9_]*\}|\$\{env:[A-Z][A-Z0-9_]*\}|\{env:[A-Z][A-Z0-9_]*\})$/u;
 const ANY_PLACEHOLDER_GLOBAL_RE = /\$\{(?:env:)?([A-Z][A-Z0-9_]*)\}|\{env:([A-Z][A-Z0-9_]*)\}/gu;
 
@@ -217,11 +221,13 @@ export function readHostJsonSafe(host, targetFile, { jsoncFallbackPath = null } 
     };
   }
 
+  let rawClean;
   let parsed;
   try {
-    parsed = JSON.parse(raw);
+    rawClean = raw.replace(/^\uFEFF/u, '');
+    parsed = JSON.parse(rawClean);
   } catch {
-    if (looksLikeJsonc(raw)) {
+    if (looksLikeJsonc(raw.replace(/^\uFEFF/u, ''))) {
       return {
         status: 'skipped-jsonc',
         filePath: targetFile,
@@ -243,9 +249,9 @@ export function readHostJsonSafe(host, targetFile, { jsoncFallbackPath = null } 
     };
   }
 
-  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
-  const trailingNewline = raw.endsWith('\n');
-  const indentMatch = /^\{\r?\n([ \t]+)"/u.exec(raw);
+  const eol = rawClean.includes('\r\n') ? '\r\n' : '\n';
+  const trailingNewline = rawClean.endsWith('\n');
+  const indentMatch = /^\{\r?\n([ \t]+)"/u.exec(rawClean);
   const indent = indentMatch ? indentMatch[1] : '  ';
 
   return {
@@ -320,10 +326,24 @@ export function resolveMcpHostTargets(cfg = {}, opts = {}) {
   };
 }
 
+function isOpenCodeServerEntry(obj) {
+  return isPlainObject(obj) && (
+    typeof obj.type === 'string'
+    || Array.isArray(obj.command)
+    || typeof obj.url === 'string'
+  );
+}
+
+function isOpenCodeNestedServersContainer(mcpObj) {
+  return isPlainObject(mcpObj)
+    && isPlainObject(mcpObj.servers)
+    && !isOpenCodeServerEntry(mcpObj.servers);
+}
+
 function getContainer(root, host) {
   if (!isPlainObject(root)) return null;
   if (host === 'opencode') {
-    if (isPlainObject(root.mcp?.servers)) return root.mcp.servers;
+    if (isOpenCodeNestedServersContainer(root.mcp)) return root.mcp.servers;
     if (isPlainObject(root.mcp)) return root.mcp;
     return null;
   }
@@ -332,7 +352,7 @@ function getContainer(root, host) {
 
 function ensureContainer(root, host) {
   if (host === 'opencode') {
-    if (isPlainObject(root.mcp?.servers)) return root.mcp.servers;
+    if (isOpenCodeNestedServersContainer(root.mcp)) return root.mcp.servers;
     if (!isPlainObject(root.mcp)) root.mcp = {};
     return root.mcp;
   }
@@ -514,8 +534,9 @@ function wrapperOptsFromOpts(opts = {}) {
 }
 
 function collectMissingEnv(servers, opts = {}) {
+  const processEnv = opts.env ?? process.env;
   const lookup = buildEnvLookup({
-    env: opts.env,
+    env: processEnv,
     secretsFile: opts.secretsFile,
     stderr: opts.stderr,
     platform: opts.platform,
@@ -524,12 +545,32 @@ function collectMissingEnv(servers, opts = {}) {
   const missingEnv = [];
   for (const srv of servers) {
     if (!srv.enabled || !Array.isArray(srv.env) || srv.env.length === 0) continue;
-    const missingKeys = srv.env.filter(key => !lookup.checkKey(key).present);
+    const delivery = srv.transport === 'http'
+      ? 'env-ref'
+      : (srv.secretDelivery === 'env-ref' ? 'env-ref' : 'wrap');
+    if (delivery === 'wrap') {
+      const missingKeys = srv.env.filter(key => !lookup.checkKey(key).present);
+      if (missingKeys.length > 0) {
+        missingEnv.push({
+          id: srv.id,
+          profile: srv.envProfile ?? `mcp-${srv.id}`,
+          delivery: 'wrap',
+          missingKeys,
+        });
+      }
+      continue;
+    }
+    // env-ref (including all HTTP servers) relies strictly on the host process environment,
+    // NOT ~/.config/agear/secrets.env.
+    const missingKeys = srv.env.filter(key => !(processEnv[key] !== undefined && String(processEnv[key]).trim().length > 0));
     if (missingKeys.length > 0) {
+      const inSecretsOnly = missingKeys.filter(key => lookup.checkKey(key).source === 'configured');
       missingEnv.push({
         id: srv.id,
         profile: srv.envProfile ?? `mcp-${srv.id}`,
+        delivery: 'env-ref',
         missingKeys,
+        ...(inSecretsOnly.length ? { inSecretsOnly } : {}),
       });
     }
   }
@@ -543,7 +584,16 @@ function collectMissingEnv(servers, opts = {}) {
 export function inspectMcp(repoPath, cfg = {}, ledger = {}, opts = {}) {
   const platform = opts.platform ?? process.platform;
   const targets = resolveMcpHostTargets(cfg, opts);
-  const { servers, invalid: invalidTemplates } = discoverRepoMcpServers(repoPath);
+  const discovered = discoverRepoMcpServers(repoPath);
+  const invalidTemplates = discovered.invalid;
+  let servers = discovered.servers;
+  if (Array.isArray(opts.extraTemplates) && opts.extraTemplates.length > 0) {
+    const byId = new Map(servers.map(s => [s.id, s]));
+    for (const extra of opts.extraTemplates) {
+      if (extra?.id) byId.set(extra.id, extra);
+    }
+    servers = [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
   const mcpLedger = isPlainObject(ledger?.mcp) ? ledger.mcp : {};
   const wrapperOpts = wrapperOptsFromOpts(opts);
   const hostOrder = opts.onlyHost ? [opts.onlyHost] : MCP_HOSTS;
@@ -723,8 +773,36 @@ export function inspectMcp(repoPath, cfg = {}, ledger = {}, opts = {}) {
 
   const missingEnv = collectMissingEnv(servers, opts);
   const allHostItems = Object.values(hostReports).flatMap(r => r.items);
-  const hasConflicts = allHostItems.some(i => i.status === 'mcp-modified' || i.status === 'mcp-conflict')
-    || stale.some(i => i.status === 'stale-modified');
+  const conflicts = [];
+  for (const item of allHostItems) {
+    if (item.status !== 'mcp-modified' && item.status !== 'mcp-conflict') continue;
+    const hint = item.status === 'mcp-modified'
+      ? 'Locally modified managed MCP entry preserved (pass --force to overwrite)'
+      : 'Existing unmanaged MCP entry preserved (pass --force to overwrite)';
+    conflicts.push({
+      id: `mcp:${item.host}/${item.id}`,
+      kind: item.status,
+      host: item.host,
+      itemId: item.id,
+      filePath: item.filePath,
+      localPaths: [item.filePath],
+      hint,
+    });
+  }
+  for (const item of stale) {
+    if (item.status !== 'stale-modified') continue;
+    const hint = 'Locally modified removed MCP entry preserved (pass --force to remove)';
+    conflicts.push({
+      id: `mcp:${item.host}/${item.id}`,
+      kind: 'mcp-modified',
+      host: item.host,
+      itemId: item.id,
+      filePath: item.filePath,
+      localPaths: [item.filePath],
+      hint,
+    });
+  }
+  const hasConflicts = conflicts.length > 0;
   const hasPending = allHostItems.some(i => i.status === 'needs-apply' || i.status === 'needs-update' || i.adoptLedger)
     || stale.some(i => i.status === 'stale-removed' || i.status === 'ledger-orphan');
 
@@ -732,6 +810,7 @@ export function inspectMcp(repoPath, cfg = {}, ledger = {}, opts = {}) {
     servers,
     hosts: hostReports,
     stale,
+    conflicts,
     warnings,
     invalidTemplates,
     missingEnv,
@@ -1100,6 +1179,94 @@ function toEnvVarSegment(raw) {
     .toUpperCase() || 'SECRET';
 }
 
+function parseCliHeaderArgWithSep(raw) {
+  const str = String(raw ?? '');
+  const colonIdx = str.indexOf(':');
+  const eqIdx = str.indexOf('=');
+  if (colonIdx > 0 && (eqIdx === -1 || colonIdx < eqIdx)) {
+    const rawAfter = str.slice(colonIdx + 1);
+    const leadingWs = rawAfter.match(/^\s*/u)?.[0] ?? '';
+    return {
+      name: str.slice(0, colonIdx).trim(),
+      sep: `:${leadingWs}`,
+      value: rawAfter.trim(),
+    };
+  }
+  if (eqIdx > 0) {
+    return {
+      name: str.slice(0, eqIdx).trim(),
+      sep: '=',
+      value: str.slice(eqIdx + 1).trim(),
+    };
+  }
+  return { name: '', sep: '', value: str.trim() };
+}
+
+function isLikelyPathOrScope(tok) {
+  return /^(?:[./~]|@[^/]+\/|[A-Za-z]:[\\/])/u.test(tok) || /\.(?:mjs|cjs|js|ts|json|jsonc|py|sh|exe|cmd)$/iu.test(tok);
+}
+
+function redactFallbackString(raw, serverId, suggestions, fieldLabel) {
+  let out = String(raw ?? '');
+  if (!out || ALREADY_PLACEHOLDER_RE.test(out.trim())) return out;
+
+  // Preserve placeholders while running fallback redaction
+  const placeholders = [];
+  out = out.replace(ANY_PLACEHOLDER_GLOBAL_RE, (m) => {
+    const idx = placeholders.push(m) - 1;
+    return `__AGEAR_PH_${idx}__`;
+  });
+
+  // Arbitrary-scheme URIs with embedded credentials
+  ANY_SCHEME_CREDENTIALS_RE.lastIndex = 0;
+  if (ANY_SCHEME_CREDENTIALS_RE.test(out)) {
+    out = out.replace(ANY_SCHEME_CREDENTIALS_RE, '$1***@$4');
+    const varName = `${toEnvVarSegment(serverId)}_URL_CREDENTIALS`;
+    suggestions?.push({ field: fieldLabel, suggestedVar: varName, placeholder: `\${${varName}}` });
+  }
+
+  // Known secret patterns from core safety scanner
+  const secretMasked = redactDetectedSecrets(out);
+  if (secretMasked !== out) {
+    out = secretMasked.replace(/\[REDACTED:[^\]]+\]/gu, '<REDACTED>');
+    const varName = `${toEnvVarSegment(serverId)}_SECRET`;
+    suggestions?.push({ field: fieldLabel, suggestedVar: varName, placeholder: `\${${varName}}` });
+  }
+
+  // Inline auth scheme followed by literal token
+  out = out.replace(/\b(Bearer|Basic|Token|ApiKey|Digest)\s+(?!__AGEAR_PH_\d+__|<REDACTED>)(\S+)/giu, (_, scheme) => {
+    const varName = `${toEnvVarSegment(serverId)}_${toEnvVarSegment(scheme)}`;
+    suggestions?.push({ field: fieldLabel, suggestedVar: varName, placeholder: `${scheme} \${${varName}}` });
+    return `${scheme} <REDACTED>`;
+  });
+
+  // Standalone high-entropy tokens (skip file paths, URLs already masked, npm scoped package names, placeholders)
+  out = out.replace(/\S+/gu, (tok) => {
+    if (tok === '<REDACTED>' || tok.includes('__AGEAR_PH_') || tok.includes('://') || isLikelyPathOrScope(tok)) {
+      return tok;
+    }
+    const eqPos = tok.indexOf('=');
+    if (eqPos > 0) {
+      const k = tok.slice(0, eqPos);
+      const v = tok.slice(eqPos + 1);
+      if (v && !v.includes('__AGEAR_PH_') && !isLikelyPathOrScope(v) && isHighEntropyHeaderToken(v)) {
+        const varName = `${toEnvVarSegment(serverId)}_${toEnvVarSegment(k.replace(/^-+/u, ''))}`;
+        suggestions?.push({ field: fieldLabel, suggestedVar: varName, placeholder: `\${${varName}}` });
+        return `${k}=<REDACTED>`;
+      }
+      return tok;
+    }
+    if (isHighEntropyHeaderToken(tok)) {
+      const varName = `${toEnvVarSegment(serverId)}_SECRET`;
+      suggestions?.push({ field: fieldLabel, suggestedVar: varName, placeholder: `\${${varName}}` });
+      return '<REDACTED>';
+    }
+    return tok;
+  });
+
+  return out.replace(/__AGEAR_PH_(\d+)__/gu, (_, idx) => placeholders[Number(idx)] ?? '');
+}
+
 function redactSecretArgs(args, serverId) {
   if (!Array.isArray(args)) return { args: [], suggestions: [] };
   const redacted = [];
@@ -1114,24 +1281,66 @@ function redactSecretArgs(args, serverId) {
     if (eqIdx > 0) {
       const flag = arg.slice(0, eqIdx);
       const val = arg.slice(eqIdx + 1);
-      if (SECRET_CLI_FLAG_RE.test(flag) && val && !ALREADY_PLACEHOLDER_RE.test(val)) {
+      if (HEADER_CLI_FLAG_RE.test(flag)) {
+        const hdr = parseCliHeaderArgWithSep(val);
+        if (hdr.name) {
+          const res = redactHeaderValue(hdr.name, hdr.value, serverId);
+          redacted.push(`${flag}=${hdr.name}${hdr.sep}${res.value}`);
+          if (res.suggestion) suggestions.push({ ...res.suggestion, field: `args[${i}]` });
+        } else {
+          const res = redactHeaderValue('Authorization', val, serverId);
+          redacted.push(`${flag}=${res.value}`);
+          if (res.suggestion) suggestions.push({ ...res.suggestion, field: `args[${i}]` });
+        }
+        continue;
+      }
+      if (SECRET_CLI_FLAG_RE.test(flag) && val && !ALREADY_PLACEHOLDER_RE.test(val.trim())) {
         const varName = `${toEnvVarSegment(serverId)}_${toEnvVarSegment(flag.replace(/^-+/u, ''))}`;
         redacted.push(`${flag}=<REDACTED>`);
         suggestions.push({ field: `args[${i}]`, suggestedVar: varName, placeholder: `\${${varName}}` });
         continue;
       }
+      if (val.includes('://')) {
+        const u = redactUrlSecrets(val, serverId, `args[${i}]`);
+        redacted.push(`${flag}=${redactFallbackString(u.url, serverId, suggestions, `args[${i}]`)}`);
+        suggestions.push(...u.suggestions);
+        continue;
+      }
+    } else if (HEADER_CLI_FLAG_RE.test(arg) && i + 1 < args.length) {
+      const nextVal = String(args[i + 1] ?? '');
+      redacted.push(arg);
+      const hdr = parseCliHeaderArgWithSep(nextVal);
+      if (hdr.name) {
+        const res = redactHeaderValue(hdr.name, hdr.value, serverId);
+        redacted.push(`${hdr.name}${hdr.sep}${res.value}`);
+        if (res.suggestion) suggestions.push({ ...res.suggestion, field: `args[${i + 1}]` });
+      } else {
+        const res = redactHeaderValue('Authorization', nextVal, serverId);
+        redacted.push(res.value);
+        if (res.suggestion) suggestions.push({ ...res.suggestion, field: `args[${i + 1}]` });
+      }
+      i += 1;
+      continue;
     } else if (SECRET_CLI_FLAG_RE.test(arg) && i + 1 < args.length) {
       const nextVal = String(args[i + 1] ?? '');
       redacted.push(arg);
-      if (nextVal && !ALREADY_PLACEHOLDER_RE.test(nextVal)) {
+      if (nextVal && !ALREADY_PLACEHOLDER_RE.test(nextVal.trim())) {
         const varName = `${toEnvVarSegment(serverId)}_${toEnvVarSegment(arg.replace(/^-+/u, ''))}`;
         redacted.push('<REDACTED>');
         suggestions.push({ field: `args[${i + 1}]`, suggestedVar: varName, placeholder: `\${${varName}}` });
-        i += 1;
-        continue;
+      } else {
+        redacted.push(nextVal);
       }
+      i += 1;
+      continue;
     }
-    redacted.push(arg);
+    if (arg.includes('://')) {
+      const u = redactUrlSecrets(arg, serverId, `args[${i}]`);
+      redacted.push(redactFallbackString(u.url, serverId, suggestions, `args[${i}]`));
+      suggestions.push(...u.suggestions);
+      continue;
+    }
+    redacted.push(redactFallbackString(arg, serverId, suggestions, `args[${i}]`));
   }
   return { args: redacted, suggestions };
 }
@@ -1160,28 +1369,29 @@ function redactHeaderValue(headerName, value, serverId) {
   ANY_PLACEHOLDER_GLOBAL_RE.lastIndex = 0;
   const residual = str.replace(ANY_PLACEHOLDER_GLOBAL_RE, '');
   const isSensitive = SENSITIVE_HEADER_RE.test(headerName);
-  const schemeMatch = AUTH_SCHEME_PREFIX_RE.exec(str);
+  const startScheme = AUTH_SCHEME_PREFIX_RE.exec(str) ?? AUTH_SCHEME_PREFIX_RE.exec(residual.trimStart());
+  const residualScheme = AUTH_SCHEME_ANY_RE.exec(residual);
   const varHint = `${toEnvVarSegment(serverId)}_${toEnvVarSegment(headerName)}`;
 
   if (isSensitive) {
-    const cleaned = residual.replace(AUTH_SCHEME_PREFIX_RE, '').replace(/[\s:=,;]+/gu, '');
+    const cleaned = residual.replace(/\b(?:Bearer|Basic|Token|ApiKey|Digest)\b/giu, '').replace(/[\s:=,;]+/gu, '');
     if (!cleaned) {
       return { value: str, suggestion: null };
     }
-    const prefix = schemeMatch ? `${schemeMatch[1]} ` : '';
+    const prefix = startScheme ? `${startScheme[1]} ` : (residualScheme ? `${residualScheme[1]} ` : '');
     return {
       value: `${prefix}<REDACTED>`,
       suggestion: { field: `headers.${headerName}`, suggestedVar: varHint, placeholder: `${prefix}\${${varHint}}` },
     };
   }
-  if (AUTH_SCHEME_PREFIX_RE.test(residual)) {
-    const prefix = `${schemeMatch[1]} `;
+  if (residualScheme) {
+    const prefix = `${(startScheme ?? residualScheme)[1]} `;
     return {
       value: `${prefix}<REDACTED>`,
       suggestion: { field: `headers.${headerName}`, suggestedVar: varHint, placeholder: `${prefix}\${${varHint}}` },
     };
   }
-  if (residual.split(/[\s,;]+/u).filter(Boolean).some(isHighEntropyHeaderToken)) {
+  if (redactDetectedSecrets(residual) !== residual || residual.split(/[\s,;]+/u).filter(Boolean).some(isHighEntropyHeaderToken)) {
     return {
       value: '<REDACTED>',
       suggestion: { field: `headers.${headerName}`, suggestedVar: varHint, placeholder: `\${${varHint}}` },
@@ -1190,38 +1400,50 @@ function redactHeaderValue(headerName, value, serverId) {
   return { value: str, suggestion: null };
 }
 
-function redactUrlSecrets(rawUrl, serverId) {
+function redactUrlSecrets(rawUrl, serverId, fieldPrefix = 'url') {
   const suggestions = [];
-  let displayUrl = String(rawUrl ?? '');
-  const marker = '__AGEAR_PH__';
-  const maskedPlaceholders = displayUrl.replace(ANY_PLACEHOLDER_GLOBAL_RE, marker);
+  const input = String(rawUrl ?? '');
+  const placeholders = [];
+  const maskedPlaceholders = input.replace(ANY_PLACEHOLDER_GLOBAL_RE, (m) => {
+    const idx = placeholders.push(m) - 1;
+    return `__AGEAR_PH_${idx}__`;
+  });
+  const restorePlaceholders = (s) => s.replace(/__AGEAR_PH_(\d+)__/gu, (_, idx) => placeholders[Number(idx)] ?? '');
+
+  let displayUrl = maskedPlaceholders;
   try {
     const parsed = new URL(maskedPlaceholders);
     let changed = false;
-    if (parsed.username || parsed.password) {
+    const rawUser = parsed.username.replace(/__AGEAR_PH_\d+__/gu, '').trim();
+    const rawPass = parsed.password.replace(/__AGEAR_PH_\d+__/gu, '').trim();
+    if (rawUser || rawPass) {
       parsed.username = '***';
       parsed.password = '';
       changed = true;
-      const varName = `${toEnvVarSegment(serverId)}_URL_TOKEN`;
-      suggestions.push({ field: 'url.credentials', suggestedVar: varName, placeholder: `\${${varName}}` });
+      const varName = `${toEnvVarSegment(serverId)}_URL_CREDENTIALS`;
+      suggestions.push({ field: `${fieldPrefix}.credentials`, suggestedVar: varName, placeholder: `\${${varName}}` });
     }
     for (const [param, val] of [...parsed.searchParams.entries()]) {
       if (!SENSITIVE_QUERY_PARAM_RE.test(param)) continue;
-      if (!val.replaceAll(marker, '').trim()) continue;
+      if (!val.replace(/__AGEAR_PH_\d+__/gu, '').trim()) continue;
       parsed.searchParams.set(param, '<REDACTED>');
       changed = true;
       const varName = `${toEnvVarSegment(serverId)}_${toEnvVarSegment(param)}`;
-      suggestions.push({ field: `url.query.${param}`, suggestedVar: varName, placeholder: `\${${varName}}` });
+      suggestions.push({ field: `${fieldPrefix}.query.${param}`, suggestedVar: varName, placeholder: `\${${varName}}` });
     }
     if (changed) {
       displayUrl = parsed.toString().replaceAll(encodeURIComponent('<REDACTED>'), '<REDACTED>');
     }
   } catch {
-    displayUrl = displayUrl
-      .replace(/(https?:\/\/)([^/\s:@]*):([^/\s@]+)@/giu, '$1***@')
-      .replace(/(https?:\/\/)([^/\s:@]+)@/giu, '$1***@');
+    ANY_SCHEME_CREDENTIALS_RE.lastIndex = 0;
+    if (ANY_SCHEME_CREDENTIALS_RE.test(maskedPlaceholders)) {
+      displayUrl = maskedPlaceholders.replace(ANY_SCHEME_CREDENTIALS_RE, '$1***@$4');
+      const varName = `${toEnvVarSegment(serverId)}_URL_CREDENTIALS`;
+      suggestions.push({ field: `${fieldPrefix}.credentials`, suggestedVar: varName, placeholder: `\${${varName}}` });
+    }
   }
-  return { url: displayUrl, suggestions };
+  const restored = restorePlaceholders(displayUrl);
+  return { url: restored, suggestions };
 }
 
 function summarizeDiscoveredServer(host, serverId, rawEntry) {
@@ -1236,12 +1458,12 @@ function summarizeDiscoveredServer(host, serverId, rawEntry) {
     if (rawEntry.type === 'remote' || typeof rawEntry.url === 'string') {
       transport = 'http';
       const u = redactUrlSecrets(rawEntry.url, serverId);
-      preview.url = u.url;
+      preview.url = redactFallbackString(u.url, serverId, suggestions, 'url');
       suggestions.push(...u.suggestions);
     } else {
       transport = 'stdio';
       const cmdArr = Array.isArray(rawEntry.command) ? rawEntry.command : [];
-      preview.command = cmdArr[0] ?? '';
+      preview.command = redactFallbackString(cmdArr[0] ?? '', serverId, suggestions, 'command');
       if (cmdArr.length > 1) {
         const a = redactSecretArgs(cmdArr.slice(1), serverId);
         preview.args = a.args;
@@ -1251,11 +1473,16 @@ function summarizeDiscoveredServer(host, serverId, rawEntry) {
   } else if (typeof rawEntry.url === 'string' && !rawEntry.command) {
     transport = rawEntry.type === 'sse' ? 'sse' : 'http';
     const u = redactUrlSecrets(rawEntry.url, serverId);
-    preview.url = u.url;
+    preview.url = redactFallbackString(u.url, serverId, suggestions, 'url');
     suggestions.push(...u.suggestions);
   } else {
     transport = 'stdio';
-    preview.command = typeof rawEntry.command === 'string' ? rawEntry.command : '';
+    preview.command = redactFallbackString(
+      typeof rawEntry.command === 'string' ? rawEntry.command : '',
+      serverId,
+      suggestions,
+      'command',
+    );
     if (Array.isArray(rawEntry.args)) {
       const a = redactSecretArgs(rawEntry.args, serverId);
       preview.args = a.args;
@@ -1283,7 +1510,9 @@ function summarizeDiscoveredServer(host, serverId, rawEntry) {
     const redactedHeaders = {};
     for (const [k, v] of Object.entries(rawEntry.headers)) {
       const res = redactHeaderValue(k, v, serverId);
-      redactedHeaders[k] = res.value;
+      redactedHeaders[k] = res.suggestion
+        ? res.value
+        : redactFallbackString(res.value, serverId, suggestions, `headers.${k}`);
       if (res.suggestion) suggestions.push(res.suggestion);
     }
     preview.headers = redactedHeaders;

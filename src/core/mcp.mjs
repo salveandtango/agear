@@ -471,7 +471,7 @@ export function discoverRepoMcpServers(repoPath) {
     const expectedId = name.slice(0, -'.json'.length);
     const relFile = `mcp/${name}`;
     try {
-      const parsed = JSON.parse(readFileSync(fullPath, 'utf8'));
+      const parsed = JSON.parse(readFileSync(fullPath, 'utf8').replace(/^\uFEFF/u, ''));
       const tpl = validateMcpTemplate(parsed, { expectedId, sourceFile: relFile });
       servers.push({ ...tpl, filePath: fullPath, repoRel: relFile });
     } catch (error) {
@@ -482,9 +482,9 @@ export function discoverRepoMcpServers(repoPath) {
 }
 
 /**
- * Validate, secret-scan (exit 3 on hit), and atomically write `<repo>/mcp/<id>.json`.
+ * Validate and secret-scan (exit 3 on hit) an MCP template without writing to disk.
  */
-export function writeMcpTemplate(repoPath, template) {
+export function validateAndScanMcpTemplate(repoPath, template) {
   const validated = validateMcpTemplate(template);
   const relPath = `mcp/${validated.id}.json`;
   const jsonText = JSON.stringify(validated, null, 2) + '\n';
@@ -493,8 +493,16 @@ export function writeMcpTemplate(repoPath, template) {
     throw createSecretBlockError(findings, { repoDir: repoPath });
   }
   const filePath = mcpTemplateFile(repoPath, validated.id);
-  writeJsonAtomic(filePath, validated, 0o644);
   return { ...validated, filePath, repoRel: relPath };
+}
+
+/**
+ * Validate, secret-scan (exit 3 on hit), and atomically write `<repo>/mcp/<id>.json`.
+ */
+export function writeMcpTemplate(repoPath, template) {
+  const { filePath, repoRel, ...validated } = validateAndScanMcpTemplate(repoPath, template);
+  writeJsonAtomic(filePath, validated, 0o644);
+  return { ...validated, filePath, repoRel };
 }
 
 /**

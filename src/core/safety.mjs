@@ -103,8 +103,10 @@ const MCP_PLACEHOLDER_SINGLE_RE = /^(?:\$\{[A-Z][A-Z0-9_]*\}|\$\{env:[A-Z][A-Z0-
 const MCP_PLACEHOLDER_GLOBAL_RE = /\$\{[A-Z][A-Z0-9_]*\}|\$\{env:[A-Z][A-Z0-9_]*\}|\{env:[A-Z][A-Z0-9_]*\}/gu;
 const MCP_SENSITIVE_HEADER_RE = /(?:^authorization$|^proxy-authorization$|^cookie$|^set-cookie$|auth|token|secret|key|password|credential|bearer|session)/iu;
 const MCP_AUTH_SCHEME_RE = /\b(?:Bearer|Basic|Token|ApiKey|Digest)\b/giu;
-const MCP_SENSITIVE_QUERY_PARAM_RE = /^(?:api[_-]?key|apikey|token|access[_-]?token|auth[_-]?token|secret|client[_-]?secret|key|password|passwd|auth)$/iu;
-const MCP_SECRET_CLI_FLAG_RE = /^--?(?:api[-_]?key|token|access[-_]?token|auth[-_]?token|secret|password|passwd|bearer)$/iu;
+const MCP_SENSITIVE_QUERY_PARAM_RE = /(?:api[_-]?key|apikey|token|secret|password|passwd|pwd|auth|bearer|credential|cred|jwt|session|dsn|connection[_-]?string|database[_-]?url|private[_-]?key|access[_-]?key|client[_-]?secret|signing[_-]?key|webhook[_-]?key)|^key$/iu;
+const MCP_SECRET_CLI_FLAG_RE = /^--?(?:.*(?:api[-_]?key|apikey|token|secret|password|passwd|auth|bearer|credential|private[-_]?key|access[-_]?key|signing[-_]?key|jwt|dsn|connection[-_]?string|database[-_]?url|db[-_]?url).*)$/iu;
+const MCP_HEADER_CLI_FLAG_RE = /^(?:-H|--header)$/iu;
+const ANY_SCHEME_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@"'<>]*):([^/\s@"'<>]+)@([^\s"'<>]+)/giu;
 
 function shannonEntropy(str) {
   const s = String(str ?? '');
@@ -145,10 +147,70 @@ function findLineNumber(lines, needles) {
   return 1;
 }
 
+function parseCliHeaderArg(raw) {
+  const str = String(raw ?? '');
+  const colonIdx = str.indexOf(':');
+  const eqIdx = str.indexOf('=');
+  if (colonIdx > 0 && (eqIdx === -1 || colonIdx < eqIdx)) {
+    return { name: str.slice(0, colonIdx).trim(), value: str.slice(colonIdx + 1).trim() };
+  }
+  if (eqIdx > 0) {
+    return { name: str.slice(0, eqIdx).trim(), value: str.slice(eqIdx + 1).trim() };
+  }
+  return { name: '', value: str.trim() };
+}
+
+function isPlaintextHeaderSecret(headerName, val) {
+  const residual = String(val ?? '').replace(MCP_PLACEHOLDER_GLOBAL_RE, '');
+  if (MCP_SENSITIVE_HEADER_RE.test(headerName)) {
+    const cleaned = residual.replace(MCP_AUTH_SCHEME_RE, '').replace(/[\s:=,;]+/gu, '');
+    return cleaned.length > 0;
+  }
+  const hasSchemeLiteral = /\b(?:Bearer|Basic|Token|ApiKey|Digest)\s+\S+/iu.test(residual);
+  const hasHighEntropy = residual
+    .split(/[\s,;]+/u)
+    .filter(Boolean)
+    .some(isLikelyPlaintextToken);
+  return hasSchemeLiteral || hasHighEntropy;
+}
+
+function hasPlaintextUrlSecret(rawUrl) {
+  const str = String(rawUrl ?? '').trim();
+  if (!str) return null;
+  const marker = '__AGEAR_MCP_PH__';
+  const safeUrl = str.replace(MCP_PLACEHOLDER_GLOBAL_RE, marker);
+  try {
+    const u = new URL(safeUrl);
+    const hasUser = u.username.replaceAll(marker, '').trim().length > 0;
+    const hasPass = u.password.replaceAll(marker, '').trim().length > 0;
+    if (hasUser || hasPass) {
+      return { needle: '://' };
+    }
+    for (const [param, val] of u.searchParams.entries()) {
+      if (!MCP_SENSITIVE_QUERY_PARAM_RE.test(param)) continue;
+      if (val.replaceAll(marker, '').trim().length > 0) {
+        return { needle: `${param}=` };
+      }
+    }
+    return null;
+  } catch {
+    ANY_SCHEME_CREDENTIALS_RE.lastIndex = 0;
+    let m;
+    while ((m = ANY_SCHEME_CREDENTIALS_RE.exec(safeUrl)) !== null) {
+      const user = m[2].replaceAll(marker, '').trim();
+      const pass = m[3].replaceAll(marker, '').trim();
+      if (user.length > 0 || pass.length > 0) {
+        return { needle: '://' };
+      }
+    }
+    return null;
+  }
+}
+
 function scanMcpJsonSecrets(relativePath, text, lines) {
   let parsed;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(text.replace(/^\uFEFF/u, ''));
   } catch {
     return [];
   }
@@ -186,46 +248,23 @@ function scanMcpJsonSecrets(relativePath, text, lines) {
   if (parsed.headers && typeof parsed.headers === 'object' && !Array.isArray(parsed.headers)) {
     for (const [headerName, val] of Object.entries(parsed.headers)) {
       if (typeof val !== 'string') continue;
-      const residual = val.replace(MCP_PLACEHOLDER_GLOBAL_RE, '');
-      const line = findLineNumber(lines, [JSON.stringify(headerName), '"headers"']);
-      if (MCP_SENSITIVE_HEADER_RE.test(headerName)) {
-        const cleaned = residual.replace(MCP_AUTH_SCHEME_RE, '').replace(/[\s:=,;]+/gu, '');
-        if (cleaned.length > 0) {
-          push(line, 'mcp-plaintext-header');
-        }
-      } else {
-        const hasSchemeLiteral = /\b(?:Bearer|Basic|Token)\s+\S+/iu.test(residual);
-        const hasHighEntropy = residual
-          .split(/[\s,;]+/u)
-          .filter(Boolean)
-          .some(isLikelyPlaintextToken);
-        if (hasSchemeLiteral || hasHighEntropy) {
-          push(line, 'mcp-plaintext-header');
-        }
+      if (isPlaintextHeaderSecret(headerName, val)) {
+        const line = findLineNumber(lines, [JSON.stringify(headerName), '"headers"']);
+        push(line, 'mcp-plaintext-header');
       }
     }
   }
 
-  // 3. url: sensitive query parameters must use placeholders
+  // 3. url: embedded credentials (any scheme) and sensitive query parameters must use placeholders
   if (typeof parsed.url === 'string' && parsed.url.trim()) {
-    const marker = '__AGEAR_MCP_PH__';
-    const safeUrl = parsed.url.replace(MCP_PLACEHOLDER_GLOBAL_RE, marker);
-    try {
-      const u = new URL(safeUrl);
-      for (const [param, val] of u.searchParams.entries()) {
-        if (!MCP_SENSITIVE_QUERY_PARAM_RE.test(param)) continue;
-        const stripped = val.replaceAll(marker, '').trim();
-        if (stripped.length > 0) {
-          const line = findLineNumber(lines, [`${param}=`, '"url"']);
-          push(line, 'mcp-plaintext-url-secret');
-        }
-      }
-    } catch {
-      // ignore unparseable URLs
+    const hit = hasPlaintextUrlSecret(parsed.url);
+    if (hit) {
+      const line = findLineNumber(lines, [hit.needle, '"url"']);
+      push(line, 'mcp-plaintext-url-secret');
     }
   }
 
-  // 4. args: secret CLI flags must not carry plaintext literal values
+  // 4. args: header flags (-H/--header), secret CLI flags, arbitrary-scheme URIs with credentials, and URL query secrets
   if (Array.isArray(parsed.args)) {
     for (let i = 0; i < parsed.args.length; i++) {
       const arg = parsed.args[i];
@@ -234,10 +273,33 @@ function scanMcpJsonSecrets(relativePath, text, lines) {
       if (eqIdx > 0) {
         const flag = arg.slice(0, eqIdx);
         const val = arg.slice(eqIdx + 1).trim();
+        if (MCP_HEADER_CLI_FLAG_RE.test(flag)) {
+          const hdr = parseCliHeaderArg(val);
+          if (hdr.name && isPlaintextHeaderSecret(hdr.name, hdr.value)) {
+            const line = findLineNumber(lines, [JSON.stringify(arg), JSON.stringify(flag), '"args"']);
+            push(line, 'mcp-plaintext-arg');
+          }
+          continue;
+        }
         if (MCP_SECRET_CLI_FLAG_RE.test(flag) && val.length > 0 && !MCP_PLACEHOLDER_SINGLE_RE.test(val)) {
           const line = findLineNumber(lines, [JSON.stringify(arg), JSON.stringify(flag), '"args"']);
           push(line, 'mcp-plaintext-arg');
+          continue;
         }
+        if (val.includes('://') && hasPlaintextUrlSecret(val)) {
+          const line = findLineNumber(lines, [JSON.stringify(arg), JSON.stringify(flag), '"args"']);
+          push(line, 'mcp-plaintext-arg');
+          continue;
+        }
+      } else if (MCP_HEADER_CLI_FLAG_RE.test(arg) && i + 1 < parsed.args.length) {
+        const nextVal = String(parsed.args[i + 1] ?? '').trim();
+        const hdr = parseCliHeaderArg(nextVal);
+        if ((hdr.name && isPlaintextHeaderSecret(hdr.name, hdr.value)) || (!hdr.name && isPlaintextHeaderSecret('Authorization', nextVal))) {
+          const line = findLineNumber(lines, [JSON.stringify(nextVal), JSON.stringify(arg), '"args"']);
+          push(line, 'mcp-plaintext-arg');
+        }
+        i += 1;
+        continue;
       } else if (MCP_SECRET_CLI_FLAG_RE.test(arg) && i + 1 < parsed.args.length) {
         const nextVal = String(parsed.args[i + 1] ?? '').trim();
         if (nextVal.length > 0 && !MCP_PLACEHOLDER_SINGLE_RE.test(nextVal)) {
@@ -245,6 +307,11 @@ function scanMcpJsonSecrets(relativePath, text, lines) {
           push(line, 'mcp-plaintext-arg');
         }
         i += 1;
+        continue;
+      }
+      if (arg.includes('://') && hasPlaintextUrlSecret(arg)) {
+        const line = findLineNumber(lines, [JSON.stringify(arg), '://', '"args"']);
+        push(line, 'mcp-plaintext-arg');
       }
     }
   }

@@ -1,13 +1,37 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, posix as posixPath, win32 as win32Path } from 'node:path';
 import { loadConfig } from '../core/config.mjs';
 import { createSecretStore, loadAllEnvProfiles, resolveProfilesForSkill } from '../core/env.mjs';
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import { prepareCommandSpawn } from '../core/exec.mjs';
+import { samePath } from '../hosts/links.mjs';
 import { defaultPromptSecret } from './env.mjs';
 const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
+
+/**
+ * Ensure the directory containing the active Node executable is present at the front
+ * of PATH/Path so GUI hosts with stripped PATHs can still invoke sibling `npm`/`npx`/scripts.
+ */
+export function ensureNodeDirInPath(envObj, { nodeExecPath = process.execPath, platform = process.platform } = {}) {
+  if (!envObj || typeof envObj !== 'object' || !nodeExecPath) return envObj;
+  const pathMod = platform === 'win32' ? win32Path : posixPath;
+  const nodeDir = pathMod.dirname(nodeExecPath);
+  if (!nodeDir) return envObj;
+  const sep = platform === 'win32' ? ';' : ':';
+  const pathKey = Object.keys(envObj).find(k => k.toLowerCase() === 'path')
+    ?? (platform === 'win32' ? 'Path' : 'PATH');
+  const raw = String(envObj[pathKey] ?? '');
+  const segments = raw
+    ? raw.split(sep).map(s => s.trim().replace(/^"|"$/gu, '')).filter(Boolean)
+    : [];
+  if (segments.some(seg => samePath(seg, nodeDir, { platform }))) {
+    return envObj;
+  }
+  envObj[pathKey] = raw ? `${nodeDir}${sep}${raw}` : nodeDir;
+  return envObj;
+}
 
 /**
  * Execute a command with explicitly addressed profile/skill environment injection.
@@ -178,6 +202,10 @@ export async function runRun(opts = {}) {
   }
 
   const [cmd, ...cmdArgs] = afterDash;
+  ensureNodeDirInPath(childEnv, {
+    nodeExecPath: opts.nodeExecPath ?? process.execPath,
+    platform: opts.platform ?? process.platform,
+  });
   const spec = prepareCommandSpawn(cmd, cmdArgs, { env: childEnv, platform: opts.platform });
   return new Promise((resolvePromise) => {
     let child;

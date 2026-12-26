@@ -15,13 +15,17 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCli, runCliResult } from '../src/cli.mjs';
+import { ensureNodeDirInPath } from '../src/commands/run.mjs';
 import { loadApplied, loadConfig } from '../src/core/config.mjs';
 import { inspectDanglingProfileSkills, loadAllEnvProfiles } from '../src/core/env.mjs';
 import { AgearError, EXIT_CODES } from '../src/core/errors.mjs';
+import { buildWindowsCmdInvocation } from '../src/core/exec.mjs';
 import { runGit } from '../src/core/git.mjs';
 import { hashMcpEntry, validateMcpTemplate } from '../src/core/mcp.mjs';
 import { scanBufferForSecrets } from '../src/core/safety.mjs';
 import { applyMcp, renderMcpEntryForHost, writeFileAtomicSafe } from '../src/hosts/mcp.mjs';
+import { apply as applyOpenCodeExt, inspect as inspectOpenCodeExt } from '../src/hosts/opencode.mjs';
+import { createScriptedTuiIO } from '../src/tui/terminal.mjs';
 import { resolveRealGit } from './_helpers/platform.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -165,15 +169,17 @@ test('1. mcp add / list / remove lifecycle, schema_version: 1 JSON, env-profiles
   assert.deepEqual(addJson.server.args, ['-y', '@modelcontextprotocol/server-github']);
   assert.equal(addJson.server.envProfile, 'mcp-github');
   assert.equal(addJson.server.secretDelivery, 'wrap');
-  assert.deepEqual(addJson.missingEnv, [{ id: 'github', profile: 'mcp-github', missingKeys: ['GITHUB_TOKEN'] }]);
+  assert.deepEqual(addJson.missingEnv, [{ id: 'github', profile: 'mcp-github', missingKeys: ['GITHUB_TOKEN'], delivery: 'wrap' }]);
 
-  // Canonical repo template exists with clean schema
+  // Canonical repo template exists with clean schema (no local filePath/repoRel leaked)
   const tplPath = join(m.repo, 'mcp', 'github.json');
   assert.equal(existsSync(tplPath), true);
   const tpl = JSON.parse(readFileSync(tplPath, 'utf8'));
   assert.equal(tpl.schema_version, 1);
   assert.equal(tpl.envProfile, 'mcp-github');
   assert.deepEqual(tpl.env, ['GITHUB_TOKEN']);
+  assert.equal(tpl.filePath, undefined);
+  assert.equal(tpl.repoRel, undefined);
 
   // env-profiles.json registers mcp-github with skills: [] (ZERO dangling skill warnings!)
   const envProfilesDoc = JSON.parse(readFileSync(join(m.repo, 'env-profiles.json'), 'utf8'));
@@ -543,16 +549,24 @@ test('6. Red Line 3: http ${VAR} rewriting across 3 hosts, zero-leak env check, 
   assert.equal(ocEntry.oauth, false);
   assert.equal(ocEntry.enabled, true);
 
-  // status & doctor report missing env var names only, never values
+  // status & doctor report missing env var names only, never values (env-ref ignores secrets.env-only keys!)
   const secretVal = 'secret_docs_' + 'K2m9P4r7T1w5Y8b3';
   runBin(['env', 'set', 'DOCS_TOKEN', '--stdin'], m.envMap, { input: `${secretVal}\n` });
   const statusOut = await runCliResult(['status', '--no-fetch', '-j']);
   assert.doesNotMatch(statusOut.text, new RegExp(secretVal));
   const statusJson = JSON.parse(statusOut.text);
-  assert.deepEqual(statusJson.mcp.missingEnv, [{ id: 'docs', profile: 'mcp-docs', missingKeys: ['DOCS_TENANT'] }]);
+  assert.deepEqual(statusJson.mcp.missingEnv, [{
+    id: 'docs',
+    profile: 'mcp-docs',
+    missingKeys: ['DOCS_TENANT', 'DOCS_TOKEN'],
+    delivery: 'env-ref',
+    inSecretsOnly: ['DOCS_TOKEN'],
+  }]);
   const doctorOut = await runCliResult(['doctor', '--no-fetch', '-j']);
   assert.doesNotMatch(doctorOut.text, new RegExp(secretVal));
   assert.match(doctorOut.text, /DOCS_TENANT/);
+  assert.match(doctorOut.text, /DOCS_TOKEN/);
+  assert.match(doctorOut.text, /host shell|export/i);
 
   // Plaintext secret in --header blocked with exit 3 (SECRET_DETECTED)
   const leakedToken = 'tok_' + 'Ab3Cd5Ef7Gh9Jk2Lm4Np6Qr8';
@@ -778,4 +792,496 @@ test('8. Windows atomic rename retry, cleanup on failure, spaced wrapper paths, 
   });
   assert.ok(winApply.conflicts.some(c => c.id === 'mcp:cursor/case-srv' && c.kind === 'mcp-modified'));
   assert.match(readFileSync(winCursorFile, 'utf8'), /edited\.mjs/);
+});
+
+test('9. P0-1: broadened CLI/query/header/URI redaction, null-safe redactHeaderValue, placeholder preservation, and safety scan', async t => {
+  const m = setupMachine(t, 'agear-mcp-p01-');
+  mkdirSync(join(m.home, '.claude'), { recursive: true });
+  mkdirSync(join(m.home, '.cursor'), { recursive: true });
+  mkdirSync(m.opencodeDir, { recursive: true });
+
+  const secrets = [
+    'brv_S3cr3tBraveKey98765',
+    'ghp_G1thubTok3nValue65432',
+    'slk_B0tTok3nSecret112233',
+    'pat_P3rs0nalAcc3ss998877',
+    'cls_Cl1entS3cr3tVal44556',
+    'prk_Pr1vateK3yVal6677889',
+    'cam_Cam3lAp1K3yVal223344',
+    'dsn_Str1ngPassVal3344556',
+    'con_C0nnStrVal7788990011',
+    'dbu_DbUrlPassVal88990011',
+    'tav_Tav1lyQryVal12345678',
+    'brq_Brav3QryVal234567890',
+    'ghq_G1thubQryVal34567890',
+    'jwt_QryTokVal45678901234',
+    'hdr_McpRem0teB3arer99112',
+    'hdr_EqFlagXKey8822334455',
+    'SuperSecretPgPass123456',
+    'SuperSecretHttpPass6543',
+    'prefixBearerSecret998877',
+  ];
+
+  writeFileSync(m.claudeFile, JSON.stringify({
+    mcpServers: {
+      flags: {
+        command: 'npx',
+        args: [
+          '-y', 'mcp-flags',
+          '--brave-api-key', secrets[0],
+          '--github-token', secrets[1],
+          '--slack-bot-token', secrets[2],
+          '--personal-access-token', secrets[3],
+          '--client-secret', secrets[4],
+          '--private-key', secrets[5],
+          `--apiKey=${secrets[6]}`,
+          `--dsn=${secrets[7]}`,
+          `--connection-string=${secrets[8]}`,
+          `--database-url=${secrets[9]}`,
+          '--token', '${ALREADY_PH}',
+        ],
+      },
+      remoteWrap: {
+        command: 'npx',
+        args: [
+          '-y', 'mcp-remote',
+          `https://api.example.com/mcp?tavilyApiKey=${secrets[10]}&brave_api_key=${secrets[11]}&github_token=${secrets[12]}&jwt=${secrets[13]}`,
+          '--header', `Authorization: Bearer ${secrets[14]}`,
+          `-H=X-Api-Key:${secrets[15]}`,
+        ],
+      },
+      pg: {
+        command: 'node',
+        args: ['pg.mjs', `postgresql://admin:${secrets[16]}@db.internal:5432/prod`],
+      },
+    },
+  }, null, 2) + '\n');
+
+  writeFileSync(m.cursorFile, JSON.stringify({
+    mcpServers: {
+      httpCreds: {
+        url: `https://dbuser:${secrets[17]}@mcp.example.com/v1`,
+        headers: {
+          'X-Note': '${PREFIX}Bearer ' + secrets[18],
+        },
+      },
+    },
+  }, null, 2) + '\n');
+
+  await runCli(['init', '--no-agear-skill']);
+
+  const dryJson = runBin(['mcp', 'import', '--dry-run', '-j'], m.envMap);
+  assert.equal(dryJson.status, 0, dryJson.stderr);
+  const dryHuman = runBin(['mcp', 'import', '--dry-run'], m.envMap);
+  assert.equal(dryHuman.status, 0, dryHuman.stderr);
+
+  const combined = `${dryJson.stdout}\n${dryJson.stderr}\n${dryHuman.stdout}\n${dryHuman.stderr}`;
+  for (const s of secrets) {
+    assert.equal(combined.includes(s), false, `secret leaked in import --dry-run: ${s}`);
+  }
+
+  const parsed = JSON.parse(dryJson.stdout);
+  const flagsSrv = parsed.servers.find(s => s.id === 'flags');
+  // Placeholder after --token must not duplicate `--token`
+  const tokenFlagCount = flagsSrv.preview.args.filter(a => a === '--token').length;
+  assert.equal(tokenFlagCount, 1);
+  assert.ok(flagsSrv.preview.args.includes('${ALREADY_PH}'));
+
+  const httpCreds = parsed.servers.find(s => s.id === 'httpCreds');
+  assert.match(httpCreds.preview.url, /^https:\/\/\*\*\*@mcp\.example\.com\/v1$/);
+  assert.equal(httpCreds.preview.headers['X-Note'], 'Bearer <REDACTED>');
+
+  // Safety scanner catches all new vectors (exit 3 rules)
+  const scanCases = [
+    { name: 'brave-flag', body: { schema_version: 1, id: 'a', transport: 'stdio', command: 'node', args: ['--brave-api-key', secrets[0]], env: [] }, rule: 'mcp-plaintext-arg' },
+    { name: 'camel-flag', body: { schema_version: 1, id: 'a', transport: 'stdio', command: 'node', args: [`--apiKey=${secrets[6]}`], env: [] }, rule: 'mcp-plaintext-arg' },
+    { name: 'dsn-flag', body: { schema_version: 1, id: 'a', transport: 'stdio', command: 'node', args: ['--connection-string', secrets[8]], env: [] }, rule: 'mcp-plaintext-arg' },
+    { name: 'header-arg', body: { schema_version: 1, id: 'a', transport: 'stdio', command: 'npx', args: ['-y', 'mcp-remote', 'https://e.com', '--header', `Authorization: Bearer ${secrets[14]}`], env: [] }, rule: 'mcp-plaintext-arg' },
+    { name: 'short-h-arg', body: { schema_version: 1, id: 'a', transport: 'stdio', command: 'npx', args: ['-H', `X-Api-Key: ${secrets[15]}`], env: [] }, rule: 'mcp-plaintext-arg' },
+    { name: 'pg-uri-arg', body: { schema_version: 1, id: 'a', transport: 'stdio', command: 'node', args: [`postgresql://admin:${secrets[16]}@db:5432/prod`], env: [] }, rule: 'mcp-plaintext-arg' },
+    { name: 'url-creds', body: { schema_version: 1, id: 'u', transport: 'http', url: `https://dbuser:${secrets[17]}@mcp.example.com/v1`, env: [], secretDelivery: 'env-ref' }, rule: 'mcp-plaintext-url-secret' },
+    { name: 'url-tavily', body: { schema_version: 1, id: 'u', transport: 'http', url: `https://mcp.example.com?tavilyApiKey=${secrets[10]}`, env: [], secretDelivery: 'env-ref' }, rule: 'mcp-plaintext-url-secret' },
+    { name: 'url-jwt', body: { schema_version: 1, id: 'u', transport: 'http', url: `https://mcp.example.com?jwt=${secrets[13]}`, env: [], secretDelivery: 'env-ref' }, rule: 'mcp-plaintext-url-secret' },
+    { name: 'arg-url-q', body: { schema_version: 1, id: 'a', transport: 'stdio', command: 'npx', args: [`https://mcp.example.com?brave_api_key=${secrets[11]}`], env: [] }, rule: 'mcp-plaintext-arg' },
+  ];
+  for (const tc of scanCases) {
+    const findings = scanBufferForSecrets(`mcp/${tc.name}.json`, Buffer.from(JSON.stringify(tc.body, null, 2), 'utf8'));
+    assert.ok(findings.some(f => f.rule === tc.rule), `expected ${tc.rule} for ${tc.name}, got ${JSON.stringify(findings)}`);
+  }
+});
+
+test('10. P0-2: mcp-modified & pending MCP align across status (rw/ro), sync -j, and interactive TTY sync', async t => {
+  const m = setupMachine(t, 'agear-mcp-p02-');
+  const bare = join(m.root, 'remote.git');
+  runGit(['init', '--bare', '-b', 'main', bare]);
+  mkdirSync(join(m.home, '.cursor'), { recursive: true });
+  await runCli(['init', bare, '--no-agear-skill']);
+
+  await runCli(['mcp', 'add', 'srv', '--command', 'node', '--arg', 'v1.mjs', '--hosts', 'cursor']);
+  await runCli(['sync']);
+
+  // Create a committed pending MCP template (not yet projected, clean git tree) and check status in rw & ro
+  await runCli(['mcp', 'add', 'pending-srv', '--command', 'node', '--arg', 'p.mjs', '--hosts', 'cursor', '--no-apply']);
+  runGit(['add', 'mcp/pending-srv.json'], { cwd: m.repo });
+  runGit(['commit', '-m', 'add pending-srv'], { cwd: m.repo });
+  runGit(['push', 'origin', 'main'], { cwd: m.repo });
+  const pendingStatusRw = JSON.parse((await runCliResult(['status', '--no-fetch', '-j'])).text);
+  assert.ok(pendingStatusRw.next_actions.some(a => a.command === 'agear apply'), `expected agear apply in rw: ${JSON.stringify(pendingStatusRw.next_actions)}`);
+  await runCli(['config', 'set', 'syncMode', 'read-only']);
+  const pendingStatusRo = JSON.parse((await runCliResult(['status', '--no-fetch', '-j'])).text);
+  assert.ok(pendingStatusRo.next_actions.some(a => a.command === 'agear apply'), `expected agear apply in ro: ${JSON.stringify(pendingStatusRo.next_actions)}`);
+  await runCli(['config', 'set', 'syncMode', 'read-write']);
+  rmSync(join(m.repo, 'mcp', 'pending-srv.json'));
+  runGit(['add', '-A'], { cwd: m.repo });
+  runGit(['commit', '-m', 'remove pending-srv'], { cwd: m.repo });
+  runGit(['push', 'origin', 'main'], { cwd: m.repo });
+
+  // Locally modify `srv` in Cursor config to trigger mcp-modified
+  const cursorDoc = JSON.parse(readFileSync(m.cursorFile, 'utf8'));
+  cursorDoc.mcpServers.srv.args = ['edited.mjs'];
+  writeFileSync(m.cursorFile, JSON.stringify(cursorDoc, null, 2) + '\n');
+
+  // Read-write status (human + JSON)
+  const stRwHuman = await runCliResult(['status', '--no-fetch']);
+  assert.equal(stRwHuman.exitCode, EXIT_CODES.ACTION_REQUIRED);
+  assert.doesNotMatch(stRwHuman.text, /Everything is synced/);
+  assert.match(stRwHuman.text, /agear mcp list|agear mcp apply --force/);
+  assert.doesNotMatch(stRwHuman.text, /agear resolve/);
+
+  const stRwJsonRes = await runCliResult(['status', '--no-fetch', '-j']);
+  assert.equal(stRwJsonRes.exitCode, EXIT_CODES.ACTION_REQUIRED);
+  const stRwJson = JSON.parse(stRwJsonRes.text);
+  assert.ok(stRwJson.conflicts.some(c => c.id === 'mcp:cursor/srv' && c.kind === 'mcp-modified'));
+  assert.ok(stRwJson.next_actions.some(a => a.command === 'agear mcp apply --force'));
+  assert.equal(stRwJson.next_actions.some(a => a.command.startsWith('agear resolve')), false);
+
+  // Read-only status (human + JSON)
+  await runCli(['config', 'set', 'syncMode', 'read-only']);
+  const stRoHuman = await runCliResult(['status', '--no-fetch']);
+  assert.equal(stRoHuman.exitCode, EXIT_CODES.ACTION_REQUIRED);
+  assert.doesNotMatch(stRoHuman.text, /Everything is synced/);
+  assert.match(stRoHuman.text, /agear mcp list|agear mcp apply --force/);
+  assert.doesNotMatch(stRoHuman.text, /agear resolve/);
+
+  const stRoJsonRes = await runCliResult(['status', '--no-fetch', '-j']);
+  assert.equal(stRoJsonRes.exitCode, EXIT_CODES.ACTION_REQUIRED);
+  const stRoJson = JSON.parse(stRoJsonRes.text);
+  assert.ok(stRoJson.conflicts.some(c => c.id === 'mcp:cursor/srv' && c.kind === 'mcp-modified'));
+  assert.equal(stRoJson.next_actions.some(a => a.command.startsWith('agear resolve')), false);
+
+  // Read-only sync -j never emits `agear resolve mcp:...`
+  const syncRoJsonRes = await runCliResult(['sync', '-j']);
+  assert.equal(syncRoJsonRes.exitCode, EXIT_CODES.ACTION_REQUIRED);
+  const syncRoJson = JSON.parse(syncRoJsonRes.text);
+  assert.equal(syncRoJson.next_actions.some(a => a.command.startsWith('agear resolve')), false);
+  assert.ok(syncRoJson.next_actions.some(a => a.command === 'agear mcp apply --force'));
+
+  // Read-write sync -j and interactive TTY sync never emit `agear resolve mcp:...` or launch empty 0/0 resolver
+  await runCli(['config', 'set', 'syncMode', 'read-write']);
+  const syncRwJsonRes = await runCliResult(['sync', '-j']);
+  assert.equal(syncRwJsonRes.exitCode, EXIT_CODES.ACTION_REQUIRED);
+  const syncRwJson = JSON.parse(syncRwJsonRes.text);
+  assert.equal(syncRwJson.next_actions.some(a => a.command.startsWith('agear resolve')), false);
+  assert.ok(syncRwJson.next_actions.some(a => a.command === 'agear mcp apply --force'));
+
+  const tuiIO = createScriptedTuiIO(['enter'], { columns: 100, rows: 30 });
+  const ttySyncRes = await runCliResult(['sync'], { tuiIO });
+  assert.equal(ttySyncRes.exitCode, EXIT_CODES.ACTION_REQUIRED);
+  const tuiFrames = tuiIO.frames.join('\n');
+  assert.doesNotMatch(tuiFrames, /0\/0/);
+  assert.doesNotMatch(ttySyncRes.text, /0\/0/);
+});
+
+test('11. P1-1: ensureNodeDirInPath prepends node dir, preserves Windows Path casing, and survives stripped PATH', async t => {
+  const m = setupMachine(t, 'agear-mcp-p11-');
+  const posixEnv = { PATH: '/usr/bin:/bin' };
+  ensureNodeDirInPath(posixEnv, { nodeExecPath: '/opt/custom-node/bin/node', platform: 'linux' });
+  assert.equal(posixEnv.PATH, '/opt/custom-node/bin:/usr/bin:/bin');
+  // Calling again does not duplicate
+  ensureNodeDirInPath(posixEnv, { nodeExecPath: '/opt/custom-node/bin/node', platform: 'linux' });
+  assert.equal(posixEnv.PATH, '/opt/custom-node/bin:/usr/bin:/bin');
+
+  const winEnv = { Path: 'C:\\Windows\\System32' };
+  ensureNodeDirInPath(winEnv, { nodeExecPath: 'C:\\Program Files\\nodejs\\node.exe', platform: 'win32' });
+  assert.equal('Path' in winEnv && !('PATH' in winEnv), true);
+  assert.equal(winEnv.Path, 'C:\\Program Files\\nodejs;C:\\Windows\\System32');
+
+  // Live `agear run` under stripped PATH can spawn `node` from dirname(process.execPath)
+  await runCli(['init', '--no-agear-skill']);
+  await runCli(['mcp', 'add', 'p11-srv', '--command', 'echo', '--env', 'P11_TOKEN', '--hosts', 'cursor', '--no-apply']);
+  const setRes = runBin(['env', 'set', 'P11_TOKEN', '--stdin'], m.envMap, { input: 'val-p11\n' });
+  assert.equal(setRes.status, 0, setRes.stderr);
+
+  const probeScript = join(m.root, 'probe-node.mjs');
+  writeFileSync(probeScript, [
+    "import { spawnSync } from 'node:child_process';",
+    "const r = spawnSync('node', ['-e', 'console.log(\"NODE_FOUND\")'], { encoding: 'utf8' });",
+    "console.log(JSON.stringify({ status: r.status, out: (r.stdout || '').trim(), path: process.env.PATH || process.env.Path || '' }));",
+  ].join('\n'), 'utf8');
+
+  const strippedPath = process.platform === 'win32' ? (process.env.SystemRoot ? `${process.env.SystemRoot}\\System32` : '') : '/usr/bin:/bin';
+  const res = spawnSync(
+    process.execPath,
+    [BIN_PATH, 'run', '-p', 'mcp-p11-srv', '--', process.execPath, probeScript],
+    {
+      encoding: 'utf8',
+      env: {
+        HOME: m.home,
+        XDG_CONFIG_HOME: m.xdgConfig,
+        XDG_STATE_HOME: m.xdgState,
+        PATH: strippedPath,
+        ...(process.platform === 'win32' && process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+      },
+    },
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const info = JSON.parse(res.stdout);
+  assert.equal(info.status, 0);
+  assert.equal(info.out, 'NODE_FOUND');
+  assert.ok(info.path.startsWith(dirname(process.execPath)), `expected PATH to start with ${dirname(process.execPath)}, got ${info.path}`);
+});
+
+test('12. P1-2: wrap vs env-ref (http & stdio) env checking distinguishes secrets.env from host shell env', async t => {
+  const m = setupMachine(t, 'agear-mcp-p12-');
+  mkdirSync(join(m.home, '.cursor'), { recursive: true });
+  await runCli(['init', '--no-agear-skill']);
+
+  await runCli(['mcp', 'add', 'wrap-srv', '--command', 'node', '--arg', 'w.mjs', '--env', 'WRAP_ONLY_KEY', '--delivery', 'wrap', '--hosts', 'cursor']);
+  await runCli(['mcp', 'add', 'ref-srv', '--command', 'node', '--arg', 'r.mjs', '--env', 'REF_ONLY_KEY', '--delivery', 'env-ref', '--hosts', 'cursor']);
+  await runCli(['mcp', 'add', 'http-srv', '--url', 'https://mcp.example.com', '--header', 'Authorization=Bearer ${HTTP_ONLY_KEY}', '--hosts', 'cursor']);
+
+  // Put all three secrets ONLY in secrets.env (NOT exported into process.env)
+  assert.equal(runBin(['env', 'set', 'WRAP_ONLY_KEY', '--stdin'], m.envMap, { input: 'secret-wrap-1\n' }).status, 0);
+  assert.equal(runBin(['env', 'set', 'REF_ONLY_KEY', '--stdin'], m.envMap, { input: 'secret-ref-2\n' }).status, 0);
+  assert.equal(runBin(['env', 'set', 'HTTP_ONLY_KEY', '--stdin'], m.envMap, { input: 'secret-http-3\n' }).status, 0);
+
+  const listJson = JSON.parse((await runCliResult(['mcp', 'list', '-j'])).text);
+  assert.equal(listJson.missingEnv.some(x => x.id === 'wrap-srv'), false, 'wrap-srv should be satisfied by secrets.env');
+  const refMiss = listJson.missingEnv.find(x => x.id === 'ref-srv');
+  assert.deepEqual(refMiss, { id: 'ref-srv', profile: 'mcp-ref-srv', missingKeys: ['REF_ONLY_KEY'], delivery: 'env-ref', inSecretsOnly: ['REF_ONLY_KEY'] });
+  const httpMiss = listJson.missingEnv.find(x => x.id === 'http-srv');
+  assert.deepEqual(httpMiss, { id: 'http-srv', profile: 'mcp-http-srv', missingKeys: ['HTTP_ONLY_KEY'], delivery: 'env-ref', inSecretsOnly: ['HTTP_ONLY_KEY'] });
+
+  const listHuman = await runCliResult(['mcp', 'list']);
+  assert.match(listHuman.text, /in secrets\.env only/);
+  assert.match(listHuman.text, /export in host shell/);
+
+  const applyHuman = await runCliResult(['apply']);
+  assert.match(applyHuman.text, /REF_ONLY_KEY/);
+  assert.match(applyHuman.text, /export/i);
+
+  const doctorJson = JSON.parse((await runCliResult(['doctor', '--no-fetch', '-j'])).text);
+  const envCheck = doctorJson.checks.find(c => c.id === 'mcp.config');
+  assert.equal(envCheck?.status, 'warn');
+  assert.match(JSON.stringify(doctorJson), /in secrets\.env only|export in host shell/i);
+
+  // Exporting REF_ONLY_KEY into process env makes ref-srv ready
+  const prevRef = process.env.REF_ONLY_KEY;
+  process.env.REF_ONLY_KEY = 'exported-in-shell';
+  try {
+    const afterExport = JSON.parse((await runCliResult(['mcp', 'list', '-j'])).text);
+    assert.equal(afterExport.missingEnv.some(x => x.id === 'ref-srv'), false);
+    assert.equal(afterExport.missingEnv.some(x => x.id === 'http-srv'), true);
+  } finally {
+    if (prevRef === undefined) delete process.env.REF_ONLY_KEY;
+    else process.env.REF_ONLY_KEY = prevRef;
+  }
+});
+
+test('13. P1-3: mcp add --dry-run writes zero files, enforces exit 3 scan, and rejects invalid subcommand flags/positionals', async t => {
+  const m = setupMachine(t, 'agear-mcp-p13-');
+  mkdirSync(join(m.home, '.cursor'), { recursive: true });
+  await runCli(['init', '--no-agear-skill']);
+
+  const dryRes = await runCliResult([
+    'mcp', 'add', 'preview-only',
+    '--command', 'npx',
+    '--arg', '-y',
+    '--arg', 'demo-srv',
+    '--env', 'PREVIEW_KEY',
+    '--hosts', 'cursor',
+    '--dry-run',
+    '-j',
+  ]);
+  assert.equal(dryRes.exitCode, EXIT_CODES.OK);
+  const dryJson = JSON.parse(dryRes.text);
+  assert.equal(dryJson.dryRun, true);
+  assert.equal(dryJson.server.id, 'preview-only');
+  assert.equal(dryJson.envProfile.profile, 'mcp-preview-only');
+  assert.equal(existsSync(join(m.repo, 'mcp', 'preview-only.json')), false);
+  assert.equal(existsSync(join(m.repo, 'env-profiles.json')), false);
+  assert.equal(existsSync(m.cursorFile), false);
+  assert.deepEqual(loadApplied().mcp, {});
+
+  // Secret scan still runs on --dry-run (exit 3)
+  await assert.rejects(
+    () => runCliResult([
+      'mcp', 'add', 'dry-leak',
+      '--url', 'https://api.example.com/mcp',
+      '--header', 'Authorization=Bearer tok_Ab3Cd5Ef7Gh9Jk2Lm4Np6Qr8',
+      '--dry-run',
+    ]),
+    err => err instanceof AgearError && err.exitCode === EXIT_CODES.SECRET_BLOCKED,
+  );
+
+  // Per-subcommand invalid flag and extra positional validation
+  await assert.rejects(
+    () => runCliResult(['mcp', 'list', '--dry-run']),
+    err => err instanceof AgearError && err.code === 'UNSUPPORTED_OPTION',
+  );
+  await assert.rejects(
+    () => runCliResult(['mcp', 'import', '--force']),
+    err => err instanceof AgearError && err.code === 'UNSUPPORTED_OPTION',
+  );
+  await assert.rejects(
+    () => runCliResult(['mcp', 'add', 'bad-h', '--command', 'node', '--header', 'X-Test=1']),
+    err => err instanceof AgearError && err.code === 'INVALID_ARGS',
+  );
+  await assert.rejects(
+    () => runCliResult(['mcp', 'add', 'bad-a', '--url', 'https://e.com', '--arg', 'x']),
+    err => err instanceof AgearError && err.code === 'INVALID_ARGS',
+  );
+  await assert.rejects(
+    () => runCliResult(['mcp', 'list', 'extra-pos']),
+    err => err instanceof AgearError && err.code === 'INVALID_ARGS',
+  );
+  await assert.rejects(
+    () => runCliResult(['mcp', 'add', 'id1', 'id2', '--command', 'echo']),
+    err => err instanceof AgearError && err.code === 'INVALID_ARGS',
+  );
+});
+
+test('14. P1-4: eject warns on ledger.mcp and withholds unconditional rm -rf / npm uninstall guidance', async t => {
+  const m = setupMachine(t, 'agear-mcp-p14-');
+  mkdirSync(join(m.home, '.cursor'), { recursive: true });
+  await runCli(['init', '--no-agear-skill']);
+  await runCli(['mcp', 'add', 'eject-srv', '--command', 'node', '--arg', 'e.mjs', '--env', 'EJ_KEY', '--hosts', 'cursor']);
+
+  const dryEject = JSON.parse((await runCliResult(['eject', '--dry-run', '-j'])).text);
+  assert.ok(dryEject.warnings.some(w => /MCP/i.test(w)));
+
+  const ejectRes = await runCliResult(['eject']);
+  assert.match(ejectRes.text, /agear mcp remove/);
+  assert.doesNotMatch(ejectRes.text, /rm -rf "/);
+  assert.doesNotMatch(ejectRes.text, /To uninstall the CLI:/);
+});
+
+test('15. P2-1 & P2-2: OpenCode skips .jsonc-only / array configs; UTF-8 BOM parses cleanly in host & repo MCP JSON', async t => {
+  const m = setupMachine(t, 'agear-mcp-p21-');
+  mkdirSync(m.opencodeDir, { recursive: true });
+  mkdirSync(join(m.home, '.cursor'), { recursive: true });
+  await runCli(['init', '--no-agear-skill']);
+
+  // P2-1: Only opencode.jsonc exists -> src/hosts/opencode.mjs must NOT create opencode.json
+  const jsoncText = '{\n  // comment\n  "plugins": []\n}\n';
+  writeFileSync(m.opencodeJsonc, jsoncText, 'utf8');
+  assert.deepEqual(inspectOpenCodeExt(m.repo, loadApplied()), []);
+  const ocApply1 = applyOpenCodeExt(m.repo, loadApplied(), { dryRun: false });
+  assert.deepEqual(ocApply1.actions, []);
+  assert.equal(existsSync(m.opencodeFile), false);
+  assert.equal(readFileSync(m.opencodeJsonc, 'utf8'), jsoncText);
+
+  // P2-1: opencode.json containing JSON array [] -> safely skipped
+  rmSync(m.opencodeJsonc);
+  writeFileSync(m.opencodeFile, '[]\n', 'utf8');
+  assert.deepEqual(inspectOpenCodeExt(m.repo, loadApplied()), []);
+  assert.deepEqual(applyOpenCodeExt(m.repo, loadApplied(), { dryRun: false }).actions, []);
+  assert.equal(readFileSync(m.opencodeFile, 'utf8'), '[]\n');
+
+  // P2-2: UTF-8 BOM in both repo mcp/<id>.json and host ~/.cursor/mcp.json parses & merges cleanly
+  mkdirSync(join(m.repo, 'mcp'), { recursive: true });
+  writeFileSync(
+    join(m.repo, 'mcp', 'bom-srv.json'),
+    '\uFEFF' + JSON.stringify({
+      schema_version: 1,
+      id: 'bom-srv',
+      transport: 'stdio',
+      command: 'node',
+      args: ['bom.mjs'],
+      env: [],
+      secretDelivery: 'wrap',
+      hosts: ['cursor'],
+      enabled: true,
+    }, null, 2) + '\n',
+    'utf8',
+  );
+  writeFileSync(
+    m.cursorFile,
+    '\uFEFF' + JSON.stringify({ mcpServers: { keep: { command: 'echo', args: ['ok'] } } }, null, 2) + '\n',
+    'utf8',
+  );
+  const applyRes = await runCliResult(['mcp', 'apply', '-j']);
+  assert.equal(applyRes.exitCode, EXIT_CODES.OK);
+  const applyJson = JSON.parse(applyRes.text);
+  assert.equal((applyJson.warnings ?? []).length, 0, `unexpected warnings: ${JSON.stringify(applyJson.warnings)}`);
+  const cursorAfter = JSON.parse(readFileSync(m.cursorFile, 'utf8').replace(/^\uFEFF/u, ''));
+  assert.deepEqual(cursorAfter.mcpServers.keep, { command: 'echo', args: ['ok'] });
+  assert.deepEqual(cursorAfter.mcpServers['bom-srv'], { command: 'node', args: ['bom.mjs'] });
+});
+
+test('16. P2-3: env remove guards active MCP profile; mcp add --force updates or cleans exclusive env profiles', async t => {
+  const m = setupMachine(t, 'agear-mcp-p23-');
+  mkdirSync(join(m.home, '.cursor'), { recursive: true });
+  await runCli(['init', '--no-agear-skill']);
+
+  await runCli(['mcp', 'add', 'prof-srv', '--command', 'node', '--arg', 'a.mjs', '--env', 'OLD_KEY', '--hosts', 'cursor']);
+  assert.deepEqual(loadAllEnvProfiles(m.repo).get('mcp-prof-srv').keys.map(k => k.name), ['OLD_KEY']);
+
+  // `agear env remove mcp-prof-srv` blocked while MCP server actively references it
+  await assert.rejects(
+    () => runCliResult(['env', 'remove', 'mcp-prof-srv']),
+    err => err instanceof AgearError && err.code === 'SHARED_PROFILE_ACTIVE',
+  );
+
+  // Overwrite with --force and different --env replaces old key cleanly
+  await runCli(['mcp', 'add', 'prof-srv', '--command', 'node', '--arg', 'a.mjs', '--env', 'NEW_KEY', '--hosts', 'cursor', '--force']);
+  assert.deepEqual(loadAllEnvProfiles(m.repo).get('mcp-prof-srv').keys.map(k => k.name), ['NEW_KEY']);
+
+  // Overwrite with --force and no --env removes residual exclusive profile
+  await runCli(['mcp', 'add', 'prof-srv', '--command', 'node', '--arg', 'a.mjs', '--hosts', 'cursor', '--force']);
+  assert.equal(loadAllEnvProfiles(m.repo).has('mcp-prof-srv'), false);
+
+  // Re-add and verify --force allows env remove
+  await runCli(['mcp', 'add', 'prof-srv', '--command', 'node', '--arg', 'a.mjs', '--env', 'FORCE_RM_KEY', '--hosts', 'cursor', '--force']);
+  const rmForce = await runCliResult(['env', 'remove', 'mcp-prof-srv', '--force', '-j']);
+  assert.equal(rmForce.exitCode, EXIT_CODES.OK);
+  assert.equal(loadAllEnvProfiles(m.repo).has('mcp-prof-srv'), false);
+});
+
+test('17. P2-4: buildWindowsCmdInvocation uses /v:off and %-safe quoting; OpenCode server named "servers" is not treated as container', async t => {
+  const m = setupMachine(t, 'agear-mcp-p24-');
+  const inv = buildWindowsCmdInvocation('C:\\Tools\\demo.cmd', ['%OS%', '!OS!', '100% & ok'], { env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' } });
+  assert.ok(inv.args.includes('/v:off'), `expected /v:off in ${JSON.stringify(inv.args)}`);
+  assert.equal(inv.options.windowsVerbatimArguments, true);
+  assert.doesNotMatch(inv.args.at(-1), /"%OS%"/, 'must split around % to prevent cmd.exe expansion');
+
+  if (process.platform === 'win32') {
+    const dumpScript = join(m.root, 'dump-args.mjs');
+    writeFileSync(dumpScript, 'console.log(JSON.stringify(process.argv.slice(2)));\n', 'utf8');
+    const cmdShim = join(m.root, 'echo-args.cmd');
+    writeFileSync(cmdShim, `@"${process.execPath}" "${dumpScript}" %*\r\n`, 'utf8');
+    const liveInv = buildWindowsCmdInvocation(cmdShim, ['%OS%', '!OS!', '100% & ok']);
+    const liveRes = spawnSync(liveInv.command, liveInv.args, { encoding: 'utf8', ...liveInv.options });
+    assert.equal(liveRes.status, 0, liveRes.stderr);
+    assert.deepEqual(JSON.parse(liveRes.stdout), ['%OS%', '!OS!', '100% & ok']);
+  }
+
+  // OpenCode config with an actual server literally named "servers"
+  mkdirSync(m.opencodeDir, { recursive: true });
+  writeFileSync(m.opencodeFile, JSON.stringify({
+    mcp: {
+      servers: {
+        type: 'local',
+        command: ['echo', 'hi'],
+        enabled: true,
+      },
+    },
+  }, null, 2) + '\n');
+  await runCli(['init', '--no-agear-skill']);
+  await runCli(['mcp', 'add', 'neighbor', '--command', 'node', '--arg', 'n.mjs', '--hosts', 'opencode']);
+
+  const ocAfter = JSON.parse(readFileSync(m.opencodeFile, 'utf8'));
+  assert.deepEqual(ocAfter.mcp.servers, { type: 'local', command: ['echo', 'hi'], enabled: true });
+  assert.deepEqual(ocAfter.mcp.neighbor, { type: 'local', command: ['node', 'n.mjs'], enabled: true });
+  assert.equal(ocAfter.mcp.servers.neighbor, undefined);
 });

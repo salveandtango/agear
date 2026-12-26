@@ -965,8 +965,9 @@ test('self-update resolves Windows npm.cmd shims via PATHEXT/AGEAR_NPM_BIN and p
   assert.equal(cmdSpec.command, 'C:\\Windows\\System32\\cmd.exe');
   assert.equal(cmdSpec.args[0], '/d');
   assert.equal(cmdSpec.args[1], '/s');
-  assert.equal(cmdSpec.args[2], '/c');
-  assert.ok(cmdSpec.args[3].includes(npmCmd));
+  assert.equal(cmdSpec.args[2], '/v:off');
+  assert.equal(cmdSpec.args[3], '/c');
+  assert.ok(cmdSpec.args[4].includes(npmCmd));
   assert.equal(cmdSpec.options.windowsVerbatimArguments, true);
 
   // 6. POSIX leaves bare npm untouched without cmd.exe

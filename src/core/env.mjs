@@ -478,7 +478,7 @@ export function upsertSkillEnvProfile(repoPath, skillId, rawKeys, { profileId = 
  * Create or update an MCP server env declaration in `<repo>/env-profiles.json`.
  * Uses `mcp: [...]` (keeping `skills` untouched) so dangling-skill audits ignore MCP entries.
  */
-export function upsertMcpEnvProfile(repoPath, mcpId, rawKeys, { profileId = `mcp-${mcpId}`, description = '' } = {}) {
+export function upsertMcpEnvProfile(repoPath, mcpId, rawKeys, { profileId = `mcp-${mcpId}`, description = '', replaceKeys = false } = {}) {
   if (!mcpId || !isValidId(mcpId)) {
     throw new Error(`Invalid MCP server id "${mcpId}".`);
   }
@@ -519,20 +519,28 @@ export function upsertMcpEnvProfile(repoPath, mcpId, rawKeys, { profileId = `mcp
     : Array.isArray(existing.vars)
       ? existing.vars
       : [];
-  const keyByName = new Map();
-  for (const k of existingKeys) {
-    const kName = typeof k === 'string' ? k : String(k?.name ?? k?.key ?? '');
-    if (kName) keyByName.set(kName, k);
-  }
-  for (const kName of parsedKeys) {
-    if (!keyByName.has(kName)) keyByName.set(kName, kName);
+  const otherMcp = [...mcpSet].filter(id => id !== mcpId);
+  const shouldReplace = Boolean(replaceKeys && skillsList.length === 0 && otherMcp.length === 0);
+  let nextKeys;
+  if (shouldReplace) {
+    nextKeys = [...parsedKeys];
+  } else {
+    const keyByName = new Map();
+    for (const k of existingKeys) {
+      const kName = typeof k === 'string' ? k : String(k?.name ?? k?.key ?? '');
+      if (kName) keyByName.set(kName, k);
+    }
+    for (const kName of parsedKeys) {
+      if (!keyByName.has(kName)) keyByName.set(kName, kName);
+    }
+    nextKeys = [...keyByName.values()];
   }
 
   doc.profiles[id] = {
     description: description || existing.description || `MCP server ${mcpId}`,
     skills: skillsList,
     mcp: [...mcpSet],
-    keys: [...keyByName.values()],
+    keys: nextKeys,
   };
   writeJsonAtomic(filePath, doc, 0o644);
   return {
@@ -634,8 +642,9 @@ export function pruneEnvProfileSkills(repoPath, profileId, skillIds = [], scope 
   const removeSet = new Set(skillIds);
   const entry = doc.profiles[profileId];
   const currentSkills = Array.isArray(entry?.skills) ? entry.skills : [];
+  const currentMcp = Array.isArray(entry?.mcp) ? entry.mcp : [];
   const remaining = currentSkills.filter(id => !removeSet.has(id));
-  if (remaining.length === 0) {
+  if (remaining.length === 0 && currentMcp.length === 0) {
     delete doc.profiles[profileId];
     writeJsonAtomic(filePath, doc, 0o644);
     return { updated: true, removedProfile: true, filePath, profile: profileId, scope, remainingSkills: [] };
@@ -991,6 +1000,30 @@ export function cleanupOrphanFrontmatterSecrets(repoPath, candidateKeys = [], en
   return { unsetKeys: unsetKeys.sort(), keptKeys: keptKeys.sort() };
 }
 
+function collectActiveMcpIds(repoPath) {
+  const ids = new Set();
+  if (!repoPath || !existsSync(repoPath)) return ids;
+  const dir = join(repoPath, 'mcp');
+  if (!existsSync(dir)) return ids;
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return ids;
+  }
+  for (const name of names) {
+    if (name.startsWith('.') || !name.toLowerCase().endsWith('.json')) continue;
+    const id = name.slice(0, -'.json'.length);
+    if (!isValidId(id)) continue;
+    try {
+      if (lstatSync(join(dir, name)).isFile()) ids.add(id);
+    } catch {
+      // ignore unreadable entries
+    }
+  }
+  return ids;
+}
+
 /**
  * Plan removal/pruning of declared env profile(s) plus cleanup of exclusive local secrets.env keys.
  * Never reads or returns plaintext secret values.
@@ -998,6 +1031,7 @@ export function cleanupOrphanFrontmatterSecrets(repoPath, candidateKeys = [], en
 export function planEnvProfileRemoval(repoPath, targets = [], envOpts = {}) {
   const profiles = loadAllEnvProfiles(repoPath);
   const dangling = inspectDanglingProfileSkills(repoPath, profiles);
+  const activeMcpIds = collectActiveMcpIds(repoPath);
   const store = createSecretStore({ ...envOpts, warnOnLoad: false });
   const storeValues = store.getAll();
   const defaultScope = envOpts.project ? `project/${envOpts.project}` : null;
@@ -1033,20 +1067,25 @@ export function planEnvProfileRemoval(repoPath, targets = [], envOpts = {}) {
     const missingSkillIds = profDangling.map(d => d.skill_id);
     const missingSet = new Set(missingSkillIds);
     const remainingSkills = (prof.skills ?? []).filter(id => !missingSet.has(id));
+    const remainingMcp = (prof.mcp ?? []).filter(id => activeMcpIds.has(id));
     const targetFile = prof.scope === 'global' ? 'env-profiles.json' : `${prof.scope}/env-profiles.json`;
 
     let kind;
     if (prof.fromFrontmatter) {
       kind = 'clear-secrets';
-    } else if (!t.forceDeleteProfile && missingSkillIds.length > 0 && remainingSkills.length > 0) {
+    } else if (!t.forceDeleteProfile && missingSkillIds.length > 0 && (remainingSkills.length > 0 || remainingMcp.length > 0)) {
       kind = 'prune-skills';
-    } else if (!t.forceDeleteProfile && missingSkillIds.length === 0 && remainingSkills.length > 1) {
+    } else if (!t.forceDeleteProfile && missingSkillIds.length === 0 && (remainingMcp.length > 0 || remainingSkills.length > 1)) {
+      const refs = [
+        ...remainingSkills.map(s => `skill/${s}`),
+        ...remainingMcp.map(m => `mcp/${m}`),
+      ];
       throw new AgearError(
-        `Env profile "${prof.id}" [${prof.scope}] is shared by ${remainingSkills.length} active skills (${remainingSkills.join(', ')}). Pass --force to remove it anyway.`,
+        `Env profile "${prof.id}" [${prof.scope}] is in use by active target(s) (${refs.join(', ')}). Pass --force to remove it anyway.`,
         {
           exitCode: EXIT_CODES.ERROR,
           code: 'SHARED_PROFILE_ACTIVE',
-          details: { profile: prof.id, scope: prof.scope, skills: remainingSkills },
+          details: { profile: prof.id, scope: prof.scope, skills: remainingSkills, mcp: remainingMcp },
         },
       );
     } else {

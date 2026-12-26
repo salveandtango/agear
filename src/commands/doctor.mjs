@@ -475,8 +475,24 @@ function addMcpChecks(addCheck, cfg, ledger, opts) {
       fixes.push('agear apply');
     }
     if (report.missingEnv.length > 0) {
-      parts.push(`missing env: ${report.missingEnv.map(m => `${m.id} (${m.missingKeys.join(', ')})`).join('; ')}`);
-      fixes.push(...report.missingEnv.map(m => `agear env setup ${m.profile}`));
+      const wrapMissing = report.missingEnv.filter(m => m.delivery !== 'env-ref');
+      const envRefMissing = report.missingEnv.filter(m => m.delivery === 'env-ref');
+      if (wrapMissing.length > 0) {
+        parts.push(`missing env: ${wrapMissing.map(m => `${m.id} (${m.missingKeys.join(', ')})`).join('; ')}`);
+        fixes.push(...wrapMissing.map(m => `agear env setup ${m.profile}`));
+      }
+      if (envRefMissing.length > 0) {
+        parts.push(
+          `missing host-exported env (env-ref): ${envRefMissing.map(m => {
+            const note = m.inSecretsOnly?.length
+              ? ` [in secrets.env only: ${m.inSecretsOnly.join(', ')}]`
+              : '';
+            return `${m.id} (${m.missingKeys.join(', ')})${note}`;
+          }).join('; ')}`,
+        );
+        const exportKeys = [...new Set(envRefMissing.flatMap(m => m.missingKeys))];
+        fixes.push(`Export ${exportKeys.join(', ')} in the shell/OS environment that launches your AI host`);
+      }
     }
     if (report.warnings.length > 0) {
       parts.push(...report.warnings);

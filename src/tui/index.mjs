@@ -13,10 +13,12 @@ import {
   deriveTargetsFromTools,
   inferSelectedAiTools,
   knownAiTools,
+  loadApplied,
   loadConfig,
   saveConfig,
   skillsTargetDir,
 } from '../core/config.mjs';
+import { collectConflicts } from '../core/conflicts.mjs';
 import {
   buildEnvLookup,
   evaluateProfile,
@@ -236,7 +238,7 @@ export async function runTui(opts = {}) {
               initialMessage: 'Loading sync…',
               task: setMessage => executeSyncWithProgress(syncOpts, setMessage),
             });
-            if (res.status === 'conflicts' && !isReadOnlySync) {
+            if (res.status === 'conflicts' && !isReadOnlySync && collectConflicts(loadConfig(), loadApplied()).length > 0) {
               const flow = await runConflictResolver({
                 io,
                 envOpts,
@@ -247,10 +249,15 @@ export async function runTui(opts = {}) {
               continue;
             }
             const hasUpstreamErrors = Boolean(res.upstreamErrors?.length);
+            const hasNonInteractiveConflicts = res.status === 'conflicts';
             const v = await outputViewer({
-              title: hasUpstreamErrors ? 'Sync Complete (with upstream errors)' : 'Sync Complete',
+              title: hasNonInteractiveConflicts
+                ? 'Sync Complete (with conflicts)'
+                : hasUpstreamErrors
+                  ? 'Sync Complete (with upstream errors)'
+                  : 'Sync Complete',
               content: res.text,
-              tone: res.status === 'conflicts' || hasUpstreamErrors ? 'warn' : 'ok',
+              tone: hasNonInteractiveConflicts || hasUpstreamErrors ? 'warn' : 'ok',
               io,
             });
             if (v.action === 'quit') return { text: '' };

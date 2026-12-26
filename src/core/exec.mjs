@@ -106,11 +106,16 @@ export function buildWindowsCmdInvocation(binPath, args = [], { env = process.en
     }
   }
   const comspec = env?.ComSpec || env?.COMSPEC || process.env.ComSpec || 'cmd.exe';
-  const quote = v => `"${String(v).replaceAll('"', '""')}"`;
+  // Split around literal '%' so cmd.exe does not expand %VAR% inside double-quoted args.
+  const quote = v => {
+    const s = String(v);
+    if (!s.includes('%')) return `"${s.replaceAll('"', '""')}"`;
+    return s.split('%').map(part => (part === '' ? '' : `"${part.replaceAll('"', '""')}"`)).join('%');
+  };
   const cmdLine = [quote(target), ...args.map(quote)].join(' ');
   return {
     command: comspec,
-    args: ['/d', '/s', '/c', `"${cmdLine}"`],
+    args: ['/d', '/s', '/v:off', '/c', `"${cmdLine}"`],
     options: { windowsVerbatimArguments: true },
   };
 }

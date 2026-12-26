@@ -18,7 +18,8 @@ import { runSelfUpdate } from './commands/self-update.mjs';
 import { runStatus } from './commands/status.mjs';
 import { runSync } from './commands/sync.mjs';
 import { runAddSkill, runUpdateSkills, runUpstream } from './commands/update.mjs';
-import { loadConfig } from './core/config.mjs';
+import { loadApplied, loadConfig } from './core/config.mjs';
+import { collectConflicts } from './core/conflicts.mjs';
 import { AgearError, EXIT_CODES, jsonEnvelope } from './core/errors.mjs';
 import { checkGitInstalled } from './core/git.mjs';
 import { callout, renderAsciiBrandLines, section, stripAnsi, style } from './core/ui.mjs';
@@ -573,6 +574,7 @@ Options:
   --delivery <mode>         Secret delivery: wrap (default for stdio) or env-ref (required for http)
   --hosts <list>            Target hosts: claude,cursor,opencode (comma-separated or repeatable)
   --no-apply                Save template without projecting to local host configs yet
+  --dry-run                 Validate and preview template & host projections without writing files
   -f, --force               Overwrite existing template and conflicting local host entry
   -j, --json                Output structured JSON (schema_version: 1)
   -h, --help                Show this help`,
@@ -1375,6 +1377,7 @@ export async function runCliResult(argv, deps = {}) {
         dryRun: flags.dryRun,
         overwrite: flags.overwrite,
         json: flags.json,
+        usedOptions,
         ...deps,
       });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
@@ -1461,6 +1464,7 @@ export async function runCliResult(argv, deps = {}) {
         && !flags.abort
         && !effectiveReadOnly
         && isInteractiveTerminal(deps)
+        && collectConflicts(loadConfig(), loadApplied()).length > 0
       ) {
         const io = deps.tuiIO ?? createTuiIO();
         const syncDeps = { ...(deps.syncDeps ?? {}) };

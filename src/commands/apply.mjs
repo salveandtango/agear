@@ -264,14 +264,38 @@ export async function runApply(opts = {}) {
     );
   }
   if (mcpResult.missingEnv?.length > 0) {
-    tips.push(
-      ...formatInlineOrBulletList(
-        style.yellow(`MCP server(s) missing local env variable(s):`),
-        mcpResult.missingEnv,
-        { width: null, limit: 6, inlineMax: 1, formatItem: m => `${style.white(m.id)} ${style.dim(`(${m.missingKeys.join(', ')})`)}` },
-      ),
-      `  ${icon.bullet()} ${style.dim('Configure locally:')} ${mcpResult.missingEnv.map(m => style.cmd(`agear env setup ${m.profile}`)).join(style.dim(', '))}`,
-    );
+    const wrapMissing = mcpResult.missingEnv.filter(m => m.delivery !== 'env-ref');
+    const envRefMissing = mcpResult.missingEnv.filter(m => m.delivery === 'env-ref');
+    if (wrapMissing.length > 0) {
+      tips.push(
+        ...formatInlineOrBulletList(
+          style.yellow('MCP server(s) missing local env variable(s) (wrap):'),
+          wrapMissing,
+          { width: null, limit: 6, inlineMax: 1, formatItem: m => `${style.white(m.id)} ${style.dim(`(${m.missingKeys.join(', ')})`)}` },
+        ),
+        `  ${icon.bullet()} ${style.dim('Configure locally:')} ${wrapMissing.map(m => style.cmd(`agear env setup ${m.profile}`)).join(style.dim(', '))}`,
+      );
+    }
+    if (envRefMissing.length > 0) {
+      tips.push(
+        ...formatInlineOrBulletList(
+          style.yellow('MCP server(s) missing host-exported env variable(s) (env-ref):'),
+          envRefMissing,
+          {
+            width: null,
+            limit: 6,
+            inlineMax: 1,
+            formatItem: m => {
+              const note = m.inSecretsOnly?.length
+                ? ` — in secrets.env only (invisible to host process): ${m.inSecretsOnly.join(', ')}`
+                : '';
+              return `${style.white(m.id)} ${style.dim(`(${m.missingKeys.join(', ')}${note})`)}`;
+            },
+          },
+        ),
+        `  ${icon.bullet()} ${style.dim('Export in the shell / OS environment that launches your AI host (secrets.env is NOT read by env-ref / HTTP servers):')} ${envRefMissing.flatMap(m => m.missingKeys).filter((k, i, a) => a.indexOf(k) === i).map(k => style.cmd(`export ${k}=<value>`)).join(style.dim(', '))}`,
+      );
+    }
   }
 
   const uniqueUntracked = uniqueUntrackedSkills(audit.untrackedSkills);
