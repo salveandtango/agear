@@ -49,6 +49,8 @@ test('docs-sync validators catch stale installs, hallucinated commands, skill dr
   assert.ok(validCommands.has('sync'));
   assert.ok(validCommands.has('upgrade'));
   assert.ok(validCommands.has('self-update'));
+  assert.ok(validCommands.has('eject'));
+  assert.ok(validCommands.has('unlink'));
 
   const unknown = findUnknownReadmeCommands([
     '```sh',

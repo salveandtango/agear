@@ -664,6 +664,8 @@ export function formatActionTag(action) {
     case 'adopt-copy':
     case 'copy-dir':
     case 'relink-dir':
+    case 'restore-copy':
+    case 'keep-copy':
       return style.green(action);
     case 'updated':
     case 'refresh':
@@ -672,6 +674,7 @@ export function formatActionTag(action) {
     case 'unlink':
     case 'uninstall':
     case 'remove':
+    case 'clear-state':
     case 'skipped-adoptable':
     case 'skipped-legacy':
     case 'stale-kept':

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { runApply } from './commands/apply.mjs';
 import { formatConfigHelp, runConfig } from './commands/config.mjs';
 import { runDoctor } from './commands/doctor.mjs';
+import { runEject } from './commands/eject.mjs';
 import { runEnv } from './commands/env.mjs';
 import { runIgnore } from './commands/ignore.mjs';
 import { runImport } from './commands/import.mjs';
@@ -67,6 +68,7 @@ export function renderMainHelp() {
     row('ignore [id...|--list]', 'Never auto-adopt specific local skills on this machine (unignore to undo)'),
     row('doctor [--no-fetch]', 'Run health diagnostics across runtime, Git/gh, AI tools & secrets'),
     row('apply / import / upstream', 'Low-level offline apply, manual dir import & upstream lock tools'),
+    row('eject (alias: unlink)', 'Restore managed skill links as real folders & clear local state'),
     row('path / upgrade / tui', 'Print repo path, upgrade CLI (alias: self-update), or open TUI'),
     '',
     section('Common options:'),
@@ -221,6 +223,8 @@ Alias: rm
 
 Cleanly remove a managed skill, host extension, project skill, or env profile (plus whole projects & batches)
 from the sync workspace, upstreams.json, local host projections / secrets.env, and applied ledger, then run \`agear sync\`.
+Pass \`--keep-local\` (global skills and project skills only) to restore each managed link/junction as an
+independent local folder, remove it from sync, and add it to this machine's \`ignoredSkills\`.
 Batch removals validate all targets before deleting any item.
 
 Subcommands:
@@ -231,6 +235,7 @@ Subcommands:
 
 Options:
   --project <name>             Scope skill removal to project <name>
+  --keep-local                 Restore local folder copy, remove from sync & ignore locally (skills only)
   --dry-run                    Preview what would be removed without modifying files or hosts
   -f, --force                  Force deleting shared env profile(s) even when active skills reference them
   -j, --json                   Output structured JSON (schema_version: 1)
@@ -238,16 +243,20 @@ Options:
 
 Run \`agear remove <skill|extension|project|env> -h\` for details.`,
 
-  'remove skill': `Usage: agear remove [skill] <skill-id> [--dry-run]
+  'remove skill': `Usage: agear remove [skill] <skill-id> [--keep-local] [--dry-run] [-j]
 
 Alias: agear rm [skill] <skill-id>
 
 Remove <repo>/skills/<skill-id>, delete any matching entry in upstreams.json,
 unlink managed symlinks across configured skillTargets (protecting unmanaged
 local files/directories), and update the applied ledger.
+With \`--keep-local\`, managed links/junctions are restored as independent local folders
+first, then removed from sync and added to machine-local \`ignoredSkills\`.
 
 Options:
+  --keep-local              Keep an independent local folder copy and ignore on this machine
   --dry-run                 Preview actions without deleting files or updating state
+  -j, --json                Output structured JSON (schema_version: 1)
   -h, --help                Show this help`,
 
   'remove extension': `Usage: agear remove extension <omp|pi|dsh-tui|codex|opencode>/<id> [--dry-run]
@@ -263,17 +272,37 @@ Options:
   -h, --help                Show this help`,
 
   'remove project': `Usage: agear remove project <project> [--dry-run]
-       agear remove project <project>/<skill-id> [--dry-run]
-       agear remove project <project> <skill-id> [--dry-run]
-       agear remove --project <project> <skill-id> [--dry-run]
+       agear remove project <project>/<skill-id> [--keep-local] [--dry-run] [-j]
+       agear remove project <project> <skill-id> [--keep-local] [--dry-run] [-j]
+       agear remove --project <project> <skill-id> [--keep-local] [--dry-run] [-j]
 
 Alias: agear rm project ...
 
 Remove a whole project (<repo>/projects/<project> and its binding/upstreams) or a single project skill
 (<repo>/projects/<project>/skills/<skill-id>), deleting unmodified managed copies cleanly while protecting local edits.
+For project skills, \`--keep-local\` restores/keeps local folders, removes the skill from sync, and adds
+\`project/<project>/<skill-id>\` to machine-local \`ignoredSkills\`.
 
 Options:
+  --keep-local              Keep local project skill copy and ignore locally (project skills only)
   --dry-run                 Preview actions without deleting files or updating state
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  eject: `Usage: agear eject [options]
+
+Alias: unlink
+
+Safely detach this machine from agear without losing local skills:
+  1. Restores all agear-managed global and project skill symlinks/junctions into
+     independent local folders (existing copy-mode folders are preserved untouched).
+  2. Clears the local projection ledger (v2-applied.json).
+  3. Preserves your Git sync repository and prints its path so you can delete or keep it.
+
+Options:
+  --restore-copies          Restore managed links as independent local folders (default)
+  --dry-run                 Preview all affected paths without writing to disk
+  -j, --json                Output structured JSON (schema_version: 1)
   -h, --help                Show this help`,
 
   list: `Usage: agear list [skills | extensions | projects] [query] [options]
@@ -644,6 +673,7 @@ const HELP_ALIASES = {
   'env ls': 'env list',
   'env rm': 'env unset',
   setup: 'onboard',
+  unlink: 'eject',
 };
 
 const COMMON_FLAG_KEYS = ['help', 'version'];
@@ -654,6 +684,7 @@ const COMMAND_CANONICAL = Object.freeze({
   rm: 'remove',
   setup: 'onboard',
   upgrade: 'self-update',
+  unlink: 'eject',
 });
 
 // Command-level allowlist: every command only accepts the flags it actually consumes.
@@ -668,7 +699,8 @@ const COMMAND_FLAG_KEYS = Object.freeze({
   upstream: ['project', 'json'],
   ignore: ['list', 'json'],
   unignore: ['json'],
-  remove: ['dryRun', 'project', 'overwrite', 'json'],
+  remove: ['dryRun', 'project', 'overwrite', 'keepLocal', 'json'],
+  eject: ['restoreCopies', 'dryRun', 'json'],
   list: ['host', 'project', 'json', 'issues'],
   search: ['host', 'project', 'json', 'issues'],
   project: ['name', 'skillDirs', 'importProjectSkills', 'noImport', 'overwrite', 'noApply', 'dryRun', 'json'],
@@ -780,6 +812,8 @@ const BOOLEAN_LONG_FLAGS = new Set([
   '--all',
   '--stdin',
   '--dry-run',
+  '--keep-local',
+  '--restore-copies',
   '--overwrite',
   '--force',
   '--link',
@@ -948,6 +982,12 @@ function parseFlags(argv) {
     } else if (arg === '--dry-run') {
       flags.dryRun = true;
       mark(arg, 'dryRun');
+    } else if (arg === '--keep-local') {
+      flags.keepLocal = true;
+      mark(arg, 'keepLocal');
+    } else if (arg === '--restore-copies') {
+      flags.restoreCopies = true;
+      mark(arg, 'restoreCopies');
     } else if (arg === '--overwrite' || arg === '--force' || arg === '-f') {
       flags.overwrite = true;
       mark(arg, 'overwrite');
@@ -1064,7 +1104,7 @@ export async function runCliResult(argv, deps = {}) {
   }
   assertFlagsAllowed(command, usedOptions);
 
-  if (command !== 'doctor' && command !== 'self-update' && command !== 'tui' && !checkGitInstalled(deps.env)) {
+  if (command !== 'doctor' && command !== 'self-update' && command !== 'tui' && command !== 'eject' && command !== 'unlink' && !checkGitInstalled(deps.env)) {
     throw new AgearError('git is required on PATH.');
   }
 
@@ -1130,12 +1170,33 @@ export async function runCliResult(argv, deps = {}) {
     case 'rm':
       res = runRemove(rest, {
         dryRun: flags.dryRun,
+        keepLocal: flags.keepLocal,
         project: flags.project,
         overwrite: flags.overwrite,
+        platform: deps.platform,
+        linkOps: deps.linkOps,
         env: deps.env,
         secretsFile: deps.secretsFile,
       });
       return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'eject':
+    case 'unlink':
+      if (rest.length > 0) {
+        throw new AgearError(
+          `Unexpected argument "${rest[0]}" for \`agear ${command}\`. Run \`agear eject --help\` for usage.`,
+          { exitCode: EXIT_CODES.ERROR, code: 'INVALID_ARGS' },
+        );
+      }
+      res = runEject({
+        restoreCopies: flags.restoreCopies,
+        dryRun: flags.dryRun,
+        json: flags.json,
+        platform: deps.platform,
+        linkOps: deps.linkOps,
+        env: deps.env,
+        secretsFile: deps.secretsFile,
+      });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
     case 'list':
     case 'ls':
       res = runList(rest, { host: flags.host, project: flags.project, json: flags.json, issues: flags.issues });

@@ -7,7 +7,7 @@ Use `agear` to inspect, sync, resolve, and run skills, host extensions, bound pr
 
 ## Core Contract
 
-- Pass `-j` (`--json`) on `agear` commands (`status`, `diff`, `sync`, `resolve`, `apply`, `add`, `update`, `list`, `search`, `remove`, `env`, `config`, `doctor`, `upstream`) for `"schema_version": 1` payloads (`ok`, `code`, `next_actions`, `warnings`).
+- Pass `-j` (`--json`) on `agear` commands (`status`, `diff`, `sync`, `resolve`, `apply`, `add`, `update`, `list`, `search`, `remove`, `eject`, `env`, `config`, `doctor`, `upstream`) for `"schema_version": 1` payloads (`ok`, `code`, `next_actions`, `warnings`).
 - Act on semantic exit codes:
   - `0` — ok
   - `1` — error (or failed `doctor` check / `DIRECTORY_MERGE_REQUIRED`)
@@ -113,4 +113,4 @@ Run when executing a skill script that requires API tokens or fails with missing
 - **Inspect**: `agear status [--no-fetch] [-j]`, `agear diff [filter] [-j]`, `agear list [skills|extensions|projects] [query] [--issues] [-j]`, `agear search [skills|extensions|projects] <query> [-j]`, `agear doctor [--no-fetch] [-j]`, `agear path`
 - **Add / Update / Pin**: `agear add <github-url|owner/repo|"npx skills add ..."|local-dir|agear> [--project <name>] [--name <id>] [-j]`, `agear update [--check|--sync|--force] [id...] [-j]`, `agear upstream [list|import-lock|pin <id> [commit]|remove <id>] [-j]`
 - **Tools & Projects**: `agear config set tools claude,codex,opencode,cursor,omp`, `agear project [list|add|bind|targets|import|rename|unbind|remove]`
-- **Removal**: `agear remove skill/<id> extension/<host>/<id> project/<project>[/<id>] env/<profile> [--dry-run] [-j]` (alias: `agear rm`) / `agear env remove <profile> [--dry-run] [-j]`
+- **Removal & Offboarding**: `agear remove skill/<id> extension/<host>/<id> project/<project>[/<id>] env/<profile> [--dry-run] [-j]` (alias: `agear rm`) / `agear remove [skill] <id...> --keep-local [--dry-run] [-j]` / `agear remove project <proj>/<id...> --keep-local [--dry-run] [-j]` / `agear eject [--restore-copies] [--dry-run] [-j]` (alias: `agear unlink`) / `agear env remove <profile> [--dry-run] [-j]`

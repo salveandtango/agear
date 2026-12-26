@@ -100,8 +100,12 @@ const COMMAND_FLAG_CASES = {
     illegal: [['--list'], ['--dry-run'], ['--force']],
   },
   remove: {
-    legal: ['--dry-run', '--project', 'p', '--force', '--overwrite', '-f', '-j'],
+    legal: ['--dry-run', '--keep-local', '--project', 'p', '--force', '--overwrite', '-f', '-j'],
     illegal: [['--no-fetch'], ['--no-push'], ['--no-apply'], ['--adopt']],
+  },
+  eject: {
+    legal: ['--restore-copies', '--dry-run', '-j', '--json'],
+    illegal: [['--force'], ['--no-fetch'], ['--keep-local'], ['--no-push']],
   },
   list: {
     legal: ['--host', 'omp', '--project', 'p', '--issues', '-j', '--json'],
@@ -167,6 +171,7 @@ const COMMAND_ALIASES = {
   rm: 'remove',
   setup: 'onboard',
   upgrade: 'self-update',
+  unlink: 'eject',
 };
 
 test('command-level flag allowlist accepts legal flags and rejects unsupported flags for every command', () => {

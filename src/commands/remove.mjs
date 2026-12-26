@@ -1,13 +1,14 @@
-import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { assertWorkspaceInitialized, loadApplied, loadConfig, saveApplied, saveConfig, SUPPORTED_HOSTS } from '../core/config.mjs';
 import { cleanupOrphanFrontmatterSecrets, collectSkillFrontmatterKeyNames, executeEnvProfileRemoval, planEnvProfileRemoval } from '../core/env.mjs';
+import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import { directoryHash, isValidId, isValidProjectName } from '../core/safety.mjs';
 import { callout, formatActionTag, icon, style } from '../core/ui.mjs';
 import { loadUpstreams, saveUpstreams } from '../core/upstream.mjs';
 import { discoverHostExtensions, safeLstat, safeRealpath } from '../hosts/common.mjs';
 import { HOST_PROJECTORS } from '../hosts/index.mjs';
-import { isPathWithin, linkMatchesTarget, normalizeLinkTarget, removeEntrySync, removeLinkSync } from '../hosts/links.mjs';
+import { isPathWithin, linkMatchesTarget, normalizeLinkTarget, pathKey, removeEntrySync, removeLinkSync, replaceLinkWithCopy, resolveLinkOps } from '../hosts/links.mjs';
 import { ensureRepoProjectSkillsDir, resolveProjectSkillTargets } from '../hosts/projects.mjs';
 import { groupSkillTargets, normalizeSkillLedger } from '../hosts/skills.mjs';
 
@@ -161,11 +162,34 @@ function ignoreProtectedLeftovers(entry, actions, dryRun) {
   return entry;
 }
 
+function ensureIgnoredSkill(entry, dryRun) {
+  const fresh = loadConfig();
+  const alreadyIgnored = (fresh.ignoredSkills ?? []).includes(entry);
+  if (!dryRun && !alreadyIgnored) {
+    saveConfig({ ...fresh, ignoredSkills: [...(fresh.ignoredSkills ?? []), entry] });
+  }
+  return { entry, alreadyIgnored, added: !alreadyIgnored };
+}
+
 function formatIgnoredLeftover(entry, dryRun) {
   return `  ${icon.info()} ${style.dim(dryRun ? 'Would ignore the kept local copy on this machine:' : 'Kept local copy is ignored on this machine (not re-adopted by sync):')} ${style.white(entry)} ${style.dim('— undo with')} ${style.cmd(`agear unignore ${entry}`)}`;
 }
 
-function removeSkill(cfg, id, { dryRun, envOpts = {} }) {
+function formatKeepLocalIgnored(entry, info, dryRun) {
+  if (info.alreadyIgnored) {
+    return `  ${icon.info()} ${style.dim('Already in local ignoredSkills (not re-adopted by sync):')} ${style.white(entry)} ${style.dim('— undo with')} ${style.cmd(`agear unignore ${entry}`)}`;
+  }
+  return `  ${icon.info()} ${style.dim(dryRun ? 'Would add to local ignoredSkills (not committed to Git):' : 'Kept locally and added to local ignoredSkills (not re-adopted by sync):')} ${style.white(entry)} ${style.dim('— undo with')} ${style.cmd(`agear unignore ${entry}`)}`;
+}
+
+function formatKeepLocalNextSteps(targetLabel, dryRun) {
+  const step = dryRun
+    ? `Re-run without ${style.cmd('--dry-run')} to restore ${style.white(targetLabel)} as an independent local folder, remove it from the sync repo, and add it to local ${style.white('ignoredSkills')}.`
+    : `Run ${style.cmd('agear sync')} to commit, push, and propagate this deletion to remote and other machines. Your local folder is preserved and ignored on this machine.`;
+  return callout('Next steps', [step], 'info');
+}
+
+function removeSkill(cfg, id, { dryRun, keepLocal = false, envOpts = {}, platform = process.platform, linkOps = {} }) {
   if (!isValidId(id)) {
     const slashParts = id.split('/');
     const hint = slashParts.length === 2 && SUPPORTED_HOSTS.includes(slashParts[0])
@@ -181,8 +205,9 @@ function removeSkill(cfg, id, { dryRun, envOpts = {} }) {
     );
   }
 
+  const ops = resolveLinkOps({ platform, ...(linkOps ?? {}) });
   const fmKeys = collectSkillFrontmatterKeyNames(join(repoSkillDir, 'SKILL.md'));
-  // Pre-resolve every target symlink BEFORE unlinking any target so chain symlinks (e.g. ~/.claude/skills/foo -> ~/.agents/skills/foo) resolve reliably.
+  // Pre-resolve every target symlink BEFORE modifying any target so chain symlinks (e.g. ~/.claude/skills/foo -> ~/.agents/skills/foo) resolve reliably.
   const repoSkillReal = safeRealpath(repoSkillDir);
   const repoSkillResolved = resolve(repoSkillDir);
   const repoSkillHash = directoryHash(repoSkillReal ?? repoSkillDir);
@@ -191,7 +216,7 @@ function removeSkill(cfg, id, { dryRun, envOpts = {} }) {
   const upstreamMeta = Object.hasOwn(upstreams.skills, id) ? upstreams.skills[id] : null;
 
   const ledger = loadApplied();
-  const targetGroups = groupSkillTargets(cfg.skillTargets);
+  const targetGroups = groupSkillTargets(cfg.skillTargets, { platform: ops.platform });
   const normalizedSkills = normalizeSkillLedger(ledger.skills, targetGroups[0]?.target ?? cfg.skillTargets[0]);
   const nextSkills = { ...normalizedSkills };
 
@@ -214,7 +239,7 @@ function removeSkill(cfg, id, { dryRun, envOpts = {} }) {
       const matchesRepo = linkMatchesTarget(
         linkPath,
         [repoSkillReal, repoSkillResolved, ...recordedTargets],
-        { rawTarget },
+        { platform: ops.platform, rawTarget },
       );
       preResolved.push({ targetBase, memberTargets, recordedEntries, linkPath, stat, isSymlink: true, rawTarget, matchesRepo });
     } else {
@@ -223,13 +248,21 @@ function removeSkill(cfg, id, { dryRun, envOpts = {} }) {
   }
 
   const targetActions = [];
+  // Step 1: restore/keep local targets BEFORE removing repoSkillDir so --keep-local never leaves a dangling link or loses data.
   for (const entry of preResolved) {
     if (entry.stat) {
       if (entry.isSymlink) {
         if (entry.matchesRepo) {
-          targetActions.push({ action: 'unlink', targetDir: entry.targetBase, path: entry.linkPath });
-          if (!dryRun) {
-            removeLinkSync(entry.linkPath);
+          if (keepLocal) {
+            targetActions.push({ action: 'restore-copy', targetDir: entry.targetBase, path: entry.linkPath });
+            if (!dryRun) {
+              replaceLinkWithCopy(repoSkillReal ?? repoSkillDir, entry.linkPath, ops);
+            }
+          } else {
+            targetActions.push({ action: 'unlink', targetDir: entry.targetBase, path: entry.linkPath });
+            if (!dryRun) {
+              ops.removeLink(entry.linkPath, ops);
+            }
           }
         } else {
           targetActions.push({
@@ -242,31 +275,55 @@ function removeSkill(cfg, id, { dryRun, envOpts = {} }) {
       } else if (entry.stat.isDirectory()) {
         const localHash = directoryHash(entry.linkPath);
         const recordedCopies = entry.recordedEntries.filter(r => r?.mode === 'copy');
-        const isManagedCopy = recordedCopies.some(r => (
-          (r.treeHash && localHash === r.treeHash)
-          || (repoSkillHash && localHash === repoSkillHash)
-        ));
-        if (isManagedCopy) {
-          targetActions.push({ action: 'unlink', targetDir: entry.targetBase, path: entry.linkPath });
-          if (!dryRun) {
-            removeEntrySync(entry.linkPath);
+        if (keepLocal) {
+          const isManagedOrSame = recordedCopies.some(r => (
+            (r.treeHash && localHash === r.treeHash)
+            || (repoSkillHash && localHash === repoSkillHash)
+          )) || Boolean(repoSkillHash && localHash === repoSkillHash);
+          if (isManagedOrSame) {
+            targetActions.push({
+              action: 'keep-copy',
+              targetDir: entry.targetBase,
+              path: entry.linkPath,
+              hint: 'already an independent local directory (kept)',
+            });
+          } else {
+            targetActions.push({
+              action: 'protected',
+              targetDir: entry.targetBase,
+              path: entry.linkPath,
+              hint: recordedCopies.length > 0
+                ? 'locally modified managed copy differs from repo (kept)'
+                : 'unmanaged local directory (kept)',
+            });
           }
         } else {
-          targetActions.push({
-            action: 'protected',
-            targetDir: entry.targetBase,
-            path: entry.linkPath,
-            hint: recordedCopies.length > 0
-              ? 'locally modified managed copy differs from repo'
-              : 'unmanaged local directory',
-          });
+          const isManagedCopy = recordedCopies.some(r => (
+            (r.treeHash && localHash === r.treeHash)
+            || (repoSkillHash && localHash === repoSkillHash)
+          ));
+          if (isManagedCopy) {
+            targetActions.push({ action: 'unlink', targetDir: entry.targetBase, path: entry.linkPath });
+            if (!dryRun) {
+              ops.removeEntry(entry.linkPath, ops);
+            }
+          } else {
+            targetActions.push({
+              action: 'protected',
+              targetDir: entry.targetBase,
+              path: entry.linkPath,
+              hint: recordedCopies.length > 0
+                ? 'locally modified managed copy differs from repo'
+                : 'unmanaged local directory',
+            });
+          }
         }
       } else {
         targetActions.push({
           action: 'protected',
           targetDir: entry.targetBase,
           path: entry.linkPath,
-          hint: 'unmanaged local file',
+          hint: keepLocal ? 'unmanaged local file (kept)' : 'unmanaged local file',
         });
       }
     }
@@ -288,6 +345,22 @@ function removeSkill(cfg, id, { dryRun, envOpts = {} }) {
     }
   }
 
+  if (keepLocal && !preResolved.some(e => e.stat) && targetGroups.length > 0) {
+    const primaryTarget = targetGroups[0].target;
+    const destPath = join(primaryTarget, id);
+    targetActions.push({
+      action: 'restore-copy',
+      targetDir: primaryTarget,
+      path: destPath,
+      hint: 'copied from repo into primary skill target',
+    });
+    if (!dryRun) {
+      mkdirSync(primaryTarget, { recursive: true, mode: 0o755 });
+      ops.copyTree(repoSkillReal ?? repoSkillDir, destPath);
+    }
+  }
+
+  // Step 2: only after local restoration succeeds, delete repo entry, upstreams entry, ledger entry, and orphan secrets.
   if (!dryRun) {
     rmSync(repoSkillDir, { recursive: true, force: true });
     if (upstreamMeta) {
@@ -300,10 +373,17 @@ function removeSkill(cfg, id, { dryRun, envOpts = {} }) {
     }
   }
 
+  // Step 3: record machine-local ignore entry when --keep-local is used.
+  const keepLocalIgnoreInfo = keepLocal ? ensureIgnoredSkill(id, dryRun) : null;
+
   const lines = [
-    dryRun
-      ? `${icon.info()} ${style.yellow(`Dry run — would remove skill/${id}:`)}`
-      : `${icon.ok()} ${style.white(`Removed skill/${id}:`)}`,
+    keepLocal
+      ? (dryRun
+        ? `${icon.info()} ${style.yellow(`Dry run — would remove skill/${id} from sync (keeping local copy):`)}`
+        : `${icon.ok()} ${style.white(`Removed skill/${id} from sync (kept local copy):`)}`)
+      : (dryRun
+        ? `${icon.info()} ${style.yellow(`Dry run — would remove skill/${id}:`)}`
+        : `${icon.ok()} ${style.white(`Removed skill/${id}:`)}`),
     `  ${icon.bullet()} ${style.white('repo')}: ${formatActionTag('remove')} ${style.path(repoSkillDir)}`,
   ];
 
@@ -314,13 +394,34 @@ function removeSkill(cfg, id, { dryRun, envOpts = {} }) {
   }
 
   for (const act of targetActions) {
-    if (act.action === 'unlink') {
-      lines.push(`  ${icon.bullet()} ${style.white(`skill/${id}`)}: ${formatActionTag('unlink')} ${style.path(act.path)}`);
+    if (act.action === 'unlink' || act.action === 'restore-copy' || act.action === 'keep-copy') {
+      const hintSuffix = act.hint ? ` ${style.dim(`(${act.hint})`)}` : '';
+      lines.push(`  ${icon.bullet()} ${style.white(`skill/${id}`)}: ${formatActionTag(act.action)} ${style.path(act.path)}${hintSuffix}`);
     } else {
       lines.push(
         `  ${icon.warn()} ${style.yellow('Protected unmanaged local entry (left untouched):')} ${style.path(act.path)} ${style.dim(`(${act.hint})`)}`
       );
     }
+  }
+
+  if (keepLocal) {
+    lines.push(formatKeepLocalIgnored(id, keepLocalIgnoreInfo, dryRun));
+    lines.push('', formatKeepLocalNextSteps(`skill/${id}`, dryRun));
+    return {
+      text: lines.join('\n'),
+      kind: 'skill',
+      id,
+      dryRun,
+      keepLocal: true,
+      repoPath: repoSkillDir,
+      removedUpstream: Boolean(upstreamMeta),
+      actions: targetActions,
+      restoredPaths: targetActions
+        .filter(a => a.action === 'restore-copy' || a.action === 'keep-copy')
+        .map(a => a.path),
+      ignoredEntry: id,
+      ignoredSkillsAdded: keepLocalIgnoreInfo.added ? [id] : [],
+    };
   }
 
   const ignoredEntry = ignoreProtectedLeftovers(id, targetActions, dryRun);
@@ -501,7 +602,7 @@ function removeExtension(cfg, host, id, { dryRun }) {
   };
 }
 
-function removeProjectSkill(cfg, projectName, id, { dryRun, envOpts = {} }) {
+function removeProjectSkill(cfg, projectName, id, { dryRun, keepLocal = false, envOpts = {}, platform = process.platform, linkOps = {} }) {
   if (!isValidProjectName(projectName)) {
     throw new Error(`Invalid project name "${projectName}". Use letters, digits, dots, hyphens, or underscores.`);
   }
@@ -513,6 +614,22 @@ function removeProjectSkill(cfg, projectName, id, { dryRun, envOpts = {} }) {
   if (!safeLstat(repoSkillDir)) {
     throw new Error(
       `Skill "${id}" is not managed in project "${projectName}" (${join(cfg.repoPath, 'projects', projectName, 'skills')}). Run \`agear list projects\` to see managed project skills.`
+    );
+  }
+
+  const ops = resolveLinkOps({ platform, ...(linkOps ?? {}) });
+  const localDir = cfg.projects?.[projectName] ?? null;
+  if (keepLocal && (!localDir || !existsSync(localDir))) {
+    throw new AgearError(
+      `Cannot use --keep-local for project/${projectName}/${id}: project "${projectName}" is not bound to an existing local directory on this machine. Bind it with \`agear project bind ${projectName} <dir>\` or run without \`--keep-local\`.`,
+      {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'PROJECT_NOT_BOUND',
+        details: { project: projectName, id },
+        nextActions: [
+          { command: `agear project bind ${projectName} <dir>`, reason: 'Bind the project locally before using --keep-local' },
+        ],
+      },
     );
   }
 
@@ -529,14 +646,13 @@ function removeProjectSkill(cfg, projectName, id, { dryRun, envOpts = {} }) {
   const prevProj = ledger.projects?.[projectName] ?? { skills: {}, ompExtensions: {}, files: {} };
   const nextProjSkills = { ...(prevProj.skills ?? {}) };
 
-  const localDir = cfg.projects?.[projectName] ?? null;
   const resolvedBoundRoot = localDir ? resolve(localDir) : null;
   const targetBases = [];
   const seenBases = new Set();
   const addBase = base => {
     if (!base || !resolvedBoundRoot) return;
-    const key = resolve(base);
-    if (!key.startsWith(resolvedBoundRoot + sep)) return;
+    if (!isPathWithin(base, resolvedBoundRoot, { platform: ops.platform })) return;
+    const key = pathKey(base, { platform: ops.platform });
     if (!seenBases.has(key)) {
       seenBases.add(key);
       targetBases.push(base);
@@ -555,54 +671,102 @@ function removeProjectSkill(cfg, projectName, id, { dryRun, envOpts = {} }) {
     }
   }
 
-  const targetActions = [];
+  // Pre-resolve every target entry before modifying any path so chain symlinks resolve reliably.
+  const preResolved = [];
   for (const targetBase of targetBases) {
     const ledgerKey = `${targetBase}:${id}`;
     const recorded = nextProjSkills[ledgerKey] ?? null;
     const destPath = join(targetBase, id);
     const stat = safeLstat(destPath);
+    if (!stat) {
+      preResolved.push({ targetBase, recorded, destPath, stat: null });
+      continue;
+    }
+    if (stat.isSymbolicLink()) {
+      const rawTarget = readlinkSync(destPath);
+      const matchesRepo = linkMatchesTarget(
+        destPath,
+        [repoSkillReal, repoSkillResolved, recorded?.target],
+        { platform: ops.platform, rawTarget },
+      );
+      preResolved.push({ targetBase, recorded, destPath, stat, isSymlink: true, rawTarget, matchesRepo });
+    } else {
+      preResolved.push({ targetBase, recorded, destPath, stat, isSymlink: false });
+    }
+  }
 
-    if (stat) {
-      if (stat.isSymbolicLink()) {
-        const rawTarget = readlinkSync(destPath);
-        const matchesRepo = linkMatchesTarget(
-          destPath,
-          [repoSkillReal, repoSkillResolved, recorded?.target],
-          { rawTarget },
-        );
-        if (matchesRepo) {
-          targetActions.push({ action: 'remove', targetDir: targetBase, path: destPath });
-          if (!dryRun) removeLinkSync(destPath);
+  const targetActions = [];
+  for (const entry of preResolved) {
+    if (!entry.stat) continue;
+    if (entry.isSymlink) {
+      if (entry.matchesRepo) {
+        if (keepLocal) {
+          targetActions.push({ action: 'restore-copy', targetDir: entry.targetBase, path: entry.destPath });
+          if (!dryRun) replaceLinkWithCopy(repoSkillReal ?? repoSkillDir, entry.destPath, ops);
         } else {
-          targetActions.push({
-            action: 'protected',
-            targetDir: targetBase,
-            path: destPath,
-            hint: `unmanaged symlink points to ${rawTarget}`,
-          });
-        }
-      } else if (stat.isDirectory()) {
-        const localHash = directoryHash(destPath);
-        const isUnmodifiedManaged = localHash === repoSkillHash || (recorded?.hash && localHash === recorded.hash);
-        if (isUnmodifiedManaged) {
-          targetActions.push({ action: 'remove', targetDir: targetBase, path: destPath });
-          if (!dryRun) removeEntrySync(destPath);
-        } else {
-          targetActions.push({
-            action: 'protected',
-            targetDir: targetBase,
-            path: destPath,
-            hint: recorded?.hash ? 'locally modified copy differs from repo' : 'unmanaged local directory',
-          });
+          targetActions.push({ action: 'remove', targetDir: entry.targetBase, path: entry.destPath });
+          if (!dryRun) ops.removeLink(entry.destPath, ops);
         }
       } else {
         targetActions.push({
           action: 'protected',
-          targetDir: targetBase,
-          path: destPath,
-          hint: 'unmanaged local file',
+          targetDir: entry.targetBase,
+          path: entry.destPath,
+          hint: `unmanaged symlink points to ${entry.rawTarget}`,
         });
       }
+    } else if (entry.stat.isDirectory()) {
+      const localHash = directoryHash(entry.destPath);
+      const isUnmodifiedManaged = localHash === repoSkillHash || Boolean(entry.recorded?.hash && localHash === entry.recorded.hash);
+      if (keepLocal) {
+        if (isUnmodifiedManaged) {
+          targetActions.push({
+            action: 'keep-copy',
+            targetDir: entry.targetBase,
+            path: entry.destPath,
+            hint: 'already an independent local directory (kept)',
+          });
+        } else {
+          targetActions.push({
+            action: 'protected',
+            targetDir: entry.targetBase,
+            path: entry.destPath,
+            hint: entry.recorded?.hash ? 'locally modified copy differs from repo (kept)' : 'unmanaged local directory (kept)',
+          });
+        }
+      } else if (isUnmodifiedManaged) {
+        targetActions.push({ action: 'remove', targetDir: entry.targetBase, path: entry.destPath });
+        if (!dryRun) ops.removeEntry(entry.destPath, ops);
+      } else {
+        targetActions.push({
+          action: 'protected',
+          targetDir: entry.targetBase,
+          path: entry.destPath,
+          hint: entry.recorded?.hash ? 'locally modified copy differs from repo' : 'unmanaged local directory',
+        });
+      }
+    } else {
+      targetActions.push({
+        action: 'protected',
+        targetDir: entry.targetBase,
+        path: entry.destPath,
+        hint: keepLocal ? 'unmanaged local file (kept)' : 'unmanaged local file',
+      });
+    }
+  }
+
+  if (keepLocal && !preResolved.some(e => e.stat) && targetBases.length > 0) {
+    const primaryTarget = targetBases[0];
+    const destPath = join(primaryTarget, id);
+    targetActions.push({
+      action: 'restore-copy',
+      targetDir: primaryTarget,
+      path: destPath,
+      hint: 'copied from repo into primary project skill target',
+    });
+    if (!dryRun) {
+      mkdirSync(primaryTarget, { recursive: true, mode: 0o755 });
+      ops.copyTree(repoSkillReal ?? repoSkillDir, destPath);
     }
   }
 
@@ -634,10 +798,17 @@ function removeProjectSkill(cfg, projectName, id, { dryRun, envOpts = {} }) {
   }
 
   const label = `project/${projectName}/skill/${id}`;
+  const ignoreEntry = `project/${projectName}/${id}`;
+  const keepLocalIgnoreInfo = keepLocal ? ensureIgnoredSkill(ignoreEntry, dryRun) : null;
+
   const lines = [
-    dryRun
-      ? `${icon.info()} ${style.yellow(`Dry run — would remove ${label}:`)}`
-      : `${icon.ok()} ${style.white(`Removed ${label}:`)}`,
+    keepLocal
+      ? (dryRun
+        ? `${icon.info()} ${style.yellow(`Dry run — would remove ${label} from sync (keeping local copy):`)}`
+        : `${icon.ok()} ${style.white(`Removed ${label} from sync (kept local copy):`)}`)
+      : (dryRun
+        ? `${icon.info()} ${style.yellow(`Dry run — would remove ${label}:`)}`
+        : `${icon.ok()} ${style.white(`Removed ${label}:`)}`),
     `  ${icon.bullet()} ${style.white('repo')}: ${formatActionTag('remove')} ${style.path(repoSkillDir)}`,
     ...(upstreamMeta
       ? [`  ${icon.bullet()} ${style.white('upstreams.json')}: ${formatActionTag('remove')} ${style.dim(`${upstreamKey}${upstreamMeta.source ? ` (${upstreamMeta.source})` : ''}`)}`]
@@ -645,8 +816,9 @@ function removeProjectSkill(cfg, projectName, id, { dryRun, envOpts = {} }) {
   ];
 
   for (const act of targetActions) {
-    if (act.action === 'remove') {
-      lines.push(`  ${icon.bullet()} ${style.white(label)}: ${formatActionTag('remove')} ${style.path(act.path)}`);
+    if (act.action === 'remove' || act.action === 'restore-copy' || act.action === 'keep-copy') {
+      const hintSuffix = act.hint ? ` ${style.dim(`(${act.hint})`)}` : '';
+      lines.push(`  ${icon.bullet()} ${style.white(label)}: ${formatActionTag(act.action)} ${style.path(act.path)}${hintSuffix}`);
     } else {
       lines.push(
         `  ${icon.warn()} ${style.yellow('Protected local entry (left untouched):')} ${style.path(act.path)} ${style.dim(`(${act.hint})`)}`
@@ -654,7 +826,28 @@ function removeProjectSkill(cfg, projectName, id, { dryRun, envOpts = {} }) {
     }
   }
 
-  const ignoredEntry = ignoreProtectedLeftovers(`project/${projectName}/${id}`, targetActions, dryRun);
+  if (keepLocal) {
+    lines.push(formatKeepLocalIgnored(ignoreEntry, keepLocalIgnoreInfo, dryRun));
+    lines.push('', formatKeepLocalNextSteps(label, dryRun));
+    return {
+      text: lines.join('\n'),
+      kind: 'project-skill',
+      project: projectName,
+      id,
+      dryRun,
+      keepLocal: true,
+      repoPath: repoSkillDir,
+      removedUpstream: Boolean(upstreamMeta),
+      actions: targetActions,
+      restoredPaths: targetActions
+        .filter(a => a.action === 'restore-copy' || a.action === 'keep-copy')
+        .map(a => a.path),
+      ignoredEntry: ignoreEntry,
+      ignoredSkillsAdded: keepLocalIgnoreInfo.added ? [ignoreEntry] : [],
+    };
+  }
+
+  const ignoredEntry = ignoreProtectedLeftovers(ignoreEntry, targetActions, dryRun);
   if (ignoredEntry) lines.push(formatIgnoredLeftover(ignoredEntry, dryRun));
 
   lines.push('', formatNextSteps(label, dryRun));
@@ -882,15 +1075,15 @@ function removeEnvTarget(cfg, profileId, { dryRun, envOpts = {}, forceDeleteProf
   };
 }
 
-function executeSingleRemove(cfg, target, { dryRun, envOpts = {}, forceDeleteProfile = false }) {
+function executeSingleRemove(cfg, target, { dryRun, keepLocal = false, envOpts = {}, forceDeleteProfile = false, platform = process.platform, linkOps = {} }) {
   if (target.kind === 'skill') {
-    return removeSkill(cfg, target.id, { dryRun, envOpts });
+    return removeSkill(cfg, target.id, { dryRun, keepLocal, envOpts, platform, linkOps });
   }
   if (target.kind === 'project-skill') {
-    return removeProjectSkill(cfg, target.project, target.id, { dryRun, envOpts });
+    return removeProjectSkill(cfg, target.project, target.id, { dryRun, keepLocal, envOpts, platform, linkOps });
   }
   if (target.kind === 'whole-project') {
-    return removeWholeProject(cfg, target.project, { dryRun, envOpts });
+    return removeWholeProject(cfg, target.project, { dryRun, envOpts, platform });
   }
   if (target.kind === 'env') {
     return removeEnvTarget(cfg, target.id, { dryRun, envOpts, forceDeleteProfile });
@@ -915,6 +1108,9 @@ export function runRemove(args, opts = {}) {
   assertWorkspaceInitialized(cfg.repoPath);
 
   const dryRun = Boolean(opts.dryRun);
+  const keepLocal = Boolean(opts.keepLocal);
+  const platform = opts.platform ?? process.platform;
+  const linkOps = opts.linkOps ?? {};
   const forceDeleteProfile = Boolean(opts.force || opts.overwrite);
   const envOpts = { env: opts.env, secretsFile: opts.secretsFile };
   const rawTargets = parseRemoveTargets(args, opts);
@@ -928,21 +1124,43 @@ export function runRemove(args, opts = {}) {
     }
   }
 
+  if (keepLocal) {
+    const unsupported = targets.find(t => t.kind !== 'skill' && t.kind !== 'project-skill');
+    if (unsupported) {
+      const kindLabel = unsupported.kind === 'whole-project'
+        ? `project/${unsupported.project} (whole project)`
+        : unsupported.kind;
+      throw new AgearError(
+        `Option --keep-local is not supported for ${kindLabel}. It only applies to global skills and project skills. Run \`agear remove --help\` for usage.`,
+        {
+          exitCode: EXIT_CODES.ERROR,
+          code: 'UNSUPPORTED_OPTION',
+          details: { option: '--keep-local', targetKind: unsupported.kind },
+          nextActions: [
+            { command: 'agear remove --help', reason: 'View supported --keep-local usage' },
+          ],
+        },
+      );
+    }
+  }
+
+  const execOpts = { dryRun, keepLocal, envOpts, forceDeleteProfile, platform, linkOps };
   if (targets.length === 1) {
-    return executeSingleRemove(cfg, targets[0], { dryRun, envOpts, forceDeleteProfile });
+    return executeSingleRemove(cfg, targets[0], execOpts);
   }
 
   // Validate all targets via dry-run before deleting any item so batch removals fail fast cleanly.
-  const dryResults = targets.map(t => executeSingleRemove(cfg, t, { dryRun: true, envOpts, forceDeleteProfile }));
+  const dryResults = targets.map(t => executeSingleRemove(cfg, t, { ...execOpts, dryRun: true }));
   const finalResults = dryRun
     ? dryResults
-    : targets.map(t => executeSingleRemove(cfg, t, { dryRun: false, envOpts, forceDeleteProfile }));
+    : targets.map(t => executeSingleRemove(cfg, t, { ...execOpts, dryRun: false }));
 
   const text = finalResults.map(r => r.text).join('\n\n');
   const removed = finalResults.map(({ text: _t, ...rest }) => rest);
   return {
     text,
     dryRun,
+    ...(keepLocal ? { keepLocal: true } : {}),
     count: removed.length,
     removed,
   };
