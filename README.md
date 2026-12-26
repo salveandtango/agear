@@ -23,6 +23,10 @@ npx @salveandtango/agear --help
 npx @salveandtango/agear doctor
 ```
 
+<p align="center">
+  <img src="https://agear.cc/media/readme-tui-demo.gif" alt="Agear CLI demo: sync across 8 tools, interactive TUI conflict resolution, and pre-commit secret guard" width="920" />
+</p>
+
 ## Why not GNU Stow / chezmoi / manual symlinks?
 
 GNU Stow, chezmoi, and hand-written symlinks are solid tools for keeping ordinary dotfiles and shell config in sync across machines. If that is all you need, they are lighter choices and you should keep using them. Agear targets a narrower, busier case: several AI coding agents, project-scoped skills, upstream skill updates, and credentials that must stay off Git.
@@ -50,10 +54,6 @@ If you use one tool on one machine with a handful of hand-written static links, 
 | Want AI agents to manage skills safely | Ships a companion skill, versioned `-j` JSON output, and semantic exit codes |
 
 ## Quick Start
-
-<!-- TUI demo GIF placeholder: replace the marker below with a hosted GIF URL when available.
-     Keep binary assets out of git; embed an external URL instead. -->
-<!-- AGEAR_TUI_DEMO_GIF -->
 
 ```sh
 # 1. First machine: connect your Git repo (owner/repo, HTTPS, SSH, or local bare repo)

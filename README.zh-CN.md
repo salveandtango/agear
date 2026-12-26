@@ -23,6 +23,10 @@ npx @salveandtango/agear --help
 npx @salveandtango/agear doctor
 ```
 
+<p align="center">
+  <img src="https://agear.cc/media/readme-tui-demo.gif" alt="Agear CLI 演示：8 款工具同步投影、TUI 逐块冲突解决与提交前密钥拦截" width="920" />
+</p>
+
 ## 为什么不直接用 GNU Stow / chezmoi / 手动软链接？
 
 GNU Stow、chezmoi 和手写软链接都是同步普通 dotfiles 与终端配置的可靠方案。如果你只需要这些，它们更轻，继续用就好。Agear 面向的是一个更窄、但也更拥挤的场景：同时用好几个 AI 编码 Agent、按项目管理技能、跟进上游技能更新，以及把凭据挡在 Git 之外。
@@ -50,10 +54,6 @@ GNU Stow、chezmoi 和手写软链接都是同步普通 dotfiles 与终端配置
 | 希望 AI Agent 也能安全管理技能 | 内置 companion skill、结构化 `-j` JSON 输出与语义化退出码 |
 
 ## 快速开始
-
-<!-- TUI 演示 GIF 占位：外链就绪后，用托管的 GIF 地址替换下方标记。
-     不要把二进制资源提交进 git，请引用外部链接。 -->
-<!-- AGEAR_TUI_DEMO_GIF -->
 
 ```sh
 # 1. 第一台机器：连上你的 Git 仓库（支持 owner/repo、HTTPS、SSH 或本地裸仓库）
