@@ -26,10 +26,11 @@ import { loadUpstreams } from '../src/core/upstream.mjs';
 import { runTui } from '../src/tui/index.mjs';
 import { runOnboardWizard } from '../src/tui/onboard.mjs';
 import { createScriptedTuiIO } from '../src/tui/terminal.mjs';
+import { resolveRealGit } from './_helpers/platform.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BIN_PATH = resolve(HERE, '..', 'bin', 'agear.mjs');
-const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+const REAL_GIT = resolveRealGit();
 
 function makeEnv(home, extra = {}) {
   return {

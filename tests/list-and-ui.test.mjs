@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCli } from '../src/cli.mjs';
 import { stripAnsi } from '../src/core/ui.mjs';
+import { createNodeScriptBin } from './_helpers/platform.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -45,10 +46,7 @@ function baseMachineEnv(home, extra = {}) {
 }
 
 function writeFakeCli(binDir, name, scriptBody) {
-  const file = join(binDir, name);
-  writeFileSync(file, `#!/usr/bin/env node\n${scriptBody}\n`, 'utf8');
-  chmodSync(file, 0o755);
-  return file;
+  return createNodeScriptBin(binDir, name, scriptBody);
 }
 
 test('agear list [skills|extensions] [query] filters case-insensitively by id, description, host, and upstream source', async t => {

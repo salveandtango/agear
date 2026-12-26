@@ -23,6 +23,8 @@ npx @salveandtango/agear --help
 npx @salveandtango/agear doctor
 ```
 
+Upgrade an existing install anytime with `agear upgrade` (alias: `agear self-update`).
+
 <p align="center">
   <img src="https://agear.cc/media/readme-tui-demo.gif" alt="Agear CLI demo: sync across 8 tools, interactive TUI conflict resolution, and pre-commit secret guard" width="920" />
 </p>
@@ -126,8 +128,8 @@ Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](h
 | `agear resolve [<id> [local\|repo\|<file>\|-]]` | Open the interactive conflict resolver (no args in TTY), or inspect/resolve a specific conflict non-interactively / with `-j` |
 | `agear add <url \| owner/repo \| path \| agear>` | Add skills from Git, pasted `npx skills add ...` commands, or local folders; install the companion skill |
 | `agear update [--check \| --sync \| --force] [id...]` | Check or pull upstream updates; protects local edits unless you pass `--force` |
-| `agear list [skills\|extensions\|projects] [query]` | List or filter managed items (also `search` / `find`) |
-| `agear remove [skill\|extension\|project\|env] <id>` | Remove an item from the repo, upstreams, hosts, or `secrets.env` |
+| `agear list [skills\|extensions\|projects] [query]` | List or filter managed items (also `agear search` / `agear find`) |
+| `agear remove [skill\|extension\|project\|env] <id>` | Remove an item from the repo, upstreams, hosts, or `secrets.env` (alias: `agear rm`) |
 | `agear import skills\|extension ...` | Advanced: copy local skills or host extensions into the repo |
 | `agear project [list\|add\|bind\|targets\|import\|rename\|unbind\|remove]` | Manage bound projects and per-project skill directories |
 | `agear ignore <id \| project/<name>/<id>>` | Keep a skill machine-local forever (`ignore --list`, `unignore`) |

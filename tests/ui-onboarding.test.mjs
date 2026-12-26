@@ -119,7 +119,7 @@ test('init, status, import, and apply guide users clearly when local skills dir 
   assert.match(initOut, /README\.txt \(not-a-directory\)/);
   assert.match(initOut, /agear sync/);
   assert.match(initOut, /adopts them automatically/);
-  assert.match(initOut, /repo\/skills/);
+  assert.match(initOut.replace(/\r?\n│\s*/gu, '').replaceAll('\\', '/'), /repo\/skills/);
 
   // `status` also audits messy & untracked local skills
   const statusOut = await runCli(['status']);

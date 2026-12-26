@@ -52,7 +52,18 @@ test('P0-1: unrelated histories fallback in mergeRefAsync', async () => {
   }
 });
 
-test('P0-2: GCM_INTERACTIVE=never in buildGitChildEnv', () => {
+test('P0-2: GCM_INTERACTIVE=never in buildGitChildEnv', t => {
+  const prevPrompt = process.env.GIT_TERMINAL_PROMPT;
+  const prevGcm = process.env.GCM_INTERACTIVE;
+  delete process.env.GIT_TERMINAL_PROMPT;
+  delete process.env.GCM_INTERACTIVE;
+  t.after(() => {
+    if (prevPrompt === undefined) delete process.env.GIT_TERMINAL_PROMPT;
+    else process.env.GIT_TERMINAL_PROMPT = prevPrompt;
+    if (prevGcm === undefined) delete process.env.GCM_INTERACTIVE;
+    else process.env.GCM_INTERACTIVE = prevGcm;
+  });
+
   const env = buildGitChildEnv({});
   assert.equal(env.GIT_TERMINAL_PROMPT, '0');
   assert.equal(env.GCM_INTERACTIVE, 'never');

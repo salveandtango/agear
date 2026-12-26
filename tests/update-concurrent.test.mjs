@@ -8,14 +8,12 @@ import { runCli } from '../src/cli.mjs';
 import { runGit, runGitAsync } from '../src/core/git.mjs';
 import { createProgress } from '../src/core/ui.mjs';
 import { resolveRemoteHeadAsync, shallowCloneAsync } from '../src/core/upstream.mjs';
+import { createNodeScriptBin, resolveRealGit } from './_helpers/platform.mjs';
 
-const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+const REAL_GIT = resolveRealGit();
 
 function createMockGh(dir, { authenticated = true, token = 'gho_async_test_token' } = {}) {
-  mkdirSync(dir, { recursive: true });
-  const binPath = join(dir, 'gh');
-  const script = `#!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+  const script = `import { readFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === 'auth' && args[1] === 'status') {
   process.exit(${authenticated ? 0 : 1});
@@ -31,9 +29,7 @@ if (args[0] === 'auth' && args[1] === 'git-credential' && args[2] === 'get') {
 }
 process.exit(1);
 `;
-  writeFileSync(binPath, script, 'utf8');
-  chmodSync(binPath, 0o755);
-  return binPath;
+  return createNodeScriptBin(dir, 'gh', script);
 }
 
 function createMockGit(dir, {
@@ -45,10 +41,7 @@ function createMockGit(dir, {
   hangFor = [],
   logFile = null,
 } = {}) {
-  mkdirSync(dir, { recursive: true });
-  const binPath = join(dir, 'git');
-  const script = `#!/usr/bin/env node
-import { appendFileSync } from 'node:fs';
+  const script = `import { appendFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
 const REAL_GIT = ${JSON.stringify(REAL_GIT)};
@@ -160,9 +153,7 @@ const passthrough = spawnSync(REAL_GIT, argv, { stdio: 'inherit' });
 recordCall();
 process.exit(passthrough.status ?? 1);
 `;
-  writeFileSync(binPath, script, 'utf8');
-  chmodSync(binPath, 0o755);
-  return binPath;
+  return createNodeScriptBin(dir, 'git', script);
 }
 
 function withIsolatedEnv(t, overrides) {

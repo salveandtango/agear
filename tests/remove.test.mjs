@@ -7,12 +7,10 @@ import { runCli } from '../src/cli.mjs';
 import { loadApplied, saveApplied } from '../src/core/config.mjs';
 import { runGit } from '../src/core/git.mjs';
 import { loadUpstreams, saveUpstreams } from '../src/core/upstream.mjs';
+import { createNodeScriptBin } from './_helpers/platform.mjs';
 
 function writeFakeCli(binDir, name, scriptBody) {
-  const file = join(binDir, name);
-  writeFileSync(file, `#!/usr/bin/env node\n${scriptBody}\n`, 'utf8');
-  chmodSync(file, 0o755);
-  return file;
+  return createNodeScriptBin(binDir, name, scriptBody);
 }
 
 function withIsolatedEnv(t, overrides) {

@@ -305,7 +305,7 @@ test('E2E two-machine sync harvests local bound-project edits (ignoring __pycach
     await runCli(['init', remote]);
     await runCli(['project', 'bind', 'App', projB]);
     await runCli(['sync']);
-    assert.equal(readFileSync(join(projB, 'AGENTS.md'), 'utf8'), '# Agents v1\n');
+    assert.equal(readFileSync(join(projB, 'AGENTS.md'), 'utf8').replace(/\r\n/gu, '\n'), '# Agents v1\n');
   });
 
   // Machine A edits projected files directly inside projA (including adding ignored __pycache__/node_modules)
@@ -345,12 +345,12 @@ test('E2E two-machine sync harvests local bound-project edits (ignoring __pycach
     assert.match(syncB, /project\/App\/skill\/app-skill: update/);
     assert.match(syncB, /project\/App\/omp-ext\/dir-ext: update/);
     assert.match(syncB, /project\/App\/omp-ext\/single\.ts: update/);
-    assert.equal(readFileSync(join(projB, 'AGENTS.md'), 'utf8'), '# Agents v2 from projA\n');
+    assert.equal(readFileSync(join(projB, 'AGENTS.md'), 'utf8').replace(/\r\n/gu, '\n'), '# Agents v2 from projA\n');
     assert.match(readFileSync(join(projB, '.agents', 'skills', 'app-skill', 'SKILL.md'), 'utf8'), /Skill v2 from projA/);
-    assert.equal(readFileSync(join(projB, '.agents', 'skills', 'app-skill', 'helper.txt'), 'utf8'), 'new helper\n');
+    assert.equal(readFileSync(join(projB, '.agents', 'skills', 'app-skill', 'helper.txt'), 'utf8').replace(/\r\n/gu, '\n'), 'new helper\n');
     assert.equal(existsSync(join(projB, '.agents', 'skills', 'app-skill', 'stale.txt')), false);
-    assert.equal(readFileSync(join(projB, '.omp', 'extensions', 'dir-ext', 'index.ts'), 'utf8'), 'export const x = 2;\n');
-    assert.equal(readFileSync(join(projB, '.omp', 'extensions', 'single.ts'), 'utf8'), 'export const s = 2;\n');
+    assert.equal(readFileSync(join(projB, '.omp', 'extensions', 'dir-ext', 'index.ts'), 'utf8').replace(/\r\n/gu, '\n'), 'export const x = 2;\n');
+    assert.equal(readFileSync(join(projB, '.omp', 'extensions', 'single.ts'), 'utf8').replace(/\r\n/gu, '\n'), 'export const s = 2;\n');
     assert.match(await runCli(['status', '--no-fetch']), /Everything is synced and projected/);
   });
 });

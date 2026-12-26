@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runCli } from '../src/cli.mjs';
+import { createNodeScriptBin } from './_helpers/platform.mjs';
 
 function withIsolatedEnv(t, overrides) {
   const keys = [
@@ -26,10 +27,7 @@ function withIsolatedEnv(t, overrides) {
 }
 
 function writeFakeCli(binDir, name, scriptBody) {
-  const file = join(binDir, name);
-  writeFileSync(file, `#!/usr/bin/env node\n${scriptBody}\n`, 'utf8');
-  chmodSync(file, 0o755);
-  return file;
+  return createNodeScriptBin(binDir, name, scriptBody);
 }
 
 test('skills projector links, protects unmanaged dirs, migrates legacy v1 symlinks, imports, and prunes', async t => {
@@ -67,7 +65,9 @@ test('skills projector links, protects unmanaged dirs, migrates legacy v1 symlin
   const importOut = await runCli(['import', 'skills']);
   assert.match(importOut, /Imported 2 skill/);
   assert.equal(lstatSync(join(repo, 'skills', 'legacy-skill')).isSymbolicLink(), false);
-  assert.ok((lstatSync(join(repo, 'skills', 'legacy-skill', 'run.sh')).mode & 0o100) !== 0);
+  if (process.platform !== 'win32') {
+    assert.ok((lstatSync(join(repo, 'skills', 'legacy-skill', 'run.sh')).mode & 0o100) !== 0);
+  }
 
   // Add a brand-new skill in repo AND a diverged skill that differs from local real dir
   mkdirSync(join(repo, 'skills', 'fresh-skill'), { recursive: true });

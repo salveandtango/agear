@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { runCli } from '../src/cli.mjs';
-import { runGit } from '../src/core/git.mjs';
+import { formatGhCredentialHelper, runGit } from '../src/core/git.mjs';
 import { resolveRemoteHead, shallowClone } from '../src/core/upstream.mjs';
+import { createNodeScriptBin, resolveRealGit } from './_helpers/platform.mjs';
 
-const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+const REAL_GIT = resolveRealGit();
 
 function withIsolatedEnv(t, overrides) {
   const keys = new Set([
@@ -33,10 +34,7 @@ function withIsolatedEnv(t, overrides) {
 }
 
 function createFakeGh(dir, { filename = 'gh', authenticated = true, token = 'gho_test_token_123', logFile } = {}) {
-  mkdirSync(dir, { recursive: true });
-  const binPath = join(dir, filename);
-  const script = `#!/usr/bin/env node
-import { appendFileSync, readFileSync } from 'node:fs';
+  const script = `import { appendFileSync, readFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 const logFile = ${JSON.stringify(logFile || null)};
 if (logFile) {
@@ -56,16 +54,11 @@ if (args[0] === 'auth' && args[1] === 'git-credential' && args[2] === 'get') {
 }
 process.exit(1);
 `;
-  writeFileSync(binPath, script, 'utf8');
-  chmodSync(binPath, 0o755);
-  return binPath;
+  return createNodeScriptBin(dir, filename, script);
 }
 
 function createFakeGit(dir, { remoteMap = {}, logFile, requireAuthFor = [], failWith = {} } = {}) {
-  mkdirSync(dir, { recursive: true });
-  const binPath = join(dir, 'git');
-  const script = `#!/usr/bin/env node
-import { appendFileSync } from 'node:fs';
+  const script = `import { appendFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
 const REAL_GIT = ${JSON.stringify(REAL_GIT)};
@@ -192,9 +185,7 @@ if (mappedUrl) {
 const passthrough = spawnSync(REAL_GIT, argv, { stdio: 'inherit' });
 process.exit(passthrough.status ?? 1);
 `;
-  writeFileSync(binPath, script, 'utf8');
-  chmodSync(binPath, 0o755);
-  return binPath;
+  return createNodeScriptBin(dir, 'git', script);
 }
 
 function readJsonLines(file) {
@@ -255,7 +246,7 @@ test('authenticated gh supplies -c credential.helper for agear init against priv
   const cloneCall = gitCalls.find(c => c.argv.includes('clone'));
   assert.ok(cloneCall, 'expected git clone invocation');
   assert.equal(cloneCall.argv[0], '-c');
-  assert.equal(cloneCall.argv[1], `credential.helper=!${fakeGh} auth git-credential`);
+  assert.equal(cloneCall.argv[1], `credential.helper=${formatGhCredentialHelper(fakeGh)}`);
 
   const repoGitConfig = readFileSync(join(home, '.local', 'state', 'agear', 'repo', '.git', 'config'), 'utf8');
   assert.doesNotMatch(repoGitConfig, /credential/i);
@@ -316,7 +307,7 @@ test('authenticated gh (via GH_BIN fallback and path with spaces) supplies crede
   assert.ok(pushCall, 'expected git push invocation');
   assert.equal(fetchCall.argv[0], '-c');
   assert.equal(pushCall.argv[0], '-c');
-  assert.match(fetchCall.argv[1], /^credential\.helper=!'[^']+fake gh' auth git-credential$/);
+  assert.match(fetchCall.argv[1], /^credential\.helper=!'[^']+fake gh(?:\.cmd)?' auth git-credential$/);
   assert.equal(pushCall.argv[1], fetchCall.argv[1]);
 
   // Verify neither repo .git/config nor ~/.gitconfig was modified with credential helpers
@@ -355,12 +346,13 @@ test('authenticated gh (discovered on PATH) supplies credential.helper for agear
   });
 
   // Put fakeBinDir first on PATH and leave AGEAR_GH_BIN/GH_BIN/AGEAR_GIT_BIN unset
-  const prevPath = process.env.PATH || '';
+  const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const prevPath = process.env[pathKey] || '';
   withIsolatedEnv(t, {
     HOME: home,
     XDG_CONFIG_HOME: join(home, '.config'),
     XDG_STATE_HOME: join(home, '.local', 'state'),
-    PATH: `${fakeBinDir}:${prevPath}`,
+    [pathKey]: `${fakeBinDir}${delimiter}${prevPath}`,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: join(home, '.gitconfig'),
     AGEAR_GH_BIN: undefined,
@@ -827,7 +819,7 @@ test('in-process runCli init, status, sync, add, and update --sync forward injec
   assert.doesNotMatch(statusOut, /could not fetch remote/);
   assert.doesNotMatch(statusOut, /agear env setup fwd-prof/);
   assert.equal(authCalls.filter(c => c.targetUrl === personalUrl).length, 1);
-  assert.ok(readJsonLines(gitLog).some(c => c.argv.includes('fetch') && c.argv[1] === `credential.helper=!${fakeGh} auth git-credential`));
+  assert.ok(readJsonLines(gitLog).some(c => c.argv.includes('fetch') && c.argv[1] === `credential.helper=${formatGhCredentialHelper(fakeGh)}`));
 
   // 3. `add` forwards env, checkGhAuth, and secretsFile into shallowClone and runApply -> inspectOnboarding
   writeFileSync(gitLog, '');
@@ -845,8 +837,8 @@ test('in-process runCli init, status, sync, add, and update --sync forward injec
   assert.doesNotMatch(syncOut, /agear env setup fwd-prof/);
   assert.equal(authCalls.filter(c => c.targetUrl === personalUrl).length, 2); // fetch + push
   const syncGitCalls = readJsonLines(gitLog);
-  assert.ok(syncGitCalls.some(c => c.argv.includes('fetch') && c.argv[1] === `credential.helper=!${fakeGh} auth git-credential`));
-  assert.ok(syncGitCalls.some(c => c.argv.includes('push') && c.argv[1] === `credential.helper=!${fakeGh} auth git-credential`));
+  assert.ok(syncGitCalls.some(c => c.argv.includes('fetch') && c.argv[1] === `credential.helper=${formatGhCredentialHelper(fakeGh)}`));
+  assert.ok(syncGitCalls.some(c => c.argv.includes('push') && c.argv[1] === `credential.helper=${formatGhCredentialHelper(fakeGh)}`));
 
   // 5. `update --sync` forwards env, checkGhAuth, and secretsFile all the way through runSync -> runApply
   writeFileSync(join(upWork, 'skills', 'fwd-skill', 'SKILL.md'), '---\nname: fwd-skill\n---\n# v2\n');

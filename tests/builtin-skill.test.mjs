@@ -78,7 +78,7 @@ test('bundled skills/agear/SKILL.md covers JSON/conflict/credential workflows an
   const content = readFileSync(skillMdPath, 'utf8');
 
   // Frontmatter keeps model-invocation enabled (no disable-model-invocation)
-  assert.match(content, /^---\nname: agear\ndescription: [^\n]+\n---\n/u);
+  assert.match(content, /^---\r?\nname: agear\r?\ndescription: [^\r\n]+\r?\n---\r?\n/u);
   assert.doesNotMatch(content, /disable-model-invocation/u);
 
   // Covers key workflows and contracts

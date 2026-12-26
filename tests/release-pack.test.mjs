@@ -5,9 +5,23 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { prepareCommandSpawn } from '../src/core/exec.mjs';
 import { scanFilesForSecrets } from '../src/core/safety.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+function runNpmSync(args, { cwd = ROOT } = {}) {
+  const spec = prepareCommandSpawn('npm', args, { fallbackWinExt: '.cmd' });
+  const res = spawnSync(spec.command, spec.args, {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    ...spec.options,
+  });
+  if (res.error) throw res.error;
+  assert.equal(res.status, 0, res.stderr || res.stdout || `npm ${args.join(' ')} failed (${res.status})`);
+  return res.stdout;
+}
 
 test('package.json and LICENSE satisfy public MIT npmjs release metadata', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
@@ -17,7 +31,7 @@ test('package.json and LICENSE satisfy public MIT npmjs release metadata', () =>
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.engines?.node, '>=20.0.0');
   assert.equal(pkg.repository?.url, 'https://github.com/salveandtango/agear.git');
-  assert.equal(pkg.homepage, 'https://github.com/salveandtango/agear#readme');
+  assert.equal(pkg.homepage, 'https://agear.cc');
   assert.equal(pkg.bugs?.url, 'https://github.com/salveandtango/agear/issues');
   assert.equal(typeof pkg.description, 'string');
   assert.ok(pkg.description.length > 10);
@@ -83,7 +97,7 @@ test('README.md documents public npmjs installation, all CLI commands, and exclu
 });
 
 test('npm pack --dry-run --json includes only minimal runtime files and zero secrets or personal paths', () => {
-  const packRaw = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: ROOT, encoding: 'utf8' });
+  const packRaw = runNpmSync(['pack', '--dry-run', '--json'], { cwd: ROOT });
   const packInfo = JSON.parse(packRaw);
   const packEntry = Array.isArray(packInfo)
     ? (assert.equal(packInfo.length, 1), packInfo[0])
@@ -93,7 +107,9 @@ test('npm pack --dry-run --json includes only minimal runtime files and zero sec
   const packedFiles = packEntry.files;
   const packedPaths = packedFiles.map(f => f.path);
   for (const f of packedFiles) {
-    const expectedMode = f.path.startsWith('bin/') ? 0o755 : 0o644;
+    const expectedMode = process.platform === 'win32'
+      ? 0o644
+      : (f.path.startsWith('bin/') ? 0o755 : 0o644);
     assert.equal(f.mode, expectedMode, `packaged file ${f.path} should have mode ${expectedMode.toString(8)}, found ${f.mode?.toString?.(8)}`);
   }
   assert.ok(packedPaths.includes('package.json'));
@@ -135,7 +151,7 @@ test('packed agear tarball runs --version, --help, and builtin skill standalone 
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'agear-pack-smoke-')));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
 
-  const packRaw = execFileSync('npm', ['pack', '--pack-destination', tmp, '--json'], { cwd: ROOT, encoding: 'utf8' });
+  const packRaw = runNpmSync(['pack', '--pack-destination', tmp, '--json'], { cwd: ROOT });
   const packInfo = JSON.parse(packRaw);
   const packEntry = Array.isArray(packInfo)
     ? (assert.equal(packInfo.length, 1), packInfo[0])

@@ -8,9 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { runCli, runCliResult } from '../src/cli.mjs';
 import { loadConfig } from '../src/core/config.mjs';
 import { runGit } from '../src/core/git.mjs';
+import { resolveRealGit } from './_helpers/platform.mjs';
 
 const BIN_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agear.mjs');
-const REAL_GIT = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+const REAL_GIT = resolveRealGit();
 
 function makeMachineEnv(home, extra = {}) {
   return {
@@ -309,12 +310,16 @@ test('high-entropy sentinel values never leak across status, env, wide-permissio
     assert.doesNotMatch(combined, new RegExp(sentinelEnv), `Env sentinel leaked in: agear ${args.join(' ')}`);
   }
 
-  // Verify status -j reported wide permissions warning and dangling skill without modifying env-profiles.json
+  // Verify status -j reported wide permissions warning (on POSIX) and dangling skill without modifying env-profiles.json
   const stRes = runBin(['status', '--no-fetch', '-j'], env);
-  assert.match(stRes.stderr, /wider than 0600/);
   const stJson = JSON.parse(stRes.stdout);
   assert.equal(stJson.schema_version, 1);
-  assert.match(stJson.permissions_warning, /wider than 0600/);
+  if (process.platform !== 'win32') {
+    assert.match(stRes.stderr, /wider than 0600/);
+    assert.match(stJson.permissions_warning, /wider than 0600/);
+  } else {
+    assert.equal(stJson.permissions_warning, null);
+  }
   assert.equal(stJson.dangling_skills.length, 1);
   assert.equal(stJson.dangling_skills[0].skill_id, 'sec-skil');
   assert.ok(stJson.dangling_skills[0].candidates.includes('sec-skill'));
