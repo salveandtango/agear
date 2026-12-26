@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [0.2.0] - 2026-12-26
+
+### Added
+
+- **Canonical MCP config template sync (MVP v1)**: added per-server `<repo>/mcp/<id>.json` (`stdio` + `http`) non-invasively projected into Claude Code (`~/.claude.json`), Cursor (`~/.cursor/mcp.json`), and OpenCode (`~/.config/opencode/opencode.json`), with surgical JSON merge, `.agear.bak` backups, atomic writes, UTF-8 BOM support, JSONC comment skip protection, `mcp-modified` conflict guard, exit `3` secret scanning across env/headers/URLs/CLI args, GUI-safe absolute Node + `bin/agear.mjs run -p <profile>` wrapping preserving pure JSON-RPC `stdout`, host-specific `${VAR}`/`${env:VAR}`/`{env:VAR}` HTTP rewriting, read-only redacted `agear mcp import --dry-run`, `agear mcp list|add|remove|apply`, and `agear eject` protection for `ledger.mcp` (#40).
+- **Bidirectional skill migration (`agear project move`)**: added `agear project move [<project>] [<id...>] [--to-global]` to move skills losslessly between global (`skills/<id>`) and bound projects (`projects/<name>/skills/<id>`), atomically migrating directories, `upstreams.json` keys, and exclusive/shared `env-profiles.json` entries with per-item rollback, `PARTIAL_MOVE` (exit `2`), secret-scanned `--to-global` pre-harvest, interactive TTY searchable multi-select picker, fuzzy `Did you mean` suggestions, per-subcommand flag validation, `project mv` rename compatibility hint, and standard `schema_version: 1` JSON output (#42).
+- **Zero-write full-disk `doctor` inventory, metadata token budget & duplicate timestamps**: made uninitialized `npx @salveandtango/agear doctor` strictly zero-write (skipping update-check cache) while scanning all detected AI tool directories to report scattered skill counts, cross-tool duplicates, and estimated always-loaded global Skill frontmatter metadata tokens (`skillInventory`, `skillsTokenEstimate`, `top_heavy_skills`); added `local_mtime` / `global_mtime` / `global_mtime_source` (`git` vs `fs`) to `duplicateWorkspaceSkills` and non-blocking `shadowedGlobalSkills` hints across `doctor` and `status`; added automatic pre-harvest of bound project edits before write-mode `agear update` / `agear update --sync` and standard `skills-lock.json` / `.agents/.skill-lock.json` upstream inheritance for project imports and adoptions (#44).
+- **Zero-dependency fast cross-platform shell Tab completion**: added `agear completion <bash|zsh|fish|powershell> [-j]` plus a `<40ms` zero-subprocess `bin/agear.mjs __complete` fast bypass dynamically completing commands, subcommand flags, bound project names, global and project skill IDs (including `project move <p> [--to-global]`), upstreams, MCP servers, env profiles, and config keys across macOS, Linux, and Windows PowerShell 5.1/7 (#45).
+
 ## [0.1.6] - 2026-12-26
 
 ### Added
