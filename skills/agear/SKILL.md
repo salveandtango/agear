@@ -7,7 +7,7 @@ Use `agear` to inspect, sync, resolve, and run skills, host extensions, bound pr
 
 ## Core Contract
 
-- Pass `-j` (`--json`) on `agear` commands (`status`, `diff`, `sync`, `resolve`, `apply`, `add`, `update`, `list`, `search`, `remove`, `eject`, `env`, `config`, `doctor`, `upstream`) for `"schema_version": 1` payloads (`ok`, `code`, `next_actions`, `warnings`).
+- Pass `-j` (`--json`) on `agear` commands (`status`, `diff`, `sync`, `resolve`, `apply`, `add`, `update`, `list`, `search`, `remove`, `eject`, `mcp`, `env`, `config`, `doctor`, `upstream`) for `"schema_version": 1` payloads (`ok`, `code`, `next_actions`, `warnings`).
 - Act on semantic exit codes:
   - `0` — ok
   - `1` — error (or failed `doctor` check / `DIRECTORY_MERGE_REQUIRED`)
@@ -139,9 +139,20 @@ Rules:
 - Do **not** scan the filesystem proactively during ordinary conversation for duplicate skills.
 - Never run `agear project add .`, rename, or delete local skill files without the user's explicit consent (do not treat `duplicateWorkspaceSkills` as an auto-action).
 
-## Workflow 5 — Quick Command Reference
+## Workflow 5 — MCP Config Templates (`mcp/*.json`, v1)
+
+Manage canonical MCP server definitions under `<repo>/mcp/<id>.json` (`stdio` or `http`, one file per server) projected non-invasively into Claude Code (`~/.claude.json`), Cursor (`~/.cursor/mcp.json`), and OpenCode (`~/.config/opencode/opencode.json`).
+
+- Inspect status, conflicts (`mcp-modified`), `.jsonc` skips, and missing env variable names (never values): `agear mcp list -j`
+- Add a `stdio` server (wraps with absolute Node + `agear run -p mcp-<id> -- ...` so stdout stays pure for JSON-RPC) or an `http` server (rewrites `${VAR}` to `${VAR}` / `${env:VAR}` / `{env:VAR}`): `agear mcp add <id> --command <cmd> [--arg <a> ...] [--env VAR1,VAR2] -j` or `agear mcp add <id> --url <url> [--header 'Authorization=Bearer ${VAR}'] -j`
+- Preview existing host MCP configs read-only with redacted secret fields and suggested `${VAR}` names: `agear mcp import --dry-run -j` (full write import is not available in v1)
+- Remove safely (protects `mcp-modified` unless `--force`): `agear mcp remove <id> [--dry-run] [--force] -j`
+- `agear mcp add` and `agear mcp remove` are blocked in `read-only` mode (`READ_ONLY_MODE`, exit `2`). Plaintext secrets in `mcp/*.json` or `--env KEY=VAL` are blocked with exit `3` (`SECRET_DETECTED`). Locally modified host entries are protected until `agear mcp apply --force` or `agear apply --force-mcp`.
+
+## Workflow 6 — Quick Command Reference
 
 - **Inspect**: `agear status [--no-fetch] [-j]`, `agear diff [filter] [-j]`, `agear list [skills|extensions|projects] [query] [--issues] [-j]`, `agear search [skills|extensions|projects] <query> [-j]`, `agear doctor [--no-fetch] [-j]`, `agear path`
 - **Add / Update / Pin**: `agear add <github-url|owner/repo|"npx skills add ..."|local-dir|agear> [--project <name>] [--name <id>] [-j]`, `agear update [--check|--sync|--force] [id...] [-j]`, `agear upstream [list|import-lock|pin <id> [commit]|remove <id>] [-j]`
+- **MCP Templates**: `agear mcp [list|add|remove|apply|import --dry-run] [-j]`
 - **Tools & Projects**: `agear config set tools claude,codex,opencode,cursor,omp`, `agear project [list|add|bind|targets|import|rename|unbind|remove]`
 - **Removal & Offboarding**: `agear remove skill/<id> extension/<host>/<id> project/<project>[/<id>] env/<profile> [--dry-run] [-j]` (alias: `agear rm`) / `agear remove [skill] <id...> --keep-local [--dry-run] [-j]` / `agear remove project <proj>/<id...> --keep-local [--dry-run] [-j]` / `agear eject [--restore-copies] [--dry-run] [-j]` (alias: `agear unlink`) / `agear env remove <profile> [--dry-run] [-j]`

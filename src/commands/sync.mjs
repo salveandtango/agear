@@ -120,6 +120,22 @@ function autoStageResolvedTextConflicts(repoDir) {
   return staged;
 }
 
+function buildApplyConflictNextActions(applyConflicts, { readOnly = false } = {}) {
+  const nonMcp = applyConflicts.filter(c => !String(c.kind).startsWith('mcp-'));
+  const hasMcp = applyConflicts.some(c => String(c.kind).startsWith('mcp-'));
+  const actions = nonMcp.map(c => ({
+    command: readOnly ? `agear resolve ${c.id} repo` : `agear resolve ${c.id} local|repo|-`,
+    reason: readOnly ? `Use repo version for ${c.kind} conflict (read-only)` : `Resolve ${c.kind} conflict`,
+  }));
+  if (hasMcp) {
+    actions.push(
+      { command: 'agear mcp list', reason: 'Inspect locally modified MCP entries' },
+      { command: 'agear mcp apply --force', reason: 'Overwrite locally modified MCP entries if intended' },
+    );
+  }
+  return actions;
+}
+
 function serializeGitConflicts(conflicts) {
   return conflicts
     .filter(c => c.kind === 'git-merge')
@@ -680,7 +696,8 @@ export async function runSync(opts = {}) {
       const hasApplyActions = Boolean(
         applyResult?.skillActions?.length
         || applyResult?.hostActions?.length
-        || applyResult?.projectActions?.length,
+        || applyResult?.projectActions?.length
+        || applyResult?.mcpActions?.length,
       );
 
       logLines.push(pulledChanges
@@ -690,12 +707,22 @@ export async function runSync(opts = {}) {
         logLines.push('', applyResult.text);
       }
       if (!opts.json && hasApplyConflicts) {
+        const onlyMcpConflicts = applyConflicts.every(c => String(c.kind).startsWith('mcp-'));
+        const noticeLines = onlyMcpConflicts
+          ? [
+              'Locally modified MCP entries were preserved (not overwritten in read-only / --pull-only mode).',
+              `Run ${style.cmd('agear mcp list')} to inspect, or ${style.cmd('agear mcp apply --force')} to reset them to the repo template.`,
+            ]
+          : [
+              'Read-only / --pull-only sync does not write local changes back into the sync repo.',
+              `Run ${style.cmd('agear diff')} to inspect differences, or ${style.cmd('agear resolve <id> repo')} to use the repo version.`,
+              ...(applyConflicts.some(c => String(c.kind).startsWith('mcp-'))
+                ? [`For MCP entries, run ${style.cmd('agear mcp list')} or ${style.cmd('agear mcp apply --force')}.`]
+                : []),
+            ];
         logLines.push(
           '',
-          callout('Read-only conflict notice', [
-            'Read-only / --pull-only sync does not write local changes back into the sync repo.',
-            `Run ${style.cmd('agear diff')} to inspect differences, or ${style.cmd('agear resolve <id> repo')} to use the repo version.`,
-          ], 'warn', { width }),
+          callout('Read-only conflict notice', noticeLines, 'warn', { width }),
         );
       }
       if (!opts.json && dupText) {
@@ -722,9 +749,9 @@ export async function runSync(opts = {}) {
           {
             ok: !hasApplyConflicts,
             code: hasApplyConflicts ? 'CONFLICTS_FOUND' : 'OK',
-            warnings: duplicateWarnings,
+            warnings: [...duplicateWarnings, ...(applyResult?.mcpWarnings ?? [])],
             nextActions: hasApplyConflicts
-              ? applyConflicts.map(c => ({ command: `agear resolve ${c.id} repo`, reason: `Use repo version for ${c.kind} conflict (read-only)` }))
+              ? buildApplyConflictNextActions(applyConflicts, { readOnly: true })
               : [],
           },
         );
@@ -732,6 +759,7 @@ export async function runSync(opts = {}) {
           text: JSON.stringify(payload, null, 2),
           status: hasApplyConflicts ? 'conflicts' : 'synced',
           syncMode: 'read-only',
+          conflicts: applyConflicts,
           applyResult,
           duplicateWorkspaceSkills,
           exitCode,
@@ -742,6 +770,7 @@ export async function runSync(opts = {}) {
         text: logLines.join('\n'),
         status: hasApplyConflicts ? 'conflicts' : 'synced',
         syncMode: 'read-only',
+        conflicts: applyConflicts,
         applyResult,
         duplicateWorkspaceSkills,
         exitCode,
@@ -1129,7 +1158,7 @@ export async function runSync(opts = {}) {
     const applyConflicts = applyResult?.conflicts ?? [];
     const hasApplyConflicts = applyConflicts.length > 0;
     const exitCode = hasApplyConflicts ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
-    const allWarnings = [...upstreamErrors, ...duplicateWarnings];
+    const allWarnings = [...upstreamErrors, ...duplicateWarnings, ...(applyResult?.mcpWarnings ?? [])];
 
     if (!opts.json && dupText) {
       logLines.push('', dupText);
@@ -1159,13 +1188,14 @@ export async function runSync(opts = {}) {
           code: hasApplyConflicts ? 'CONFLICTS_FOUND' : 'OK',
           ...(allWarnings.length ? { warnings: allWarnings } : {}),
           nextActions: hasApplyConflicts
-            ? applyConflicts.map(c => ({ command: `agear resolve ${c.id} local|repo|-`, reason: `Resolve ${c.kind} conflict` }))
+            ? buildApplyConflictNextActions(applyConflicts, { readOnly: false })
             : [],
         },
       );
       return {
         text: JSON.stringify(payload, null, 2),
         status: hasApplyConflicts ? 'conflicts' : 'synced',
+        conflicts: applyConflicts,
         applyResult,
         duplicateWorkspaceSkills,
         exitCode,
@@ -1175,6 +1205,7 @@ export async function runSync(opts = {}) {
     return {
       text: logLines.join('\n'),
       status: hasApplyConflicts ? 'conflicts' : 'synced',
+      conflicts: applyConflicts,
       applyResult,
       adoptResult,
       deletedFromRepo,

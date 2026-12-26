@@ -136,8 +136,12 @@ const COMMAND_FLAG_CASES = {
     illegal: [['--dry-run'], ['--no-fetch'], ['--host', 'omp']],
   },
   apply: {
-    legal: ['--dry-run', '--host', 'omp', '--adopt', '--no-adopt', '--migrate-legacy', '--no-migrate-legacy', '--no-prune', '-j'],
+    legal: ['--dry-run', '--host', 'omp', '--adopt', '--no-adopt', '--migrate-legacy', '--no-migrate-legacy', '--no-prune', '--force-mcp', '-j'],
     illegal: [['--force'], ['--overwrite'], ['--no-push'], ['--no-fetch'], ['--delete-removed']],
+  },
+  mcp: {
+    legal: ['--command', 'npx', '--arg', '-y', '--url', 'https://example.com/mcp', '--header', 'Authorization=Bearer ${TOK}', '--env', 'TOK', '-p', 'mcp-demo', '--delivery', 'wrap', '--hosts', 'claude,cursor', '--no-apply', '--dry-run', '--force', '--overwrite', '-f', '-j'],
+    illegal: [['--no-fetch'], ['--no-push'], ['--keep-local'], ['--delete-removed']],
   },
   sync: {
     legal: ['-m', 'msg', '--no-push', '--no-apply', '--no-adopt-new', '--delete-removed', '--restore-removed', '--with-updates', '--abort', '--no-adopt', '--adopt', '--no-prune', '--migrate-legacy', '--no-migrate-legacy', '--continue', '--host', 'omp', '-j'],

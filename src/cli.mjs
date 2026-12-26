@@ -9,6 +9,7 @@ import { runImport } from './commands/import.mjs';
 import { runInit } from './commands/init.mjs';
 import { runDiff, runPath } from './commands/inspect.mjs';
 import { runList, runSearch } from './commands/list.mjs';
+import { runMcp } from './commands/mcp.mjs';
 import { runProject } from './commands/project.mjs';
 import { runRemove } from './commands/remove.mjs';
 import { runResolve } from './commands/resolve.mjs';
@@ -17,7 +18,8 @@ import { runSelfUpdate } from './commands/self-update.mjs';
 import { runStatus } from './commands/status.mjs';
 import { runSync } from './commands/sync.mjs';
 import { runAddSkill, runUpdateSkills, runUpstream } from './commands/update.mjs';
-import { loadConfig } from './core/config.mjs';
+import { loadApplied, loadConfig } from './core/config.mjs';
+import { collectConflicts } from './core/conflicts.mjs';
 import { AgearError, EXIT_CODES, jsonEnvelope } from './core/errors.mjs';
 import { checkGitInstalled } from './core/git.mjs';
 import { callout, renderAsciiBrandLines, section, stripAnsi, style } from './core/ui.mjs';
@@ -56,6 +58,7 @@ export function renderMainHelp() {
     row('list [scope] [query]', 'List or search skills, extensions & project skills (also: search / find)'),
     row('status', 'Show Git sync state, AI tools health, new/deleted skills & updates'),
     row('project [add|list|...]', 'Declare a project with one path (`project add .`) and manage its skills'),
+    row('mcp [list|add|remove|...]', 'Manage & project MCP server templates (Claude, Cursor, OpenCode)'),
     row('env [list|add|setup|set]', 'Declare & store local-only skill secrets (never committed to Git)'),
     row('run --skill <id> -- <cmd>', 'Run a command with skill secrets injected (prompts on TTY if missing)'),
     '',
@@ -522,15 +525,90 @@ Options:
 
   apply: `Usage: agear apply [options]
 
-Project repo skills & extensions onto this machine's configured targets and installed hosts.
+Project repo skills, extensions, bound projects, and MCP server templates onto this machine's configured targets and installed hosts.
 
 Options:
   --dry-run                 Preview actions without modifying local files or host registrations
   --host <host>             Limit extension projection to one host (omp|pi|dsh-tui|codex|opencode)
   --adopt                   Replace identical local skill directories with repo symlinks
-  --no-prune                Keep previously projected skills/extensions even if removed from repo
+  --no-prune                Keep previously projected skills/extensions/MCP entries even if removed from repo
+  --force-mcp               Overwrite locally modified managed MCP entries on host configs
   -j, --json                Output structured JSON (schema_version: 1)
   -h, --help                Show this help`,
+
+  mcp: `Usage: agear mcp <list|add|remove|apply|import> [args] [options]
+
+Manage canonical MCP server templates under <repo>/mcp/<id>.json (schema_version: 1) and
+project them non-invasively into Claude Code, Cursor, and OpenCode plain JSON configs.
+Real secret values stay local in ~/.config/agear/secrets.env (mode 0600, NEVER in Git).
+
+Subcommands:
+  list [-j]                       List repo MCP templates, host projection state & missing env names
+  add <id> [options]              Add a stdio or http MCP template (registers mcp-<id> env profile)
+  remove <id> [--dry-run] [-j]    Remove template, env profile & unmodified host entries
+  apply [--dry-run] [--force]     Project repo MCP templates onto local host configs
+  import --dry-run [-j]           Read-only scan of existing host MCP configs (redacts secrets)
+
+Run \`agear mcp <subcommand> -h\` for subcommand details.`,
+
+  'mcp list': `Usage: agear mcp list [-j|--json]
+
+Alias: agear mcp ls
+
+List canonical MCP server templates in <repo>/mcp/*.json along with host projection status
+(Claude Code, Cursor, OpenCode), conflict state (mcp-modified), and missing env variable names.`,
+
+  'mcp add': `Usage: agear mcp add <id> (--command <cmd> [--arg <a> ...] | --url <url> [--header 'K=V']) [options]
+
+Create <repo>/mcp/<id>.json, register env-<profile> variable names in env-profiles.json (never
+plaintext values), and project onto target hosts unless --no-apply is passed.
+Blocked in read-only sync mode (READ_ONLY_MODE, exit 2).
+
+Options:
+  --command <cmd>           Executable for stdio MCP server
+  --arg <value>             Argument for stdio command (repeatable; accepts leading '-')
+  --url <url>               Endpoint URL for http MCP server (supports \${VAR} placeholders)
+  --header <K=V>            HTTP header for http MCP server (repeatable; use \${VAR} for secrets)
+  --env <VAR1,VAR2>         Required env variable names (never KEY=value pairs; repeatable)
+  -p, --profile <name>      Custom env profile name (default: mcp-<id>)
+  --delivery <mode>         Secret delivery: wrap (default for stdio) or env-ref (required for http)
+  --hosts <list>            Target hosts: claude,cursor,opencode (comma-separated or repeatable)
+  --no-apply                Save template without projecting to local host configs yet
+  --dry-run                 Validate and preview template & host projections without writing files
+  -f, --force               Overwrite existing template and conflicting local host entry
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  'mcp remove': `Usage: agear mcp remove <id> [--dry-run] [--force] [-j]
+
+Alias: agear mcp rm <id>
+
+Remove <repo>/mcp/<id>.json, clean up its env-profiles.json mcp reference, and remove unmodified
+managed entries from Claude Code, Cursor, and OpenCode configs. Locally modified entries
+(mcp-modified) are protected unless --force is passed. Blocked in read-only sync mode.
+
+Options:
+  --dry-run                 Preview removals without modifying repo or host configs
+  -f, --force               Also remove locally modified MCP entries from host configs
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  'mcp apply': `Usage: agear mcp apply [--dry-run] [--force] [-j]
+
+Project <repo>/mcp/*.json templates onto Claude Code, Cursor, and OpenCode configs.
+Skips JSONC / commented files safely with a warning and protects mcp-modified entries unless --force.
+
+Options:
+  --dry-run                 Preview changes without modifying host configs
+  -f, --force               Overwrite locally modified or conflicting MCP entries
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  'mcp import': `Usage: agear mcp import --dry-run [-j]
+
+Read-only preview scanning local Claude Code, Cursor, and OpenCode MCP configs.
+Redacts secret-bearing fields and suggests \${VAR} placeholder names without ever printing plaintext
+secrets or writing to the repo or host configs. Full write import is planned for a future release.`,
 
   'remove env': `Usage: agear remove env <profile...> [--dry-run] [--force] [-j]
 
@@ -675,6 +753,8 @@ const HELP_ALIASES = {
   'project skill-dirs': 'project targets',
   'env ls': 'env list',
   'env rm': 'env unset',
+  'mcp ls': 'mcp list',
+  'mcp rm': 'mcp remove',
   setup: 'onboard',
   unlink: 'eject',
 };
@@ -711,7 +791,8 @@ const COMMAND_FLAG_KEYS = Object.freeze({
   status: ['noFetch', 'host', 'json'],
   diff: ['json'],
   path: ['json'],
-  apply: ['dryRun', 'host', 'adopt', 'noAdopt', 'migrateLegacy', 'noMigrateLegacy', 'noPrune', 'json'],
+  apply: ['dryRun', 'host', 'adopt', 'noAdopt', 'migrateLegacy', 'noMigrateLegacy', 'noPrune', 'forceMcp', 'json'],
+  mcp: ['command', 'args', 'url', 'headers', 'envVars', 'profiles', 'delivery', 'hosts', 'noApply', 'dryRun', 'overwrite', 'json'],
   sync: ['message', 'pullOnly', 'noPush', 'noApply', 'noPrune', 'noAdoptNew', 'deleteRemoved', 'restoreRemoved', 'withUpdates', 'adopt', 'noAdopt', 'migrateLegacy', 'noMigrateLegacy', 'continueMerge', 'abort', 'host', 'json'],
   resolve: ['json', 'dryRun', 'abort'],
   // `run` accepts -j only so the handler can emit its explicit "does not accept -j/--json" error.
@@ -812,6 +893,13 @@ const LONG_VALUE_FLAGS = new Set([
   '--name',
   '--ref',
   '--exclude',
+  '--command',
+  '--arg',
+  '--url',
+  '--header',
+  '--env',
+  '--delivery',
+  '--hosts',
 ]);
 
 const BOOLEAN_LONG_FLAGS = new Set([
@@ -845,6 +933,7 @@ const BOOLEAN_LONG_FLAGS = new Set([
   '--pull-only',
   '--no-agear-skill',
   '--no-prune',
+  '--force-mcp',
   '--migrate-legacy',
   '--no-migrate-legacy',
   '--continue',
@@ -868,6 +957,10 @@ function parseFlags(argv) {
     hasDoubleDash: false,
     afterDash: [],
     profiles: [],
+    args: [],
+    headers: [],
+    envVars: [],
+    hosts: [],
   };
   const takeValue = (flagName, idx) => {
     const val = argv[idx];
@@ -982,6 +1075,30 @@ function parseFlags(argv) {
       const next = valueFor(arg);
       flags.exclude = [...(flags.exclude ?? []), ...next.split(',').map(s => s.trim()).filter(Boolean)];
       mark(arg, 'exclude');
+    } else if (arg === '--command') {
+      flags.command = valueFor(arg);
+      mark(arg, 'command');
+    } else if (arg === '--arg') {
+      flags.args.push(valueFor(arg));
+      mark(arg, 'args');
+    } else if (arg === '--url') {
+      flags.url = valueFor(arg);
+      mark(arg, 'url');
+    } else if (arg === '--header') {
+      flags.headers.push(valueFor(arg));
+      mark(arg, 'headers');
+    } else if (arg === '--env') {
+      flags.envVars.push(valueFor(arg));
+      mark(arg, 'envVars');
+    } else if (arg === '--delivery') {
+      flags.delivery = valueFor(arg);
+      mark(arg, 'delivery');
+    } else if (arg === '--hosts') {
+      flags.hosts.push(valueFor(arg));
+      mark(arg, 'hosts');
+    } else if (arg === '--force-mcp') {
+      flags.forceMcp = true;
+      mark(arg, 'forceMcp');
     } else if (arg === '--check') {
       flags.check = true;
       mark(arg, 'check');
@@ -1131,7 +1248,7 @@ export async function runCliResult(argv, deps = {}) {
   }
   assertFlagsAllowed(command, usedOptions);
 
-  if (command !== 'doctor' && command !== 'self-update' && command !== 'tui' && command !== 'eject' && command !== 'unlink' && !checkGitInstalled(deps.env)) {
+  if (command !== 'doctor' && command !== 'self-update' && command !== 'tui' && command !== 'eject' && command !== 'unlink' && command !== 'run' && !checkGitInstalled(deps.env)) {
     throw new AgearError('git is required on PATH.');
   }
 
@@ -1246,6 +1363,24 @@ export async function runCliResult(argv, deps = {}) {
         secretsFile: deps.secretsFile,
       });
       return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'mcp':
+      res = runMcp(rest, {
+        command: flags.command,
+        args: flags.args,
+        url: flags.url,
+        headers: flags.headers,
+        envVars: flags.envVars,
+        profiles: flags.profiles,
+        delivery: flags.delivery,
+        hosts: flags.hosts,
+        noApply: flags.noApply,
+        dryRun: flags.dryRun,
+        overwrite: flags.overwrite,
+        json: flags.json,
+        usedOptions,
+        ...deps,
+      });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
     case 'env':
       res = await runEnv(rest, {
         json: flags.json,
@@ -1293,6 +1428,7 @@ export async function runCliResult(argv, deps = {}) {
         migrateLegacy: flags.migrateLegacy,
         noMigrateLegacy: flags.noMigrateLegacy,
         noPrune: flags.noPrune,
+        forceMcp: Boolean(flags.forceMcp),
         json: flags.json,
         ...deps,
       });
@@ -1328,6 +1464,7 @@ export async function runCliResult(argv, deps = {}) {
         && !flags.abort
         && !effectiveReadOnly
         && isInteractiveTerminal(deps)
+        && collectConflicts(loadConfig(), loadApplied()).length > 0
       ) {
         const io = deps.tuiIO ?? createTuiIO();
         const syncDeps = { ...(deps.syncDeps ?? {}) };

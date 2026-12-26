@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { expandHome, hostPaths, writeJsonAtomic } from '../core/config.mjs';
 import { isValidExtensionId } from '../core/safety.mjs';
 import {
@@ -17,9 +17,21 @@ export function isAvailable() {
 }
 
 function readOpenCodeConfig(configPath) {
-  const existing = readJsonOptional(configPath);
-  if (existing && typeof existing === 'object') return existing;
-  return { $schema: 'https://opencode.ai/config.json', plugins: [] };
+  if (!existsSync(configPath)) {
+    if (existsSync(join(dirname(configPath), 'opencode.jsonc'))) {
+      return null;
+    }
+    return { $schema: 'https://opencode.ai/config.json', plugins: [] };
+  }
+  let existing;
+  try {
+    const raw = readFileSync(configPath, 'utf8').replace(/^\uFEFF/u, '');
+    existing = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (existing && typeof existing === 'object' && !Array.isArray(existing)) return existing;
+  return null;
 }
 
 function resolvePluginEntry(entry, baseDir) {
@@ -35,6 +47,7 @@ export function inspect(repoDir, ledger) {
   const repoExts = discoverHostExtensions(repoDir, HOST);
   const byId = new Map(repoExts.map(e => [e.id, e]));
   const oc = readOpenCodeConfig(paths.opencodeConfig);
+  if (!oc) return [];
   const rawPlugins = Array.isArray(oc.plugins) ? oc.plugins : [];
   const entries = rawPlugins.map(e => resolvePluginEntry(e, paths.opencodeDir));
   const recordedHost = ledger.extensions?.[HOST] ?? {};
@@ -80,6 +93,16 @@ export function apply(repoDir, ledger, { dryRun = false, prune = true, onlyIds =
   let configChanged = false;
 
   const oc = readOpenCodeConfig(paths.opencodeConfig);
+  if (!oc) {
+    return {
+      host: HOST,
+      actions: [],
+      next,
+      needsReload: false,
+      reloadHint: 'Reopen OpenCode to load plugin changes.',
+      inspected: [],
+    };
+  }
   const plugins = Array.isArray(oc.plugins) ? [...oc.plugins] : [];
 
   for (const item of inspected) {

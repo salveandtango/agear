@@ -666,21 +666,27 @@ export function formatActionTag(action) {
     case 'relink-dir':
     case 'restore-copy':
     case 'keep-copy':
+    case 'add':
       return style.green(action);
     case 'updated':
     case 'refresh':
     case 'relink':
     case 'update':
+    case 'force-update':
     case 'unlink':
     case 'uninstall':
     case 'remove':
+    case 'prune':
     case 'clear-state':
     case 'skipped-adoptable':
     case 'skipped-legacy':
+    case 'skipped-jsonc':
     case 'stale-kept':
     case 'local-modified':
       return style.yellow(action);
     case 'conflict':
+    case 'mcp-modified':
+    case 'mcp-conflict':
       return style.red(action);
     default:
       return style.dim(action);

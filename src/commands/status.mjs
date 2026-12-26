@@ -44,6 +44,7 @@ import {
 } from '../core/workspace-skills.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { safeRealpath } from '../hosts/common.mjs';
+import { inspectMcp } from '../hosts/mcp.mjs';
 import { auditBoundProjects, discoverRepoProjects, inspectProjects } from '../hosts/projects.mjs';
 import { auditLocalSkills, discoverRepoSkillsAsync, inspectSkillsAsync, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 import { detectReadOnlyManagedEdits } from './sync.mjs';
@@ -90,6 +91,7 @@ export function pathToUnit(p) {
   if (parts[0] === 'skills' && parts[1]) return `skill/${parts[1]}`;
   if (parts[0] === 'extensions' && parts[1] && parts[2]) return `extension/${parts[1]}/${parts[2]}`;
   if (parts[0] === 'projects' && parts[1]) return `project/${parts[1]}`;
+  if (parts[0] === 'mcp' && parts[1]) return `mcp/${parts[1].replace(/\.json$/iu, '')}`;
   return String(p ?? '');
 }
 
@@ -241,6 +243,7 @@ export async function runStatus(opts = {}) {
   let duplicateWorkspaceSkills = [];
   let duplicateWarnings = [];
   let readOnlyModifiedFiles = [];
+  let mcpReport;
 
   try {
     branch = currentBranch(cfg.repoPath);
@@ -347,6 +350,15 @@ export async function runStatus(opts = {}) {
     }
     projectReports = inspectProjects(cfg.repoPath, cfg, ledger, { repoProjects, hashCache });
     projectAudit = auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache });
+    mcpReport = inspectMcp(cfg.repoPath, cfg, ledger, {
+      env: opts.env,
+      secretsFile: opts.secretsFile,
+      stderr: opts.stderr,
+      platform: opts.platform,
+      hostPaths: opts.mcpHostPaths,
+      wrapperNodePath: opts.wrapperNodePath,
+      wrapperBinPath: opts.wrapperBinPath,
+    });
     envProfiles = loadAllEnvProfiles(cfg.repoPath);
     onboarding = inspectOnboarding(cfg, cfg.repoPath, {
       env: opts.env,
@@ -567,6 +579,41 @@ export async function runStatus(opts = {}) {
     }
   }
 
+  const showMcp = mcpReport.servers.length > 0
+    || mcpReport.warnings.length > 0
+    || mcpReport.stale.length > 0
+    || mcpReport.invalidTemplates.length > 0;
+  if (showMcp) {
+    const mcpItems = Object.values(mcpReport.hosts).flatMap(hr => hr.items);
+    const mcpSynced = mcpItems.filter(i => i.status === 'synced').length;
+    const mcpPending = mcpItems.filter(i => ['needs-apply', 'needs-update'].includes(i.status)).length
+      + mcpReport.stale.filter(i => i.status === 'stale-removed').length;
+    const mcpConflictCount = mcpItems.filter(i => ['mcp-modified', 'mcp-conflict'].includes(i.status)).length
+      + mcpReport.stale.filter(i => i.status === 'stale-modified').length;
+    const mcpParts = [
+      style.white(`${mcpReport.servers.length} server(s)`),
+      style.ok(`${mcpSynced} synced`),
+      mcpPending ? style.yellow(`${mcpPending} pending`) : null,
+      mcpConflictCount ? style.red(`${mcpConflictCount} mcp-modified`) : null,
+    ].filter(Boolean).join(style.dim(', '));
+    lines.push(`  ${kv('MCP:', mcpParts)}`);
+    for (const w of mcpReport.warnings) {
+      lines.push(...wrapIndented(`    ${icon.warn()} `, style.yellow(w), { width, continuationIndent: '      ' }));
+    }
+    if (mcpReport.missingEnv.length > 0) {
+      const missingText = mcpReport.missingEnv.map(m => {
+        if (m.delivery === 'env-ref') {
+          const onlyInSecrets = m.inSecretsOnly?.length
+            ? `; in secrets.env only, export in host shell: ${m.inSecretsOnly.join(', ')}`
+            : '; export in host shell';
+          return `${m.id} (${m.missingKeys.join(', ')}${onlyInSecrets})`;
+        }
+        return `${m.id} (${m.missingKeys.join(', ')})`;
+      }).join(', ');
+      lines.push(...wrapIndented(`    ${icon.warn()} `, style.yellow(`Missing MCP env: ${missingText}`), { width, continuationIndent: '      ' }));
+    }
+  }
+
   const uniqueUntracked = uniqueUntrackedSkills(audit.untrackedSkills);
   if (uniqueUntracked.length || audit.invalidEntries.length) {
     lines.push('', section('Local skills audit:'));
@@ -691,10 +738,13 @@ export async function runStatus(opts = {}) {
   const projectHasLocalEdits = projectReports.some(pr => pr.items.some(i => i.status === 'local-modified'));
   const projectHasConflict = projectReports.some(pr => pr.items.some(i => i.status === 'unmanaged-conflict' || i.status === 'symlink-escape'));
   const skillHasConflict = skills.some(s => s.status === 'unmanaged-conflict');
-  const hasConflicts = merging || skillHasConflict || projectHasConflict;
+  const mcpHasConflicts = mcpReport.hasConflicts;
+  const nonMcpHasConflicts = merging || skillHasConflict || projectHasConflict;
+  const hasConflicts = nonMcpHasConflicts || mcpHasConflicts;
   const hasPendingProjectionApply = skills.some(s => ['needs-link', 'needs-copy-update', 'stale-removed'].includes(s.status))
     || Object.values(hostReports).some(list => list.some(i => ['needs-install', 'needs-relink', 'needs-refresh', 'stale-removed'].includes(i.status)))
-    || projectNeedsApply;
+    || projectNeedsApply
+    || mcpReport.hasPending;
 
   lines.push('');
   if (isReadOnly) {
@@ -705,6 +755,13 @@ export async function runStatus(opts = {}) {
     } else if (skillHasConflict || projectHasConflict) {
       lines.push(callout('Next — inspect unmanaged conflict(s) (read-only)', [
         `${style.dim('Manual:')}  ${style.cmd('agear diff')} ${style.dim('to inspect local differences, or')} ${style.cmd('agear resolve <id> repo')} ${style.dim('to use the repo version (read-only mode never writes local changes back to the repo).')}`,
+        ...(mcpHasConflicts
+          ? [`${style.dim('MCP:')}     ${style.cmd('agear mcp list')} ${style.dim('to inspect locally modified MCP entries, or')} ${style.cmd('agear mcp apply --force')} ${style.dim('to reset them to the repo template.')}`]
+          : []),
+      ], 'warn', { width }));
+    } else if (mcpHasConflicts) {
+      lines.push(callout('Next — inspect MCP conflict(s) (read-only)', [
+        `${style.dim('Manual:')}  ${style.cmd('agear mcp list')} ${style.dim('to inspect locally modified MCP entries, or')} ${style.cmd('agear mcp apply --force')} ${style.dim('to reset them to the repo template.')}`,
       ], 'warn', { width }));
     } else if (readOnlyModifiedFiles.length > 0) {
       lines.push(callout('Next — local edits in read-only mode', [
@@ -750,7 +807,14 @@ export async function runStatus(opts = {}) {
   } else if (skillHasConflict || projectHasConflict) {
     lines.push(callout('Next — resolve unmanaged conflict(s)', [
       `${style.dim('Manual:')}  ${style.cmd('agear resolve')} ${style.dim('or')} ${style.cmd('agear resolve <id> local | repo | <file>')} ${style.dim('(preview:')} ${style.cmd('agear apply --dry-run')}${style.dim(')')}`,
+      ...(mcpHasConflicts
+        ? [`${style.dim('MCP:')}     ${style.cmd('agear mcp list')} ${style.dim('or')} ${style.cmd('agear mcp apply --force')} ${style.dim('(or')} ${style.cmd('agear apply --force-mcp')}${style.dim(')')}`]
+        : []),
       aiPromptLine('Run agear resolve -j, merge the conflicting local and repo items, then run agear apply -j.'),
+    ], 'warn', { width }));
+  } else if (mcpHasConflicts) {
+    lines.push(callout('Next — resolve MCP conflict(s)', [
+      `${style.dim('Manual:')}  ${style.cmd('agear mcp list')} ${style.dim('to inspect locally modified MCP entries, or')} ${style.cmd('agear mcp apply --force')} ${style.dim('(or')} ${style.cmd('agear apply --force-mcp')}${style.dim(') to overwrite them.')}`,
     ], 'warn', { width }));
   } else if (deletedItems.length) {
     lines.push(callout('Next — confirm locally deleted skill(s)', [
@@ -788,16 +852,29 @@ export async function runStatus(opts = {}) {
 
   if (opts.json) {
     const detailedConflicts = hasConflicts
-      ? collectConflicts(cfg, ledger).map(c => ({
-          id: c.id,
-          kind: c.kind,
-          ...(c.file ? { file: c.file } : {}),
-          ...(c.project ? { project: c.project } : {}),
-          ...(c.itemId ? { itemId: c.itemId } : {}),
-          repoPath: c.repoPath,
-          localPaths: c.localPaths,
-          hasMarkers: Boolean(c.hasMarkers),
-        }))
+      ? [
+          ...(nonMcpHasConflicts
+            ? collectConflicts(cfg, ledger).map(c => ({
+                id: c.id,
+                kind: c.kind,
+                ...(c.file ? { file: c.file } : {}),
+                ...(c.project ? { project: c.project } : {}),
+                ...(c.itemId ? { itemId: c.itemId } : {}),
+                repoPath: c.repoPath,
+                localPaths: c.localPaths,
+                hasMarkers: Boolean(c.hasMarkers),
+              }))
+            : []),
+          ...(mcpReport.conflicts ?? []).map(c => ({
+            id: c.id,
+            kind: c.kind,
+            host: c.host,
+            itemId: c.itemId,
+            filePath: c.filePath,
+            localPaths: c.localPaths,
+            hint: c.hint,
+          })),
+        ]
       : [];
     const readOnlyDirtyWarning = cfg.syncMode === 'read-only' && readOnlyModifiedFiles.length > 0
       ? `Local edits in ${readOnlyModifiedFiles.length} managed file(s) are not pushed in read-only mode.`
@@ -806,6 +883,7 @@ export async function runStatus(opts = {}) {
       ...(fetchError ? [`Could not fetch remote: ${fetchError}`] : []),
       ...(secretPermissions.warning ? [secretPermissions.warning] : []),
       ...(readOnlyDirtyWarning ? [readOnlyDirtyWarning] : []),
+      ...mcpReport.warnings,
       ...duplicateWarnings,
     ];
     const nextActions = [];
@@ -814,6 +892,17 @@ export async function runStatus(opts = {}) {
         nextActions.push({ command: 'agear sync --abort', reason: 'Abort paused merge in read-only mode' });
       } else if (skillHasConflict || projectHasConflict) {
         nextActions.push({ command: 'agear diff', reason: 'Inspect unmanaged local conflicts in read-only mode' });
+        if (mcpHasConflicts) {
+          nextActions.push(
+            { command: 'agear mcp list', reason: 'Inspect locally modified MCP entries' },
+            { command: 'agear mcp apply --force', reason: 'Reset locally modified MCP entries to repo templates' },
+          );
+        }
+      } else if (mcpHasConflicts) {
+        nextActions.push(
+          { command: 'agear mcp list', reason: 'Inspect locally modified MCP entries' },
+          { command: 'agear mcp apply --force', reason: 'Reset locally modified MCP entries to repo templates' },
+        );
       } else if (readOnlyModifiedFiles.length > 0) {
         nextActions.push({ command: 'agear diff', reason: 'Inspect local edits in managed files (not pushed in read-only mode)' });
       } else if (syncCounts.ahead > 0 && syncCounts.behind > 0) {
@@ -836,7 +925,15 @@ export async function runStatus(opts = {}) {
         nextActions.push({ command: 'agear apply', reason: 'Project repo assets locally (read-only)' });
       }
     } else if (hasConflicts) {
-      nextActions.push({ command: 'agear resolve', reason: 'Inspect or resolve active conflicts' });
+      if (nonMcpHasConflicts) {
+        nextActions.push({ command: 'agear resolve', reason: 'Inspect or resolve active conflicts' });
+      }
+      if (mcpHasConflicts) {
+        nextActions.push(
+          { command: 'agear mcp list', reason: 'Inspect locally modified MCP entries' },
+          { command: 'agear mcp apply --force', reason: 'Overwrite locally modified MCP entries if intended' },
+        );
+      }
     } else if (deletedItems.length) {
       nextActions.push(
         { command: 'agear sync --delete-removed', reason: `Remove ${deletedItems.length} locally deleted skill(s) from repo` },
@@ -911,6 +1008,27 @@ export async function runStatus(opts = {}) {
           owner_guidance: m.owner_guidance,
         })),
         missingCompanionSkill: Boolean(onboarding.missingCompanionSkill),
+        mcp: {
+          servers: mcpReport.servers.map(s => ({
+            id: s.id,
+            transport: s.transport,
+            enabled: s.enabled,
+            env: s.env,
+            secretDelivery: s.secretDelivery,
+            ...(s.envProfile ? { envProfile: s.envProfile } : {}),
+            file: s.repoRel,
+          })),
+          hosts: Object.fromEntries(
+            Object.entries(mcpReport.hosts).map(([h, r]) => [
+              h,
+              r.items.map(i => ({ id: i.id, status: i.status, ...(i.deliveryMode ? { deliveryMode: i.deliveryMode } : {}) })),
+            ]),
+          ),
+          stale: mcpReport.stale,
+          warnings: mcpReport.warnings,
+          missingEnv: mcpReport.missingEnv,
+          invalidTemplates: mcpReport.invalidTemplates,
+        },
       },
       {
         ok: !hasConflicts,

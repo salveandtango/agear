@@ -429,6 +429,13 @@ export function runEject(opts = {}) {
       'Host extension ledger entries were cleared from v2-applied.json; host registrations were left untouched.',
     );
   }
+  const hasRecordedMcp = Object.values(ledger.mcp ?? {})
+    .some(m => m && typeof m === 'object' && Object.keys(m).length > 0);
+  if (hasRecordedMcp) {
+    warnings.push(
+      'Host MCP config entries were left untouched (ledger entries cleared from v2-applied.json); wrapped stdio MCP servers still depend on the agear CLI and env-profiles.json.',
+    );
+  }
 
   const lines = [];
   const nothingToDo = actions.length === 0 && !hasAppliedFile;
@@ -481,11 +488,15 @@ export function runEject(opts = {}) {
     : [
         `Your local skills are now independent folders and Agear's local state ledger has been cleared.`,
         ...(repoExists
-          ? [hasRecordedExtensions
-              ? `Host extensions may still reference ${style.path(join(repoPath, 'extensions'))}; unregister them from your AI hosts before deleting ${style.path(repoPath)}.`
-              : `To delete the preserved sync repository manually: ${style.cmd(`rm -rf "${repoPath}"`)}`]
+          ? [hasRecordedMcp
+              ? `Host MCP configs still contain agear-managed entries; run ${style.cmd('agear mcp remove <id>')} (or unwrap \`agear run\` commands in your host MCP JSON files) before deleting ${style.path(repoPath)}.`
+              : hasRecordedExtensions
+                ? `Host extensions may still reference ${style.path(join(repoPath, 'extensions'))}; unregister them from your AI hosts before deleting ${style.path(repoPath)}.`
+                : `To delete the preserved sync repository manually: ${style.cmd(`rm -rf "${repoPath}"`)}`]
           : []),
-        `To uninstall the CLI: ${style.cmd('npm uninstall -g @salveandtango/agear')}`,
+        hasRecordedMcp
+          ? `Before uninstalling ${style.cmd('@salveandtango/agear')}, remove or unwrap any \`agear run\` stdio MCP entries in your host configs so they keep starting.`
+          : `To uninstall the CLI: ${style.cmd('npm uninstall -g @salveandtango/agear')}`,
         `If you run ${style.cmd('agear sync')} again later, identical folders are re-linked safely and local edits are protected.`,
       ];
   lines.push('', callout('Next steps', nextSteps, 'info'));

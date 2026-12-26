@@ -18,6 +18,7 @@ const VALUE_FLAGS = new Set([
   '-m', '--message', '--path', '-b', '--branch', '--host', '--project',
   '--skill-dirs', '--targets', '-p', '--profile', '-s', '--skill',
   '-a', '--agent', '--subpath', '--name', '--ref', '--exclude',
+  '--command', '--arg', '--url', '--header', '--env', '--delivery', '--hosts',
 ]);
 
 function isTruthyEnvFlag(value) {
