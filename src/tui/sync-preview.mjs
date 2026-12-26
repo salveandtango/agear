@@ -114,6 +114,32 @@ export function buildSyncPreviewPlan(preview, context = {}) {
   const conflictFiles = Array.isArray(context.conflicts) ? context.conflicts : [];
   const totalConflicts = Number(context.totalConflicts ?? 0);
   const remoteName = preview.remoteName || 'origin';
+  const isReadOnly = context.syncMode === 'read-only';
+
+  if (isReadOnly) {
+    const willDo = [
+      preview.hasRemote
+        ? `Fetch and fast-forward from ${remoteName}, then apply projections locally (read-only)`
+        : 'Apply local projections only (read-only; no Git remote configured)',
+    ];
+    const notices = ['read-only: pull + apply only — no adopt, commit, harvest, update, or push.'];
+    if (preview.localChangeUnits.length > 0 || preview.projectLocalEdits.length > 0) {
+      notices.push('Local edits in managed files are present; sync will stop without overwriting them.');
+    }
+    return {
+      actionable: true,
+      title: 'Confirm Read-Only Sync (pull + apply only)',
+      willDo,
+      notices,
+      previewText: preview.hasDiff
+        ? preview.diffPreviewText
+        : 'No uncommitted workspace or bound-project changes.',
+      confirmLabel: 'Pull & apply (read-only)',
+      cancelLabel: 'Cancel (back to dashboard)',
+      noChangesText: '',
+      includeUpstreamUpdates: false,
+    };
+  }
 
   const willDo = [];
   if (preview.deletedItems.length) {

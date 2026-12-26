@@ -233,6 +233,7 @@ export function computeRecommendation(state) {
       headline: 'Workspace is not set up on this machine yet.',
     };
   }
+  const isReadOnly = state.cfg?.syncMode === 'read-only';
   if (state.merging) {
     return {
       action: 'conflicts',
@@ -253,6 +254,33 @@ export function computeRecommendation(state) {
       mode: 'read-only',
       tone: 'warn',
       headline: `${state.totalConflicts} local conflict(s) are protected and need review.`,
+    };
+  }
+  if (isReadOnly) {
+    if (state.localDirty.length > 0 || state.counts.projectLocalModified > 0) {
+      const count = state.localUnits.length + state.counts.projectLocalModified;
+      return {
+        action: 'diff',
+        label: `Inspect ${count} local edit(s) (read-only)`,
+        badge: 'read-only',
+        badgeTone: 'warn',
+        description: 'Read-only mode never pushes local edits. Inspect diffs or save your edits elsewhere.',
+        safetyNote: 'Read-only preview — will NOT overwrite or push local edits.',
+        mode: 'read-only',
+        tone: 'warn',
+        headline: 'Local edits exist in managed files, which are not pushed in read-only mode.',
+      };
+    }
+    return {
+      action: 'sync',
+      label: 'Pull & apply remote changes (read-only)',
+      description: 'Fetch remote updates and apply projections locally without adopting, committing, or pushing.',
+      safetyNote: 'read-only: pull + apply only. Local edits are never overwritten or pushed.',
+      mode: 'confirm',
+      tone: state.hasPendingApply ? 'info' : 'ok',
+      headline: state.hasPendingApply
+        ? 'Pending projections are ready to apply (read-only mode).'
+        : 'Read-only mode: pull and apply remote changes only.',
     };
   }
   if (state.hasPendingSync) {
@@ -427,6 +455,7 @@ export function renderDashboardHeader(state, version, opts = {}) {
   const repoMeta = state.remoteUrl
     ? `(${state.branch})`
     : `(${state.branch} · local-only)`;
+  const modeBadge = state.cfg?.syncMode === 'read-only' ? `  ${t.warn('read-only')}` : '';
 
   const projCountLabel = state.counts.totalProjectSkills > 0
     ? `${state.counts.boundProjects} (${state.counts.totalProjectSkills} ${plural(state.counts.totalProjectSkills, 'skill')})`
@@ -509,7 +538,7 @@ export function renderDashboardHeader(state, version, opts = {}) {
   return [
     ...brandLines,
     '',
-    row('Repo', `${repoName}  ${t.muted(repoMeta)}`),
+    row('Repo', `${repoName}  ${t.muted(repoMeta)}${modeBadge}`),
     row('Overview', overview),
     row('Status', statusValue),
     ...(updateLine ? [updateLine] : []),
@@ -583,8 +612,12 @@ export function buildDashboardMenuItems(state) {
       label: 'Sync',
       ...(syncBadgeCount ? badgeIf(syncBadgeCount, syncBadgeText, 'warn') : {}),
       mode: 'confirm',
-      description: 'Preview the code diff plus adoptions, deletions, and upstream updates, then confirm once to commit, push, and apply.',
-      safetyNote: 'Shows one complete preview and asks once before modifying or pushing.',
+      description: state.cfg?.syncMode === 'read-only'
+        ? 'read-only: fetch remote changes and apply projections only; never adopt, commit, or push.'
+        : 'Preview the code diff plus adoptions, deletions, and upstream updates, then confirm once to commit, push, and apply.',
+      safetyNote: state.cfg?.syncMode === 'read-only'
+        ? 'read-only: pull + apply only. Refuses to overwrite local edits.'
+        : 'Shows one complete preview and asks once before modifying or pushing.',
     },
     {
       value: 'browse',

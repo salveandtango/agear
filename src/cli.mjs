@@ -116,6 +116,7 @@ Fresh workspaces install the bundled \`agear\` companion skill by default (pass 
 Options:
   --path <dir>              Custom local Git workspace directory
   -b, --branch <name>       Branch name (default: main)
+  --read-only               Save this machine in read-only sync mode (pull + apply only)
   --no-apply                Skip automatic local apply after cloning
   --no-agear-skill          Skip auto-installing the built-in agear companion skill
   -j, --json                Output structured JSON (schema_version: 1)
@@ -491,6 +492,7 @@ Use \`agear status --no-fetch\` (or the interactive TUI sync preview) to inspect
 
 Options:
   -m, --message <msg>       Custom commit message
+  --pull-only               Fetch and apply remote changes only; no adopt, commit, or push (one-shot)
   --no-push                 Commit and merge locally without pushing
   --no-apply                Skip local apply after syncing
   --no-adopt-new            Do not adopt new local skills found in managed dirs
@@ -691,7 +693,7 @@ const COMMAND_CANONICAL = Object.freeze({
 const COMMAND_FLAG_KEYS = Object.freeze({
   tui: ['noAgearSkill'],
   onboard: ['noAgearSkill'],
-  init: ['path', 'branch', 'noApply', 'noAgearSkill', 'json'],
+  init: ['path', 'branch', 'readOnly', 'noApply', 'noAgearSkill', 'json'],
   import: ['overwrite', 'link', 'project', 'json'],
   // Keep harmless pasted-npx passthrough flags accepted for unquoted `agear add npx skills add ...` commands.
   add: ['subpath', 'name', 'skill', 'project', 'ref', 'branch', 'exclude', 'noApply', 'host', 'json', 'agent', 'global', 'all', 'copy'],
@@ -709,7 +711,7 @@ const COMMAND_FLAG_KEYS = Object.freeze({
   diff: ['json'],
   path: ['json'],
   apply: ['dryRun', 'host', 'adopt', 'noAdopt', 'migrateLegacy', 'noMigrateLegacy', 'noPrune', 'json'],
-  sync: ['message', 'noPush', 'noApply', 'noPrune', 'noAdoptNew', 'deleteRemoved', 'restoreRemoved', 'withUpdates', 'adopt', 'noAdopt', 'migrateLegacy', 'noMigrateLegacy', 'continueMerge', 'abort', 'host', 'json'],
+  sync: ['message', 'pullOnly', 'noPush', 'noApply', 'noPrune', 'noAdoptNew', 'deleteRemoved', 'restoreRemoved', 'withUpdates', 'adopt', 'noAdopt', 'migrateLegacy', 'noMigrateLegacy', 'continueMerge', 'abort', 'host', 'json'],
   resolve: ['json', 'dryRun', 'abort'],
   // `run` accepts -j only so the handler can emit its explicit "does not accept -j/--json" error.
   run: ['profiles', 'skill', 'json'],
@@ -752,6 +754,22 @@ function assertFlagsAllowed(command, usedOptions) {
       throw new AgearError(
         `Unknown option: ${opt.token} (option does not accept a value). Run \`agear ${canonical} --help\` to see supported options.`,
         { exitCode: EXIT_CODES.ERROR, code: 'INVALID_OPTION_VALUE' },
+      );
+    }
+  }
+  if (canonical === 'sync' && usedOptions.some(opt => opt.key === 'pullOnly')) {
+    const writeOnlyKeys = new Set(['message', 'withUpdates', 'deleteRemoved', 'restoreRemoved', 'noPush']);
+    const conflicting = usedOptions.filter(opt => writeOnlyKeys.has(opt.key)).map(opt => opt.token);
+    if (conflicting.length > 0) {
+      throw new AgearError(
+        `Option(s) not allowed with --pull-only: ${conflicting.join(', ')}. \`agear sync --pull-only\` only fetches and applies remote changes (no adopt, commit, update, delete, or push).`,
+        {
+          exitCode: EXIT_CODES.ERROR,
+          code: 'UNSUPPORTED_OPTION',
+          nextActions: [
+            { command: 'agear sync --pull-only', reason: 'Fetch and apply remote changes only' },
+          ],
+        },
       );
     }
   }
@@ -822,6 +840,8 @@ const BOOLEAN_LONG_FLAGS = new Set([
   '--no-fetch',
   '--no-push',
   '--no-apply',
+  '--read-only',
+  '--pull-only',
   '--no-agear-skill',
   '--no-prune',
   '--migrate-legacy',
@@ -1009,6 +1029,12 @@ function parseFlags(argv) {
     } else if (arg === '--no-apply') {
       flags.noApply = true;
       mark(arg, 'noApply');
+    } else if (arg === '--read-only') {
+      flags.readOnly = true;
+      mark(arg, 'readOnly');
+    } else if (arg === '--pull-only') {
+      flags.pullOnly = true;
+      mark(arg, 'pullOnly');
     } else if (arg === '--no-agear-skill') {
       flags.noAgearSkill = true;
       mark(arg, 'noAgearSkill');
@@ -1122,6 +1148,7 @@ export async function runCliResult(argv, deps = {}) {
         remoteUrl: rest[0],
         path: flags.path,
         branch: flags.branch,
+        readOnly: Boolean(flags.readOnly),
         noApply: flags.noApply,
         noAgearSkill: flags.noAgearSkill,
         ...deps,
@@ -1272,6 +1299,7 @@ export async function runCliResult(argv, deps = {}) {
     case 'sync':
       res = await runSync({
         message: flags.message,
+        pullOnly: Boolean(flags.pullOnly),
         noPush: flags.noPush,
         noApply: flags.noApply,
         noPrune: flags.noPrune,

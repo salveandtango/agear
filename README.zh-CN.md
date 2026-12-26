@@ -121,10 +121,10 @@ agear sync                    # 纳入、确认、同步并应用
 | 命令 | 作用 |
 | --- | --- |
 | `agear` / `agear tui` | 打开交互式 TUI 控制面板 |
-| `agear init [owner/repo \| git-url] [--no-agear-skill]` | 初始化或克隆同步仓库，识别本机 AI 工具，并在全新初始化时安装内置 `agear` 技能 |
-| `agear status [-j]` | 预览 Git 状态、待纳入技能、本地删除、绑定项目与上游更新 |
+| `agear init [owner/repo \| git-url] [--read-only] [--no-agear-skill]` | 初始化或克隆同步仓库，识别本机 AI 工具，可选保存 `read-only` 只读模式，并在全新初始化时安装内置 `agear` 技能 |
+| `agear status [-j]` | 预览 Git 状态、同步模式（`read-only`）、待纳入技能、本地删除、绑定项目、工作区同名技能提醒与上游更新 |
 | `agear diff [filter]` | 查看工作区与绑定项目的统一 diff |
-| `agear sync` | 自动纳入、回采、扫描密钥、提交、合并、推送，并在本机应用 |
+| `agear sync [--pull-only]` | 自动纳入、回采、扫描密钥、提交、合并、推送并在本机应用（传入 `--pull-only` 仅执行一次性拉取与应用） |
 | `agear apply [--dry-run]` | 把仓库中的技能、扩展与项目重新链接到本机 |
 | `agear resolve [<id> [local\|repo\|<file>\|-]]` | 在 TTY 下不带参数运行时打开交互式冲突解决器；传入 `<id>` 或 `-j` 则以非交互方式查看并解决冲突 |
 | `agear add <url \| owner/repo \| path \| agear>` | 从 Git、`npx skills add ...` 命令或本地目录添加技能；或安装内置 companion skill |
@@ -138,13 +138,29 @@ agear sync                    # 纳入、确认、同步并应用
 | `agear upstream [list\|import-lock\|pin\|remove]` | 查看或管理已追踪的上游来源 |
 | `agear env [list\|add\|check\|setup\|set\|unset\|remove]` | 声明、检查并存储本机密钥变量 |
 | `agear run -p <profile> -- <cmd>` | 按 profile 注入环境变量后执行命令 |
-| `agear config [list\|get\|set]` | 配置工具目标、宿主、远端与忽略技能 |
+| `agear config [list\|get\|set]` | 配置工具目标、宿主、远端、`syncMode` 与忽略技能 |
 | `agear path` | 输出同步工作区目录路径 |
 | `agear doctor [--no-fetch]` | 诊断 Node.js、Git/`gh`、目标目录、绑定项目与凭证 |
 | `agear self-update [--check]` | 检查或安装最新 CLI（别名：`agear upgrade`） |
 | `agear onboard` | 重新运行两步引导（别名：`agear setup`） |
 
 各命令的参数与示例可用 `agear <command> --help` 查看。
+
+### 只读同步与协作者共享
+
+对于只需拉取共享仓库更新的机器或协作者，可以把本机 `syncMode` 设为 `read-only`（仅保存在本机 `v2-config.json`，永不进 Git）：
+
+```sh
+agear init <owner/repo> --read-only     # 直接以只读模式克隆（不写入仓库）
+agear config set syncMode read-only     # 将当前机器切换为只读模式
+agear config set syncMode read-write    # 切回正常读写同步
+agear sync --pull-only                  # 一次性只读拉取并应用（不修改已保存的 syncMode）
+```
+
+- 在 `read-only` 模式或传入 `--pull-only` 时，`agear sync` 仅执行 fetch、干净基线的 fast-forward 对齐和本地应用：不 adopt、不 commit、不 push、不更新上游、不删除技能；若受管文件存在本机修改，则以退出码 `2`（`READ_ONLY_LOCAL_CHANGES`）跳过且绝不覆盖。
+- `--pull-only` 与写操作专属参数（`-m/--message`、`--with-updates`、`--delete-removed`、`--restore-removed`、`--no-push`）组合时会报 `UNSUPPORTED_OPTION`。
+- 遇到远端错误绝不删本地文件：分支保护拒推（`PUSH_PROTECTED`）、推送 403（`PUSH_FORBIDDEN`）、拉取 401（`REMOTE_AUTH_FAILED`）、拉取 403（`REMOTE_ACCESS_DENIED`）、拉取 404（`REMOTE_NOT_FOUND`）及断网/超时都会保留本地提交且绝不移除本机受管技能。账号权限边界始终留在你的 Git 托管平台上。
+- 未绑定工作区同名技能提醒：运行 `agear status`、`agear doctor`、`agear sync` 时，若当前目录存在未绑定到 Agear 且与全局同名的 Skill（扫描 `.agents/skills`、`.claude/skills`、`.cursor/skills`、`.opencode/skills`），会以只读方式提醒并计算原始字节 SHA-256（`-j` 输出中的 `duplicateWorkspaceSkills` 与 `warnings`，绝不放进 `next_actions`，也不改变原有退出码）。
 
 ## 支持的工具
 

@@ -121,10 +121,10 @@ Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](h
 | Command | Purpose |
 | --- | --- |
 | `agear` / `agear tui` | Open the interactive TUI dashboard |
-| `agear init [owner/repo \| git-url] [--no-agear-skill]` | Initialize or clone the sync repo, detect AI tools, and install the built-in `agear` skill on fresh init |
-| `agear status [-j]` | Preview Git state, pending adoptions, deletions, bindings, and upstream updates |
+| `agear init [owner/repo \| git-url] [--read-only] [--no-agear-skill]` | Initialize or clone the sync repo, detect AI tools, optionally save `read-only` mode, and install the built-in `agear` skill on fresh init |
+| `agear status [-j]` | Preview Git state, sync mode (`read-only`), pending adoptions, deletions, bindings, duplicate workspace skills, and upstream updates |
 | `agear diff [filter]` | Show unified diffs for workspace and bound-project changes |
-| `agear sync` | Adopt, harvest, scan for secrets, commit, merge, push, and apply |
+| `agear sync [--pull-only]` | Adopt, harvest, scan for secrets, commit, merge, push, and apply (or one-shot pull + apply only with `--pull-only`) |
 | `agear apply [--dry-run]` | Re-link repo skills, extensions, and projects onto this machine |
 | `agear resolve [<id> [local\|repo\|<file>\|-]]` | Open the interactive conflict resolver (no args in TTY), or inspect/resolve a specific conflict non-interactively / with `-j` |
 | `agear add <url \| owner/repo \| path \| agear>` | Add skills from Git, pasted `npx skills add ...` commands, or local folders; install the companion skill |
@@ -138,7 +138,7 @@ Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](h
 | `agear upstream [list\|import-lock\|pin\|remove]` | Inspect or manage tracked upstream sources |
 | `agear env [list\|add\|check\|setup\|set\|unset\|remove]` | Declare, check, and store local secret variables |
 | `agear run -p <profile> -- <cmd>` | Run a command with scoped environment injection |
-| `agear config [list\|get\|set]` | Configure tool targets, hosts, remote, and ignored skills |
+| `agear config [list\|get\|set]` | Configure tool targets, hosts, remote, `syncMode`, and ignored skills |
 | `agear path` | Print the sync workspace directory path |
 | `agear doctor [--no-fetch]` | Diagnose Node.js, Git/`gh`, targets, projects, and credentials |
 | `agear self-update [--check]` | Check for or install the latest CLI (alias: `agear upgrade`) |
@@ -149,6 +149,22 @@ Run `agear <command> --help` for flags and examples.
 `agear sync` has no `--dry-run` by design: it adopts, commits, fetches/merges, pushes, and applies changes. Running `agear sync --dry-run` exits with status 1 and prints guidance. Use `agear status --no-fetch` (or the TUI sync preview) to inspect pending changes, or `agear apply --dry-run` for a read-only projection preview. Commands reject unknown or unsupported flags with an error instead of ignoring them.
 
 **Automatic update checks:** When installed from npm and run in an interactive terminal, `agear` checks npm in the background at most once every 24 hours (cached in `~/.local/state/agear/update-check.json`) without blocking startup. If a newer version is available, it prints a one-line notice on `stderr` (or in the TUI header). `agear` skips these checks in non-TTY/piped execution, CI (`CI=1`/`true`), `-j`/`--json`, `run`, `path`, `self-update`, `--help`/`--version`, and local Git checkouts. Set `AGEAR_NO_UPDATE_CHECK=1` to opt out.
+
+### Read-only sync & collaborator sharing
+
+For teammates or secondary machines that should only receive updates from a shared repo, set the machine-local `syncMode` (saved in `v2-config.json`, never committed):
+
+```sh
+agear init <owner/repo> --read-only     # clone in read-only mode (no repo writes)
+agear config set syncMode read-only     # switch this machine later
+agear config set syncMode read-write    # switch back to normal sync
+agear sync --pull-only                  # one-shot pull + apply without changing syncMode
+```
+
+- In `read-only` mode (or with `--pull-only`), `agear sync` fetches, aligns a clean baseline via fast-forward, and applies projections only — it never adopts, commits, updates upstreams, deletes removed skills, or pushes. Local edits in managed files stop sync with exit `2` (`READ_ONLY_LOCAL_CHANGES`) without overwriting anything.
+- `--pull-only` rejects write-only flags (`-m/--message`, `--with-updates`, `--delete-removed`, `--restore-removed`, `--no-push`) with `UNSUPPORTED_OPTION`.
+- Remote errors stay non-destructive: branch protection (`PUSH_PROTECTED`), push 403 (`PUSH_FORBIDDEN`), fetch 401 (`REMOTE_AUTH_FAILED`), fetch 403 (`REMOTE_ACCESS_DENIED`), fetch 404 (`REMOTE_NOT_FOUND`), and network timeouts keep local commits and never remove local skills. Repository permissions stay on your Git host.
+- Unbound workspace check: `agear status`, `agear doctor`, and `agear sync` warn (read-only, without changing exit codes) if the current directory contains `.agents/skills`, `.claude/skills`, `.cursor/skills`, or `.opencode/skills` entries with the same ID as a global skill (`duplicateWorkspaceSkills` in `-j` output, never added to `next_actions`).
 
 ## Supported tools
 

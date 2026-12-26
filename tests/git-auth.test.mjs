@@ -600,8 +600,12 @@ test('Git auth failures surface copy-pasteable gh auth login / SSH remediation h
   await assert.rejects(
     () => runCli(['sync']),
     err => {
-      assert.match(err.message, /Authentication failed/);
-      assert.match(err.message, /Run `gh auth login`/);
+      assert.equal(err.exitCode, 2);
+      assert.equal(err.code, 'REMOTE_AUTH_FAILED');
+      assert.match(err.message, /Git authentication failed while contacting/);
+      assert.match(err.message, /Local skills were not changed/);
+      assert.match(err.message, /gh auth status/);
+      assert.match(err.details?.stderr || '', /Authentication failed/);
       return true;
     }
   );

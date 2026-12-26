@@ -7,9 +7,11 @@ import {
   knownSkillTargets,
   loadConfig,
   normalizeIgnoredSkillEntry,
+  normalizeSyncMode,
   resolvePathArg,
   saveConfig,
   SUPPORTED_HOSTS,
+  SYNC_MODES,
 } from '../core/config.mjs';
 import { AgearError, SCHEMA_VERSION } from '../core/errors.mjs';
 import { getRemoteUrl, isGitRepo, redactGitCredentials, setRemoteUrl, validateGitRefName, validateGitRemoteUrl } from '../core/git.mjs';
@@ -42,6 +44,7 @@ const CONFIG_KEYS = [
   { key: 'remote', desc: 'Git remote URL for syncing across machines (validated HTTPS/SSH/local bare path)' },
   { key: 'repo', desc: 'Local Git workspace directory path' },
   { key: 'branch', desc: 'Git branch name used for sync (default: main)' },
+  { key: 'syncMode', desc: 'Machine-local sync mode: read-write (default) or read-only (pull + apply only)' },
   { key: 'ignoredSkills', desc: 'Machine-local skill ids never auto-adopted (<id> or project/<name>/<id>; +id/-id; none)' },
 ];
 const CONFIG_KEY_WIDTH = Math.max(14, ...CONFIG_KEYS.map(k => k.key.length));
@@ -191,6 +194,21 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
       `  ${style.cmd('agear config set tools auto')}`,
     ].join('\n');
   }
+  if (key === 'syncMode') {
+    return [
+      kv('Current syncMode:', style.white(cfg.syncMode || 'read-write')),
+      style.dim('Machine-local only (never committed to Git). In read-only mode, `agear sync` only pulls and applies changes.'),
+      '',
+      section('Supported values:'),
+      `  ${icon.bullet()} ${style.white('read-write')} ${style.dim('(default) Adopt, harvest, commit, merge, push & apply')}`,
+      `  ${icon.bullet()} ${style.white('read-only')}  ${style.dim('Fetch, align clean baseline & apply only; never commit or push')}`,
+      '',
+      section('Examples:'),
+      `  ${style.cmd('agear config set syncMode read-only')}`,
+      `  ${style.cmd('agear config set syncMode read-write')}`,
+    ].join('\n');
+  }
+
   if (key === 'ignoredSkills') {
     const list = cfg.ignoredSkills ?? [];
     return [
@@ -371,6 +389,7 @@ export async function runConfig(args, opts = {}) {
       `  ${kv('repo:', style.path(cfg.repoPath))}`,
       `  ${kv('remote:', remoteUrl ? style.white(remoteUrl) : style.yellow('(not set)'))} ${style.dim(`(name: ${cfg.remote})`)}`,
       `  ${kv('branch:', style.white(cfg.branch))}`,
+      `  ${kv('syncMode:', style.white(cfg.syncMode || 'read-write'))}`,
       `  ${kv('hosts:', style.white(Array.isArray(cfg.hosts) ? cfg.hosts.join(',') : cfg.hosts))}`,
       `  ${kv('skillTargets:', style.path(cfg.skillTargets.join(',')))}`,
       `  ${kv('ignoredSkills:', cfg.ignoredSkills?.length ? style.white(cfg.ignoredSkills.join(',')) : style.dim('(none)'))}`,
@@ -382,12 +401,13 @@ export async function runConfig(args, opts = {}) {
   }
 
   if (sub === 'get') {
-    if (!key) throw new Error('Usage: agear config get <tools|repo|remote|branch|hosts|skillTargets|ignoredSkills>');
+    if (!key) throw new Error('Usage: agear config get <tools|repo|remote|branch|syncMode|hosts|skillTargets|ignoredSkills>');
     const map = {
       tools: Array.isArray(cfg.tools) && cfg.tools.length ? cfg.tools.join(',') : (inferSelectedAiTools(cfg).join(',') || 'auto'),
       repo: cfg.repoPath,
       remote: isGitRepo(cfg.repoPath) ? redactGitCredentials(getRemoteUrl(cfg.repoPath, cfg.remote) ?? '') : '',
       branch: cfg.branch,
+      syncMode: cfg.syncMode || 'read-write',
       hosts: Array.isArray(cfg.hosts) ? cfg.hosts.join(',') : cfg.hosts,
       skillTargets: cfg.skillTargets.join(','),
       ignoredSkills: (cfg.ignoredSkills ?? []).join(','),
@@ -436,6 +456,7 @@ export async function runConfig(args, opts = {}) {
       const promptMap = {
         tools: '\nEnter numbers (e.g. 1,2), tool names (claude,codex,cursor), +tool/-tool, or "auto" (Enter to cancel): ',
         skillTargets: '\nEnter numbers (e.g. 1,2), aliases (agents,claude), +alias/-alias, or paths (Enter to cancel): ',
+        syncMode: `\nEnter ${SYNC_MODES.join(' or ')} (Enter to cancel): `,
         hosts: '\nEnter "auto" or comma-separated hosts (Enter to cancel): ',
         remote: '\nEnter Git remote URL (Enter to cancel): ',
       };
@@ -487,6 +508,8 @@ export async function runConfig(args, opts = {}) {
       };
     } else if (key === 'branch') {
       next.branch = validateGitRefName(value, 'Git branch');
+    } else if (key === 'syncMode') {
+      next.syncMode = normalizeSyncMode(value);
     } else if (key === 'hosts') {
       if (value === 'auto') {
         next.hosts = 'auto';
@@ -529,6 +552,23 @@ export async function runConfig(args, opts = {}) {
         config: saved,
       };
       return { text: JSON.stringify(payload, null, 2), config: saved };
+    }
+    if (key === 'syncMode') {
+      if (opts.json) {
+        const payload = {
+          schema_version: SCHEMA_VERSION,
+          ok: true,
+          code: 'OK',
+          key,
+          value: saved.syncMode,
+          config: saved,
+        };
+        return { text: JSON.stringify(payload, null, 2), config: saved };
+      }
+      return {
+        text: `${icon.ok()} ${style.green(`syncMode set to ${saved.syncMode} (this machine only).`)}`,
+        config: saved,
+      };
     }
     const lines = [
       `${icon.ok()} ${style.green(`Saved ${key}`)} ${style.dim('=')} ${style.white(displayVal)}`,

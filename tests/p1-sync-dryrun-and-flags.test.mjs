@@ -72,8 +72,8 @@ const COMMAND_FLAG_CASES = {
     illegal: [['-j'], ['--dry-run'], ['--no-fetch']],
   },
   init: {
-    legal: ['--path', '/tmp/agear-x', '--path=/tmp/agear-y', '-b', 'dev', '--branch', 'dev', '--branch=inline', '--no-apply', '--no-agear-skill', '-j', '--json'],
-    illegal: [['--dry-run'], ['--force'], ['--no-fetch'], ['-m', 'msg']],
+    legal: ['--path', '/tmp/agear-x', '--path=/tmp/agear-y', '-b', 'dev', '--branch', 'dev', '--branch=inline', '--read-only', '--no-apply', '--no-agear-skill', '-j', '--json'],
+    illegal: [['--dry-run'], ['--force'], ['--no-fetch'], ['-m', 'msg'], ['--pull-only']],
   },
   import: {
     legal: ['--project', 'p', '--link', '--overwrite', '--force', '-f', '-j'],
@@ -125,7 +125,7 @@ const COMMAND_FLAG_CASES = {
   },
   status: {
     legal: ['--no-fetch', '--host', 'omp', '-j', '--json'],
-    illegal: [['--overwrite'], ['--dry-run'], ['--force'], ['--no-push']],
+    illegal: [['--overwrite'], ['--dry-run'], ['--force'], ['--no-push'], ['--read-only'], ['--pull-only']],
   },
   diff: {
     legal: ['-j', '--json'],
@@ -141,7 +141,7 @@ const COMMAND_FLAG_CASES = {
   },
   sync: {
     legal: ['-m', 'msg', '--no-push', '--no-apply', '--no-adopt-new', '--delete-removed', '--restore-removed', '--with-updates', '--abort', '--no-adopt', '--adopt', '--no-prune', '--migrate-legacy', '--no-migrate-legacy', '--continue', '--host', 'omp', '-j'],
-    illegal: [['--force'], ['--overwrite'], ['--no-fetch'], ['--list'], ['--stdin'], ['--dry-run']],
+    illegal: [['--force'], ['--overwrite'], ['--no-fetch'], ['--list'], ['--stdin'], ['--dry-run'], ['--read-only']],
   },
   resolve: {
     legal: ['--dry-run', '--abort', '-j'],
@@ -211,6 +211,21 @@ test('command-level flag allowlist accepts legal flags and rejects unsupported f
 
   // Arguments after `--` belong to the child command and are never validated as agear flags.
   assert.doesNotThrow(() => validateCommandFlags('run', ['--skill', 's', '--', '--force', '--dry-run', '-j']));
+
+  // `--pull-only` is valid on its own / with read-only-safe flags, and conflicts with write-only flags.
+  assert.doesNotThrow(() => validateCommandFlags('sync', ['--pull-only', '--no-apply', '--no-prune', '--host', 'omp', '-j']));
+  for (const writeFlag of [['-m', 'msg'], ['--with-updates'], ['--delete-removed'], ['--restore-removed'], ['--no-push']]) {
+    assert.throws(
+      () => validateCommandFlags('sync', ['--pull-only', ...writeFlag]),
+      err => {
+        assert.ok(err instanceof AgearError);
+        assert.equal(err.code, 'UNSUPPORTED_OPTION');
+        assert.equal(err.exitCode, EXIT_CODES.ERROR);
+        return true;
+      },
+      `expected --pull-only ${writeFlag.join(' ')} to throw UNSUPPORTED_OPTION`,
+    );
+  }
 });
 
 test('unsupported flags fail fast through runCliResult with exit code 1 and clear guidance', async t => {

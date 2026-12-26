@@ -17,6 +17,10 @@ export class AgearError extends Error {
     code = 'ERROR',
     details = null,
     nextActions = [],
+    suppressPrefix = false,
+    warnings = [],
+    syncMode = null,
+    pullOnly = false,
   } = {}) {
     super(message);
     this.name = 'AgearError';
@@ -24,6 +28,10 @@ export class AgearError extends Error {
     this.code = code;
     this.details = details;
     this.nextActions = Array.isArray(nextActions) ? nextActions : [];
+    this.suppressPrefix = Boolean(suppressPrefix);
+    this.warnings = Array.isArray(warnings) ? warnings : [];
+    this.syncMode = syncMode ?? null;
+    this.pullOnly = Boolean(pullOnly);
   }
 }
 

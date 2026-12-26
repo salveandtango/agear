@@ -11,7 +11,7 @@ Use `agear` to inspect, sync, resolve, and run skills, host extensions, bound pr
 - Act on semantic exit codes:
   - `0` — ok
   - `1` — error (or failed `doctor` check / `DIRECTORY_MERGE_REQUIRED`)
-  - `2` — action required (unresolved conflicts, locally deleted skills awaiting confirmation, locally customized upstream updates `UPSTREAM_LOCAL_MODIFIED`, multi-target conflict `PROJECT_TARGET_CONFLICT`, or missing required env variables)
+  - `2` — action required (unresolved conflicts, locally deleted skills awaiting confirmation, read-only local edits `READ_ONLY_LOCAL_CHANGES`, remote auth/access/branch-protection errors `REMOTE_AUTH_FAILED` / `REMOTE_ACCESS_DENIED` / `REMOTE_NOT_FOUND` / `PUSH_PROTECTED` / `PUSH_FORBIDDEN`, locally customized upstream updates `UPSTREAM_LOCAL_MODIFIED`, multi-target conflict `PROJECT_TARGET_CONFLICT`, or missing required env variables)
   - `3` — secret scan blocked commit, harvest, adoption, or conflict resolution (`SECRET_DETECTED`)
   - `4` — sync workspace not initialized (run `agear init <remote-url>` first)
 - Edit managed assets inside `$(agear path)` (or the physical paths reported by `-j` outputs) and operate via `agear` subcommands so target symlinks (`~/.agents/skills`, etc.), host registrations, and `v2-applied.json` stay consistent.
@@ -107,6 +107,37 @@ Run when executing a skill script that requires API tokens or fails with missing
 3. Keep a skill machine-local with `agear ignore <id>` or `agear ignore project/<name>/<id>` (`agear ignore --list`, `agear unignore <id>`).
 
 **Completion criterion:** `agear sync -j` exits `0` and `agear status --no-fetch -j` shows empty `will_adopt` and `locallyDeleted`.
+
+## Share a repo with collaborators (optional, GitHub + `gh`)
+
+Agear does not manage user accounts or repository permissions — your Git host is the sole permission boundary. Collaborators who should only consume skills can run:
+
+- `agear init <url> --read-only` (clone directly in read-only sync mode)
+- `agear config set syncMode read-only` (machine-local setting; never committed)
+- `agear sync --pull-only` (one-shot fetch + apply without changing saved `syncMode`)
+
+Only when the user explicitly asks you to manage GitHub collaborators — and **after** confirming both the target `<owner>/<repo>` and `<username>` — you may use `gh api`:
+
+- Grant read or write access: `gh api -X PUT repos/<owner>/<repo>/collaborators/<username> -f permission=pull` (or `push`)
+- Remove a collaborator: `gh api -X DELETE repos/<owner>/<repo>/collaborators/<username>`
+- List pending invitations: `gh api repos/<owner>/<repo>/invitations`
+
+Safety rules:
+- Revoking access on GitHub does **not** delete copies already on a collaborator's machine.
+- Treat `401`/`403`/`404` or failed fetches strictly as credentials, access, or URL errors — never as a revocation, and never delete local managed skills.
+- For non-GitHub hosts (GitLab, Gitea, Bitbucket, self-hosted Git), manage permissions in that host's UI or API.
+
+## Duplicate workspace skill warnings
+
+When `agear status`, `agear doctor`, or `agear sync` reports `Duplicate workspace skill` warnings (or populates `duplicateWorkspaceSkills[]` in `-j` output, with `"identical"` or `"diverged"` raw-byte hashes), mention it briefly once to the user with three safe options:
+
+1. Leave local files untouched.
+2. Bind the workspace explicitly with `agear project add .`.
+3. Rename or remove the local copy.
+
+Rules:
+- Do **not** scan the filesystem proactively during ordinary conversation for duplicate skills.
+- Never run `agear project add .`, rename, or delete local skill files without the user's explicit consent (do not treat `duplicateWorkspaceSkills` as an auto-action).
 
 ## Workflow 5 — Quick Command Reference
 

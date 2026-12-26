@@ -37,10 +37,16 @@ import {
   wrapTokenList,
 } from '../core/ui.mjs';
 import { getKnownUpstreamUpdates, refreshUpstreamUpdateCache } from '../core/upstream.mjs';
+import {
+  detectDuplicateWorkspaceSkills,
+  formatDuplicateWorkspaceSkillsText,
+  formatDuplicateWorkspaceSkillWarnings,
+} from '../core/workspace-skills.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { safeRealpath } from '../hosts/common.mjs';
 import { auditBoundProjects, discoverRepoProjects, inspectProjects } from '../hosts/projects.mjs';
 import { auditLocalSkills, discoverRepoSkillsAsync, inspectSkillsAsync, uniqueUntrackedSkills } from '../hosts/skills.mjs';
+import { detectReadOnlyManagedEdits } from './sync.mjs';
 
 function formatCommaTokens(items, limit, formatItem) {
   const shown = items.slice(0, limit);
@@ -163,7 +169,12 @@ export async function runStatus(opts = {}) {
   if (!isGitRepo(cfg.repoPath)) {
     if (opts.json) {
       const payload = jsonEnvelope(
-        { initialized: false, repoPath: cfg.repoPath },
+        {
+          initialized: false,
+          repoPath: cfg.repoPath,
+          sync_mode: cfg.syncMode,
+          duplicateWorkspaceSkills: [],
+        },
         {
           ok: false,
           code: 'NOT_INITIALIZED',
@@ -226,6 +237,9 @@ export async function runStatus(opts = {}) {
   let danglingSkills;
   let secretPermissions;
   let currentProject;
+  let duplicateWorkspaceSkills = [];
+  let duplicateWarnings = [];
+  let readOnlyModifiedFiles = [];
 
   try {
     branch = currentBranch(cfg.repoPath);
@@ -356,6 +370,15 @@ export async function runStatus(opts = {}) {
       (opts.stderr ?? process.stderr)?.write?.(`${secretPermissions.warning}\n`);
     }
     currentProject = detectCurrentProject(cfg, projectReports, projectAudit, opts.cwd || process.cwd());
+    duplicateWorkspaceSkills = detectDuplicateWorkspaceSkills(cfg.repoPath, cfg, {
+      cwd: opts.cwd || process.cwd(),
+      platform: opts.platform,
+      repoSkills,
+    });
+    duplicateWarnings = formatDuplicateWorkspaceSkillWarnings(duplicateWorkspaceSkills);
+    if (cfg.syncMode === 'read-only') {
+      readOnlyModifiedFiles = detectReadOnlyManagedEdits(cfg.repoPath, cfg, ledger, { hashCache });
+    }
   } finally {
     if (ownsProgress) progress.stop();
   }
@@ -367,6 +390,16 @@ export async function runStatus(opts = {}) {
     kv('Workspace:', style.path(cfg.repoPath)),
     ...(visibleLength(combinedBranchRemote) <= width ? [combinedBranchRemote] : [branchKv, remoteKv]),
   ];
+  if (cfg.syncMode === 'read-only') {
+    lines.push(kv('Mode:', `${style.yellow('read-only')} ${style.dim('— pulls and applies only; local edits are never pushed.')}`));
+  }
+  if (cfg.syncMode === 'read-only' && readOnlyModifiedFiles.length > 0) {
+    lines.push(...wrapIndented(
+      `${icon.warn()} `,
+      style.yellow(`Local edits in ${readOnlyModifiedFiles.length} managed file(s) are not pushed in read-only mode.`),
+      { width, continuationIndent: '  ' },
+    ));
+  }
   if (currentProject) {
     const cpParts = [
       `${currentProject.syncedCount} synced`,
@@ -627,6 +660,11 @@ export async function runStatus(opts = {}) {
     lines.push('', ...formatDanglingProfileNotices(danglingSkills, { width }));
   }
 
+  const dupText = formatDuplicateWorkspaceSkillsText(duplicateWorkspaceSkills, { limit: 5 });
+  if (dupText) {
+    lines.push('', dupText);
+  }
+
   const projectNeedsApply = projectReports.some(pr => pr.items.some(i => ['needs-copy', 'needs-update', 'stale-removed'].includes(i.status)));
   const projectNeedsAdopt = projectReports.some(pr => pr.items.some(i => ['adoptable', 'adoptable-symlink', 'legacy-dir-symlink'].includes(i.status)));
   const projectHasLocalEdits = projectReports.some(pr => pr.items.some(i => i.status === 'local-modified'));
@@ -694,9 +732,14 @@ export async function runStatus(opts = {}) {
           hasMarkers: Boolean(c.hasMarkers),
         }))
       : [];
+    const readOnlyDirtyWarning = cfg.syncMode === 'read-only' && readOnlyModifiedFiles.length > 0
+      ? `Local edits in ${readOnlyModifiedFiles.length} managed file(s) are not pushed in read-only mode.`
+      : null;
     const warnings = [
       ...(fetchError ? [`Could not fetch remote: ${fetchError}`] : []),
       ...(secretPermissions.warning ? [secretPermissions.warning] : []),
+      ...(readOnlyDirtyWarning ? [readOnlyDirtyWarning] : []),
+      ...duplicateWarnings,
     ];
     const nextActions = [];
     if (hasConflicts) {
@@ -720,6 +763,7 @@ export async function runStatus(opts = {}) {
       {
         initialized: true,
         repoPath: cfg.repoPath,
+        sync_mode: cfg.syncMode,
         branch,
         remote: remoteName,
         remoteUrl: safeRemoteUrl ?? null,
@@ -741,6 +785,7 @@ export async function runStatus(opts = {}) {
         current_project: currentProject,
         permissions_warning: secretPermissions.warning,
         dangling_skills: danglingSkills,
+        duplicateWorkspaceSkills,
         will_adopt: adoptItems.map(i => ({
           scope: i.scope,
           ...(i.project ? { project: i.project } : {}),
@@ -797,6 +842,7 @@ export async function runStatus(opts = {}) {
       audit,
       adoptPlan,
       onboarding,
+      duplicateWorkspaceSkills,
       exitCode,
     };
   }
@@ -812,6 +858,7 @@ export async function runStatus(opts = {}) {
     syncCounts,
     currentProject,
     danglingSkills,
+    duplicateWorkspaceSkills,
     skills,
     hostReports,
     projectReports,

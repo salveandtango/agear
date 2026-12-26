@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -15,6 +16,7 @@ import {
   currentBranch,
   dirtyPaths,
   fetchRemoteAsync,
+  getHeadCommitSummary,
   getRemoteUrl,
   hasHead,
   isGitRepo,
@@ -29,12 +31,16 @@ import {
   readGitBlob,
   remoteRefExists,
   runGit,
+  runGitAsync,
   stageAll,
   stageFiles,
+  statusPorcelain,
 } from '../core/git.mjs';
+import { classifyGitRemoteError } from '../core/remote-errors.mjs';
 import {
   createSecretBlockError,
   decodeTextForSecurityScan,
+  IGNORED_DIR_NAMES,
   loadAllowSecretRules,
   scanBufferForSecrets,
   scanFilesForSecrets,
@@ -52,7 +58,13 @@ import {
   style,
   yieldEventLoop,
 } from '../core/ui.mjs';
-import { harvestProjects } from '../hosts/projects.mjs';
+import {
+  detectDuplicateWorkspaceSkills,
+  formatDuplicateWorkspaceSkillsText,
+  formatDuplicateWorkspaceSkillWarnings,
+} from '../core/workspace-skills.mjs';
+import { harvestProjects, inspectProjects } from '../hosts/projects.mjs';
+import { inspectSkills } from '../hosts/skills.mjs';
 import { runApply } from './apply.mjs';
 import { groupPathsByUnit } from './status.mjs';
 
@@ -226,7 +238,186 @@ async function promptConfirmLocalDeletions(deletedItems) {
   }
 }
 
-function formatConflictPauseResult(cfg, conflicts, logLines, { autoStaged = [], json = false, adoptResult = null } = {}) {
+function hashFileSafe(filePath) {
+  try {
+    return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+function collectFilesInDir(rootDir, prefix = '', out = new Map()) {
+  let names;
+  try {
+    names = readdirSync(rootDir).sort();
+  } catch {
+    return out;
+  }
+  for (const name of names) {
+    if (IGNORED_DIR_NAMES.has(name)) continue;
+    const full = join(rootDir, name);
+    let st;
+    try {
+      st = lstatSync(full);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink()) continue;
+    const rel = prefix ? `${prefix}/${name}` : name;
+    if (st.isDirectory()) collectFilesInDir(full, rel, out);
+    else if (st.isFile()) out.set(rel, full);
+  }
+  return out;
+}
+
+function collectChangedFilesInCopyDir(localDir, repoItemDir, relPrefix) {
+  const localFiles = collectFilesInDir(localDir);
+  const repoFiles = collectFilesInDir(repoItemDir);
+  const allRels = new Set([...localFiles.keys(), ...repoFiles.keys()]);
+  const changed = [];
+  for (const rel of [...allRels].sort()) {
+    const lf = localFiles.get(rel);
+    const rf = repoFiles.get(rel);
+    if (!lf || !rf || hashFileSafe(lf) !== hashFileSafe(rf)) {
+      changed.push(`${relPrefix}/${rel}`.replace(/\\/gu, '/'));
+    }
+  }
+  return changed.length ? changed : [relPrefix.replace(/\\/gu, '/')];
+}
+
+/**
+ * Detect tracked Git edits in the workspace (including edits made through managed symlinks)
+ * and locally modified managed copies (global Windows fallback copies and bound project copies).
+ * Untracked local private files in the repo are intentionally ignored.
+ */
+export function detectReadOnlyManagedEdits(repoDir, cfg, ledger, { hashCache = null } = {}) {
+  const modified = new Set();
+  const st = statusPorcelain(repoDir);
+  for (const entry of st.staged) modified.add(entry.path.replace(/\\/gu, '/'));
+  for (const entry of st.unstaged) modified.add(entry.path.replace(/\\/gu, '/'));
+  for (const path of st.unmerged) modified.add(path.replace(/\\/gu, '/'));
+
+  const skillItems = inspectSkills(repoDir, ledger, cfg.skillTargets, { hashCache });
+  for (const item of skillItems) {
+    if (item.managedMode === 'copy' && item.status === 'unmanaged-conflict') {
+      for (const rel of collectChangedFilesInCopyDir(item.linkPath, item.path, `skills/${item.id}`)) {
+        modified.add(rel);
+      }
+    }
+  }
+
+  const projectReports = inspectProjects(repoDir, cfg, ledger, { hashCache });
+  for (const report of projectReports) {
+    for (const item of report.items ?? []) {
+      if (item.status !== 'local-modified') continue;
+      if (item.entryKind === 'dir' && item.destPath && item.sourcePath) {
+        for (const rel of collectChangedFilesInCopyDir(item.destPath, item.sourcePath, item.repoRel)) {
+          modified.add(rel);
+        }
+      } else if (item.repoRel) {
+        modified.add(item.repoRel.replace(/\\/gu, '/'));
+      }
+    }
+  }
+
+  return [...modified].sort();
+}
+
+function assertReadOnlyFlagsAllowed(opts, isPullOnly) {
+  const conflicting = [];
+  if (opts.message !== undefined && opts.message !== null && opts.message !== '') conflicting.push('-m/--message');
+  if (opts.withUpdates) conflicting.push('--with-updates');
+  if (opts.deleteRemoved) conflicting.push('--delete-removed');
+  if (opts.restoreRemoved) conflicting.push('--restore-removed');
+  if (opts.noPush) conflicting.push('--no-push');
+  if (conflicting.length > 0) {
+    const modeLabel = isPullOnly ? '--pull-only' : 'read-only sync mode';
+    throw new AgearError(
+      `Option(s) not allowed with ${modeLabel}: ${conflicting.join(', ')}. Read-only sync only fetches and applies remote changes (no adopt, commit, update, delete, or push).`,
+      {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'UNSUPPORTED_OPTION',
+        syncMode: 'read-only',
+        pullOnly: isPullOnly,
+        nextActions: [
+          { command: isPullOnly ? 'agear sync --pull-only' : 'agear sync', reason: 'Fetch and apply remote changes only' },
+        ],
+      },
+    );
+  }
+}
+
+function formatReadOnlyDirtyResult({
+  modifiedFiles,
+  branch,
+  remoteName,
+  remoteUrl,
+  isPullOnly,
+  json,
+  duplicateWorkspaceSkills,
+  duplicateWarnings,
+  dupText,
+}) {
+  const shown = modifiedFiles.slice(0, 5);
+  const extra = modifiedFiles.length - shown.length;
+  const warnings = [
+    'Read-only sync skipped: local edits in managed files are not pushed.',
+    ...duplicateWarnings,
+  ];
+  const nextActions = [
+    { command: 'agear status', reason: 'Inspect modified managed files' },
+  ];
+
+  if (json) {
+    const payload = jsonEnvelope(
+      {
+        status: 'read-only-local-changes',
+        sync_mode: 'read-only',
+        ...(isPullOnly ? { pull_only: true } : {}),
+        branch,
+        remote: remoteUrl ? remoteName : null,
+        modifiedFiles,
+        duplicateWorkspaceSkills,
+      },
+      { ok: false, code: 'READ_ONLY_LOCAL_CHANGES', warnings, nextActions },
+    );
+    return {
+      text: JSON.stringify(payload, null, 2),
+      status: 'read-only-local-changes',
+      modifiedFiles,
+      duplicateWorkspaceSkills,
+      exitCode: EXIT_CODES.ACTION_REQUIRED,
+    };
+  }
+
+  const lines = [
+    `${icon.warn()} ${style.yellow('Read-only sync skipped: local edits in managed files are not pushed.')}`,
+    '  Modified managed files:',
+    ...shown.map(file => `  - ${style.path(file)}`),
+    ...(extra > 0 ? [`  ${style.dim(`… and ${extra} more`)}`] : []),
+    '  Nothing was overwritten. Save your edits elsewhere, or ask the repo owner for write access.',
+    `  Next: run ${style.cmd('`agear status`')} to inspect, or ask the repo owner for write access.`,
+  ];
+  if (dupText) lines.push('', dupText);
+  return {
+    text: lines.join('\n'),
+    status: 'read-only-local-changes',
+    modifiedFiles,
+    duplicateWorkspaceSkills,
+    exitCode: EXIT_CODES.ACTION_REQUIRED,
+  };
+}
+
+function formatConflictPauseResult(cfg, conflicts, logLines, {
+  autoStaged = [],
+  json = false,
+  adoptResult = null,
+  syncMode = 'read-write',
+  pullOnly = false,
+  duplicateWorkspaceSkills = [],
+  duplicateWarnings = [],
+  dupText = '',
+} = {}) {
   const serialized = serializeGitConflicts(conflicts);
   const nextActions = [
     ...serialized.map(c => ({
@@ -240,17 +431,21 @@ function formatConflictPauseResult(cfg, conflicts, logLines, { autoStaged = [], 
     const payload = jsonEnvelope(
       {
         status: 'conflicts',
+        sync_mode: syncMode,
+        ...(pullOnly ? { pull_only: true } : {}),
         ...(autoStaged.length ? { auto_staged: autoStaged } : {}),
         ...serializeAdoptResult(adoptResult),
         conflicts: serialized,
+        duplicateWorkspaceSkills,
         log: logLines.map(stripAnsi),
       },
-      { ok: false, code: 'CONFLICTS_FOUND', nextActions },
+      { ok: false, code: 'CONFLICTS_FOUND', warnings: duplicateWarnings, nextActions },
     );
     return {
       text: JSON.stringify(payload, null, 2),
       status: 'conflicts',
       conflicts: serialized,
+      duplicateWorkspaceSkills,
       exitCode: EXIT_CODES.ACTION_REQUIRED,
     };
   }
@@ -268,10 +463,14 @@ function formatConflictPauseResult(cfg, conflicts, logLines, { autoStaged = [], 
       aiPromptLine('Run agear resolve -j, merge the conflicting changes, then run agear sync -j.'),
     ], 'warn', { width }),
   );
+  if (dupText) {
+    logLines.push('', dupText);
+  }
   return {
     text: logLines.join('\n'),
     status: 'conflicts',
     conflicts: serialized,
+    duplicateWorkspaceSkills,
     exitCode: EXIT_CODES.ACTION_REQUIRED,
   };
 }
@@ -289,6 +488,18 @@ export async function runSync(opts = {}) {
   const branch = currentBranch(repoDir);
   const remoteName = cfg.remote || 'origin';
   const remoteUrl = getRemoteUrl(repoDir, remoteName, { env: opts.env });
+  const isPullOnly = Boolean(opts.pullOnly);
+  const effectiveSyncMode = (cfg.syncMode === 'read-only' || isPullOnly) ? 'read-only' : 'read-write';
+  const isReadOnly = effectiveSyncMode === 'read-only';
+  if (isReadOnly && !opts.abort) {
+    assertReadOnlyFlagsAllowed(opts, isPullOnly);
+  }
+  const duplicateWorkspaceSkills = detectDuplicateWorkspaceSkills(repoDir, cfg, {
+    cwd: opts.cwd,
+    platform: opts.platform,
+  });
+  const duplicateWarnings = formatDuplicateWorkspaceSkillWarnings(duplicateWorkspaceSkills);
+  const dupText = formatDuplicateWorkspaceSkillsText(duplicateWorkspaceSkills, { limit: 5 });
   const logLines = [];
   let adoptResult = null;
   let deletedFromRepo = [];
@@ -309,16 +520,207 @@ export async function runSync(opts = {}) {
     if (opts.abort) {
       if (!mergeInProgress(repoDir)) {
         const text = opts.json
-          ? JSON.stringify(jsonEnvelope({ status: 'noop' }), null, 2)
-          : `${icon.info()} ${style.dim('No merge is currently in progress.')}`;
-        return { text, status: 'noop', exitCode: EXIT_CODES.OK };
+          ? JSON.stringify(jsonEnvelope({
+              status: 'noop',
+              sync_mode: effectiveSyncMode,
+              ...(isPullOnly ? { pull_only: true } : {}),
+              duplicateWorkspaceSkills,
+            }, { warnings: duplicateWarnings }), null, 2)
+          : [
+              `${icon.info()} ${style.dim('No merge is currently in progress.')}`,
+              ...(dupText ? ['', dupText] : []),
+            ].join('\n');
+        return { text, status: 'noop', duplicateWorkspaceSkills, exitCode: EXIT_CODES.OK };
       }
       progress.update('Aborting in-progress merge...');
       mergeAbort(repoDir);
       const text = opts.json
-        ? JSON.stringify(jsonEnvelope({ status: 'aborted' }), null, 2)
-        : `${icon.warn()} ${style.yellow('Aborted in-progress merge. Local working tree restored.')}`;
-      return { text, status: 'aborted', exitCode: EXIT_CODES.OK };
+        ? JSON.stringify(jsonEnvelope({
+            status: 'aborted',
+            sync_mode: effectiveSyncMode,
+            ...(isPullOnly ? { pull_only: true } : {}),
+            duplicateWorkspaceSkills,
+          }, { warnings: duplicateWarnings }), null, 2)
+        : [
+            `${icon.warn()} ${style.yellow('Aborted in-progress merge. Local working tree restored.')}`,
+            ...(dupText ? ['', dupText] : []),
+          ].join('\n');
+      return { text, status: 'aborted', duplicateWorkspaceSkills, exitCode: EXIT_CODES.OK };
+    }
+
+    if (isReadOnly) {
+      const modifiedManagedFiles = detectReadOnlyManagedEdits(repoDir, cfg, loadApplied());
+      if (modifiedManagedFiles.length > 0) {
+        return formatReadOnlyDirtyResult({
+          modifiedFiles: modifiedManagedFiles,
+          branch,
+          remoteName,
+          remoteUrl,
+          isPullOnly,
+          json: Boolean(opts.json),
+          duplicateWorkspaceSkills,
+          duplicateWarnings,
+          dupText,
+        });
+      }
+      if (mergeInProgress(repoDir)) {
+        const conflicts = collectConflicts(cfg, loadApplied());
+        return formatConflictPauseResult(cfg, conflicts, logLines, {
+          json: Boolean(opts.json),
+          syncMode: effectiveSyncMode,
+          pullOnly: isPullOnly,
+          duplicateWorkspaceSkills,
+          duplicateWarnings,
+          dupText,
+        });
+      }
+
+      let pulledChanges = false;
+      if (remoteUrl) {
+        progress.update(`Fetching from ${remoteName} (read-only)...`);
+        try {
+          await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync });
+        } catch (err) {
+          throw classifyGitRemoteError(err, {
+            operation: 'fetch',
+            remoteUrl,
+            remoteName,
+            branch,
+            syncMode: effectiveSyncMode,
+            pullOnly: isPullOnly,
+          });
+        }
+        if (remoteRefExists(repoDir, remoteName, branch)) {
+          if (!hasHead(repoDir)) {
+            runGit(['checkout', '-B', branch, `${remoteName}/${branch}`], { cwd: repoDir, env: opts.env });
+            pulledChanges = true;
+          } else {
+            const counts = aheadBehind(repoDir, remoteName, branch);
+            if (counts.behind > 0 && counts.ahead > 0) {
+              const warnings = [
+                'Read-only sync skipped: local commits diverged from remote; nothing was overwritten or reset.',
+                ...duplicateWarnings,
+              ];
+              const nextActions = [{ command: 'agear status', reason: 'Inspect branch divergence' }];
+              if (opts.json) {
+                const payload = jsonEnvelope(
+                  {
+                    status: 'read-only-local-changes',
+                    sync_mode: 'read-only',
+                    ...(isPullOnly ? { pull_only: true } : {}),
+                    branch,
+                    remote: remoteName,
+                    modifiedFiles: [],
+                    syncCounts: counts,
+                    duplicateWorkspaceSkills,
+                  },
+                  { ok: false, code: 'READ_ONLY_LOCAL_CHANGES', warnings, nextActions },
+                );
+                return {
+                  text: JSON.stringify(payload, null, 2),
+                  status: 'read-only-local-changes',
+                  duplicateWorkspaceSkills,
+                  exitCode: EXIT_CODES.ACTION_REQUIRED,
+                };
+              }
+              const lines = [
+                `${icon.warn()} ${style.yellow('Read-only sync skipped: local commits diverged from remote and are not pushed.')}`,
+                `  Ahead by ${counts.ahead}, behind by ${counts.behind}. Nothing was overwritten or reset.`,
+                `  Next: run ${style.cmd('`agear status`')} to inspect, or ask the repo owner for write access.`,
+              ];
+              if (dupText) lines.push('', dupText);
+              return {
+                text: lines.join('\n'),
+                status: 'read-only-local-changes',
+                duplicateWorkspaceSkills,
+                exitCode: EXIT_CODES.ACTION_REQUIRED,
+              };
+            }
+            if (counts.behind > 0) {
+              await runGitAsync(['merge', '--ff-only', `${remoteName}/${branch}`], { cwd: repoDir, env: opts.env });
+              pulledChanges = true;
+            }
+          }
+        }
+      }
+
+      let applyResult = null;
+      if (!opts.noApply) {
+        applyResult = await runApply({
+          migrateLegacy: opts.noMigrateLegacy ? false : (opts.migrateLegacy ?? true),
+          adopt: opts.noAdopt ? false : (opts.adopt ?? true),
+          host: opts.host,
+          noPrune: Boolean(opts.noPrune),
+          progress,
+          env: opts.env,
+          secretsFile: opts.secretsFile,
+          checkGhAuth: opts.checkGhAuth,
+          columns: opts.columns,
+          json: Boolean(opts.json),
+        });
+      }
+
+      const applyConflicts = applyResult?.conflicts ?? [];
+      const hasApplyConflicts = applyConflicts.length > 0;
+      const exitCode = hasApplyConflicts ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
+      const hasApplyActions = Boolean(
+        applyResult?.skillActions?.length
+        || applyResult?.hostActions?.length
+        || applyResult?.projectActions?.length,
+      );
+
+      logLines.push(pulledChanges
+        ? `${icon.ok()} ${style.green('Pulled and applied changes (read-only).')}`
+        : `${icon.ok()} ${style.green('Up to date (read-only).')}`);
+      if (!opts.json && !opts.noApply && applyResult?.text && (pulledChanges || hasApplyActions || hasApplyConflicts)) {
+        logLines.push('', applyResult.text);
+      }
+      if (!opts.json && dupText) {
+        logLines.push('', dupText);
+      }
+
+      if (opts.json) {
+        const payload = jsonEnvelope(
+          {
+            status: hasApplyConflicts ? 'conflicts' : 'synced',
+            sync_mode: 'read-only',
+            ...(isPullOnly ? { pull_only: true } : {}),
+            branch,
+            remote: remoteUrl ? remoteName : null,
+            pulled: pulledChanges,
+            log: logLines.map(stripAnsi),
+            deletedFromRepo: [],
+            restoredLocally: [],
+            updatedUpstreams: [],
+            apply: applyResult?.data ?? null,
+            duplicateWorkspaceSkills,
+            ...(hasApplyConflicts ? { conflicts: applyConflicts } : {}),
+          },
+          {
+            ok: !hasApplyConflicts,
+            code: hasApplyConflicts ? 'CONFLICTS_FOUND' : 'OK',
+            warnings: duplicateWarnings,
+            nextActions: hasApplyConflicts
+              ? applyConflicts.map(c => ({ command: `agear resolve ${c.id} local|repo|-`, reason: `Resolve ${c.kind} conflict` }))
+              : [],
+          },
+        );
+        return {
+          text: JSON.stringify(payload, null, 2),
+          status: hasApplyConflicts ? 'conflicts' : 'synced',
+          applyResult,
+          duplicateWorkspaceSkills,
+          exitCode,
+        };
+      }
+
+      return {
+        text: logLines.join('\n'),
+        status: hasApplyConflicts ? 'conflicts' : 'synced',
+        applyResult,
+        duplicateWorkspaceSkills,
+        exitCode,
+      };
     }
 
     if (mergeInProgress(repoDir)) {
@@ -333,7 +735,15 @@ export async function runSync(opts = {}) {
       const remaining = conflictFiles(repoDir);
       if (remaining.length > 0) {
         const conflicts = collectConflicts(cfg, loadApplied());
-        return formatConflictPauseResult(cfg, conflicts, logLines, { autoStaged, json: Boolean(opts.json) });
+        return formatConflictPauseResult(cfg, conflicts, logLines, {
+          autoStaged,
+          json: Boolean(opts.json),
+          syncMode: effectiveSyncMode,
+          pullOnly: isPullOnly,
+          duplicateWorkspaceSkills,
+          duplicateWarnings,
+          dupText,
+        });
       }
       progress.update('Scanning merged files for secrets...');
       assertNoSecrets(repoDir, dirtyPaths(repoDir));
@@ -343,9 +753,16 @@ export async function runSync(opts = {}) {
       logLines.push(`${icon.ok()} ${style.green('Completed merge commit.')}`);
     } else if (opts.continueMerge) {
       const text = opts.json
-        ? JSON.stringify(jsonEnvelope({ status: 'noop' }), null, 2)
-        : `${icon.info()} ${style.dim('No merge is currently in progress. Run')} ${style.cmd('agear sync')} ${style.dim('normally.')}`;
-      return { text, status: 'noop', exitCode: EXIT_CODES.OK };
+        ? JSON.stringify(jsonEnvelope({
+            status: 'noop',
+            sync_mode: effectiveSyncMode,
+            duplicateWorkspaceSkills,
+          }, { warnings: duplicateWarnings }), null, 2)
+        : [
+            `${icon.info()} ${style.dim('No merge is currently in progress. Run')} ${style.cmd('agear sync')} ${style.dim('normally.')}`,
+            ...(dupText ? ['', dupText] : []),
+          ].join('\n');
+      return { text, status: 'noop', duplicateWorkspaceSkills, exitCode: EXIT_CODES.OK };
     } else {
       let currentCfg = cfg;
       const hasBoundProjects = Object.keys(currentCfg.projects ?? {}).length > 0;
@@ -386,13 +803,16 @@ export async function runSync(opts = {}) {
             const payload = jsonEnvelope(
               {
                 status: 'deletions-pending',
+                sync_mode: effectiveSyncMode,
                 branch,
                 remote: remoteUrl ? remoteName : null,
                 locallyDeleted: serialized,
+                duplicateWorkspaceSkills,
               },
               {
                 ok: false,
                 code: 'LOCAL_DELETIONS_DETECTED',
+                warnings: duplicateWarnings,
                 nextActions: [
                   { command: 'agear sync --delete-removed', reason: `Remove ${deletedItems.length} locally deleted skill(s) from repo and sync deletion` },
                   { command: 'agear sync --restore-removed', reason: `Keep in repo and restore ${deletedItems.length} skill(s) locally` },
@@ -403,6 +823,7 @@ export async function runSync(opts = {}) {
               text: JSON.stringify(payload, null, 2),
               status: 'deletions-pending',
               locallyDeleted: serialized,
+              duplicateWorkspaceSkills,
               exitCode: EXIT_CODES.ACTION_REQUIRED,
             };
           }
@@ -416,11 +837,13 @@ export async function runSync(opts = {}) {
               `         ${style.cmd('agear sync --restore-removed')}  ${style.dim('Keep in repo and restore local links/copies')}`,
               aiPromptLine('Run agear status --no-fetch -j, review locallyDeleted with me, then run agear sync --delete-removed -j or --restore-removed -j.'),
             ], 'warn', { width }),
+            ...(dupText ? ['', dupText] : []),
           ].join('\n');
           return {
             text,
             status: 'deletions-pending',
             locallyDeleted: serialized,
+            duplicateWorkspaceSkills,
             exitCode: EXIT_CODES.ACTION_REQUIRED,
           };
         }
@@ -469,7 +892,18 @@ export async function runSync(opts = {}) {
       // P0-1: Prevent orphan root commit by fetching remote before first adopt
       if (!hasHead(repoDir) && remoteUrl) {
         progress.update('Fetching remote before first local commit...');
-        await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync });
+        try {
+          await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync });
+        } catch (err) {
+          throw classifyGitRemoteError(err, {
+            operation: 'fetch',
+            remoteUrl,
+            remoteName,
+            branch,
+            syncMode: effectiveSyncMode,
+            pullOnly: isPullOnly,
+          });
+        }
         if (remoteRefExists(repoDir, remoteName, branch)) {
           // Checkout remote branch to establish common ancestor with full file tree
           runGit(['checkout', '-f', '-B', branch, `${remoteName}/${branch}`], { cwd: repoDir });
@@ -570,7 +1004,18 @@ export async function runSync(opts = {}) {
       // 2. Fetch & merge remote
       if (remoteUrl) {
         progress.update(`Fetching from ${remoteName}...`);
-        await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync });
+        try {
+          await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync });
+        } catch (err) {
+          throw classifyGitRemoteError(err, {
+            operation: 'fetch',
+            remoteUrl,
+            remoteName,
+            branch,
+            syncMode: effectiveSyncMode,
+            pullOnly: isPullOnly,
+          });
+        }
         if (remoteRefExists(repoDir, remoteName, branch)) {
           const counts = aheadBehind(repoDir, remoteName, branch);
           if (!hasHead(repoDir) || counts.behind > 0) {
@@ -589,7 +1034,15 @@ export async function runSync(opts = {}) {
                 { width, limit: 8, inlineMax: 1, bullet: icon.err() },
               ));
               const conflicts = collectConflicts(cfg, loadApplied());
-              return formatConflictPauseResult(cfg, conflicts, logLines, { json: Boolean(opts.json), adoptResult });
+              return formatConflictPauseResult(cfg, conflicts, logLines, {
+                json: Boolean(opts.json),
+                adoptResult,
+                syncMode: effectiveSyncMode,
+                pullOnly: isPullOnly,
+                duplicateWorkspaceSkills,
+                duplicateWarnings,
+                dupText,
+              });
             }
           }
         }
@@ -605,7 +1058,19 @@ export async function runSync(opts = {}) {
         await yieldEventLoop();
         assertGitBlobsHaveNoSecrets(repoDir, 'HEAD', listUnpushedPaths(repoDir, remoteName, branch, { env: opts.env }));
         progress.update(`Pushing ${branch} to ${remoteName}...`);
-        await pushBranchAsync(repoDir, remoteName, branch, { env: opts.env, checkGhAuth: checkGhAuthAsync });
+        try {
+          await pushBranchAsync(repoDir, remoteName, branch, { env: opts.env, checkGhAuth: checkGhAuthAsync });
+        } catch (err) {
+          throw classifyGitRemoteError(err, {
+            operation: 'push',
+            remoteUrl,
+            remoteName,
+            branch,
+            headCommit: getHeadCommitSummary(repoDir, { env: opts.env }),
+            syncMode: effectiveSyncMode,
+            pullOnly: isPullOnly,
+          });
+        }
         logLines.push(`${icon.ok()} ${style.green(`Pushed ${branch} to ${remoteName}.`)}`);
       }
     } else if (!remoteUrl) {
@@ -639,11 +1104,18 @@ export async function runSync(opts = {}) {
     const applyConflicts = applyResult?.conflicts ?? [];
     const hasApplyConflicts = applyConflicts.length > 0;
     const exitCode = hasApplyConflicts ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
+    const allWarnings = [...upstreamErrors, ...duplicateWarnings];
+
+    if (!opts.json && dupText) {
+      logLines.push('', dupText);
+    }
 
     if (opts.json) {
       const payload = jsonEnvelope(
         {
           status: hasApplyConflicts ? 'conflicts' : 'synced',
+          sync_mode: effectiveSyncMode,
+          ...(isPullOnly ? { pull_only: true } : {}),
           branch,
           remote: remoteUrl ? remoteName : null,
           log: logLines.map(stripAnsi),
@@ -654,12 +1126,13 @@ export async function runSync(opts = {}) {
           ...(skippedUpstreams.length ? { skippedUpstreams } : {}),
           ...(upstreamErrors.length ? { upstreamErrors } : {}),
           apply: applyResult?.data ?? null,
+          duplicateWorkspaceSkills,
           ...(hasApplyConflicts ? { conflicts: applyConflicts } : {}),
         },
         {
           ok: !hasApplyConflicts,
           code: hasApplyConflicts ? 'CONFLICTS_FOUND' : 'OK',
-          ...(upstreamErrors.length ? { warnings: upstreamErrors } : {}),
+          ...(allWarnings.length ? { warnings: allWarnings } : {}),
           nextActions: hasApplyConflicts
             ? applyConflicts.map(c => ({ command: `agear resolve ${c.id} local|repo|-`, reason: `Resolve ${c.kind} conflict` }))
             : [],
@@ -669,6 +1142,7 @@ export async function runSync(opts = {}) {
         text: JSON.stringify(payload, null, 2),
         status: hasApplyConflicts ? 'conflicts' : 'synced',
         applyResult,
+        duplicateWorkspaceSkills,
         exitCode,
       };
     }
@@ -683,6 +1157,7 @@ export async function runSync(opts = {}) {
       updatedUpstreams,
       skippedUpstreams,
       upstreamErrors,
+      duplicateWorkspaceSkills,
       exitCode,
     };
   } finally {

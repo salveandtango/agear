@@ -30,9 +30,14 @@ try {
       ok: false,
       code: error?.code ?? 'ERROR',
       error: msg,
+      ...(error?.syncMode ? { sync_mode: error.syncMode } : {}),
+      ...(error?.pullOnly ? { pull_only: true } : {}),
+      ...(error?.warnings?.length ? { warnings: error.warnings } : {}),
       ...(error?.details ? { details: error.details } : {}),
       ...(error?.nextActions?.length ? { next_actions: error.nextActions } : {}),
     }, null, 2));
+  } else if (error?.suppressPrefix) {
+    console.error(`${icon.err()} ${msg}`);
   } else {
     console.error(`${icon.err()} ${style.boldRed('agear:')} ${msg}`);
   }
