@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Shell completion support**: added `agear completion <shell>` command generating bash, zsh, and fish completion scripts, with `agear __complete` backend protocol for context-aware suggestions (#43).
 
 ## [0.1.6] - 2026-12-26
 
