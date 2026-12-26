@@ -7,7 +7,7 @@ Use `agear` to inspect, sync, resolve, and run skills, host extensions, bound pr
 
 ## Core Contract
 
-- Pass `-j` (`--json`) on `agear` commands (`status`, `diff`, `sync`, `resolve`, `apply`, `add`, `update`, `list`, `search`, `remove`, `eject`, `mcp`, `env`, `config`, `doctor`, `upstream`) for `"schema_version": 1` payloads (`ok`, `code`, `next_actions`, `warnings`).
+- Pass `-j` (`--json`) on `agear` commands (`status`, `diff`, `sync`, `resolve`, `apply`, `add`, `update`, `list`, `search`, `remove`, `eject`, `mcp`, `env`, `config`, `doctor`, `upstream`, `completion`) for `"schema_version": 1` payloads (`ok`, `code`, `next_actions`, `warnings`).
 - Act on semantic exit codes:
   - `0` — ok
   - `1` — error (or failed `doctor` check / `DIRECTORY_MERGE_REQUIRED`)
@@ -136,6 +136,8 @@ When `agear status`, `agear doctor`, or `agear sync` reports `Duplicate workspac
 2. Bind the workspace explicitly with `agear project add .`.
 3. Rename or remove the local copy.
 
+If the `-j` payload also includes `local_mtime` / `global_mtime`, show both modification dates and ask the user whether to keep the newer or older copy (or leave both untouched). Remind the user that filesystem `mtime` inside a freshly cloned repository may reflect checkout time rather than the last content edit.
+
 Rules:
 - Do **not** scan the filesystem proactively during ordinary conversation for duplicate skills.
 - Never run `agear project add .`, rename, or delete local skill files without the user's explicit consent (do not treat `duplicateWorkspaceSkills` as an auto-action).
@@ -156,4 +158,5 @@ Manage canonical MCP server definitions under `<repo>/mcp/<id>.json` (`stdio` or
 - **Add / Update / Pin**: `agear add <github-url|owner/repo|"npx skills add ..."|local-dir|agear> [--project <name>] [--name <id>] [-j]`, `agear update [--check|--sync|--force] [id...] [-j]`, `agear upstream [list|import-lock|pin <id> [commit]|remove <id>] [-j]`
 - **MCP Templates**: `agear mcp [list|add|remove|apply|import --dry-run] [-j]`
 - **Tools & Projects**: `agear config set tools claude,codex,opencode,cursor,omp`, `agear project [list|add|bind|targets|import|move|rename|unbind|remove]`
+- **Shell Completion**: `agear completion <bash|zsh|fish|powershell> [-j]`
 - **Removal & Offboarding**: `agear remove skill/<id> extension/<host>/<id> project/<project>[/<id>] env/<profile> [--dry-run] [-j]` (alias: `agear rm`) / `agear remove [skill] <id...> --keep-local [--dry-run] [-j]` / `agear remove project <proj>/<id...> --keep-local [--dry-run] [-j]` / `agear eject [--restore-copies] [--dry-run] [-j]` (alias: `agear unlink`) / `agear env remove <profile> [--dry-run] [-j]`

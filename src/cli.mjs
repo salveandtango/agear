@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { runApply } from './commands/apply.mjs';
+import { runCompletion } from './commands/completion.mjs';
 import { formatConfigHelp, runConfig } from './commands/config.mjs';
 import { runDoctor } from './commands/doctor.mjs';
 import { runEject } from './commands/eject.mjs';
@@ -73,6 +74,7 @@ export function renderMainHelp() {
     row('doctor [--no-fetch]', 'Run health diagnostics across runtime, Git/gh, AI tools & secrets'),
     row('apply / import / upstream', 'Low-level offline apply, manual dir import & upstream lock tools'),
     row('eject (alias: unlink)', 'Restore managed skill links as real folders & clear local state'),
+    row('completion <shell>', 'Generate shell Tab completion (bash, zsh, fish, powershell)'),
     row('path / upgrade / tui', 'Print repo path, upgrade CLI (alias: self-update), or open TUI'),
     '',
     section('Common options:'),
@@ -735,6 +737,20 @@ Options:
   --check                   Check for available update without installing
   --json                    Output structured JSON
   -h, --help                Show this help`,
+
+  completion: `Usage: agear completion <bash|zsh|fish|powershell> [options]
+
+Generate a dynamic shell Tab completion script powered by \`agear __complete\`.
+
+Examples:
+  eval "$(agear completion bash)"                          # Bash (~/.bashrc)
+  eval "$(agear completion zsh)"                           # Zsh (~/.zshrc, after compinit)
+  agear completion fish > ~/.config/fish/completions/agear.fish
+  agear completion powershell | Out-String | Invoke-Expression
+
+Options:
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
 };
 
 const HELP_ALIASES = {
@@ -827,6 +843,7 @@ const COMMAND_FLAG_KEYS = Object.freeze({
   config: ['json'],
   doctor: ['noFetch', 'json'],
   'self-update': ['check', 'json'],
+  completion: ['json'],
 });
 
 function canonicalCommandName(command) {
@@ -1282,7 +1299,7 @@ export async function runCliResult(argv, deps = {}) {
   }
   assertFlagsAllowed(command, usedOptions);
 
-  if (command !== 'doctor' && command !== 'self-update' && command !== 'tui' && command !== 'eject' && command !== 'unlink' && command !== 'run' && !checkGitInstalled(deps.env)) {
+  if (command !== 'doctor' && command !== 'self-update' && command !== 'tui' && command !== 'eject' && command !== 'unlink' && command !== 'run' && command !== 'completion' && !checkGitInstalled(deps.env)) {
     throw new AgearError('git is required on PATH.');
   }
 
@@ -1592,6 +1609,9 @@ export async function runCliResult(argv, deps = {}) {
         json: flags.json,
         ...deps,
       });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    case 'completion':
+      res = runCompletion(rest, { json: flags.json });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
     default:
       throw new AgearError(`Unknown command "${command}". Run \`agear --help\` for usage.`);
