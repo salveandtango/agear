@@ -12,6 +12,7 @@ import {
   saveConfig,
 } from '../core/config.mjs';
 import { dirtyPaths } from '../core/git.mjs';
+import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import { formatSecretFindings, isValidProjectName, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
 import { callout, formatInlineOrBulletList, getTerminalWidth, icon, kv, section, style } from '../core/ui.mjs';
 import { loadUpstreams, saveUpstreams } from '../core/upstream.mjs';
@@ -25,6 +26,8 @@ import {
   inferProjectFromPath,
   knownProjectSkillTargets,
 } from '../hosts/projects.mjs';
+import { discoverRepoSkillIds } from '../hosts/skills.mjs';
+import { runProjectMove } from './project-move.mjs';
 import { removeWholeProject } from './remove.mjs';
 
 function formatProjectImportSummary(projectName, result, cfg, opts = {}) {
@@ -121,10 +124,70 @@ function formatTargetsGuide(name, cfg, boundDir) {
   return lines.join('\n');
 }
 
-export function runProject(args, opts = {}) {
+const PROJECT_SUBCOMMAND_CANONICAL = Object.freeze({
+  list: 'list',
+  ls: 'list',
+  add: 'add',
+  bind: 'bind',
+  targets: 'targets',
+  'skill-dirs': 'targets',
+  import: 'import',
+  move: 'move',
+  rename: 'rename',
+  mv: 'rename',
+  unbind: 'unbind',
+  remove: 'remove',
+  rm: 'remove',
+});
+
+const PROJECT_SUBCOMMAND_ALLOWED_FLAGS = Object.freeze({
+  list: new Set(['json']),
+  targets: new Set(['json']),
+  rename: new Set(['json']),
+  unbind: new Set(['json']),
+  add: new Set(['name', 'skillDirs', 'noImport', 'overwrite', 'noApply', 'json']),
+  bind: new Set(['skillDirs', 'importProjectSkills', 'overwrite', 'noApply', 'json']),
+  import: new Set(['overwrite', 'noApply', 'json']),
+  remove: new Set(['dryRun', 'json']),
+  move: new Set(['dryRun', 'overwrite', 'noApply', 'toGlobal', 'yes', 'json']),
+});
+
+function inferProjectUsedOptions(opts = {}) {
+  const keys = [];
+  if (opts.name) keys.push({ key: 'name', token: '--name' });
+  if (opts.skillDirs) keys.push({ key: 'skillDirs', token: '--skill-dirs' });
+  if (opts.import || opts.importProjectSkills) keys.push({ key: 'importProjectSkills', token: '--import' });
+  if (opts.noImport) keys.push({ key: 'noImport', token: '--no-import' });
+  if (opts.overwrite || opts.force) keys.push({ key: 'overwrite', token: '--force' });
+  if (opts.noApply) keys.push({ key: 'noApply', token: '--no-apply' });
+  if (opts.dryRun) keys.push({ key: 'dryRun', token: '--dry-run' });
+  if (opts.toGlobal) keys.push({ key: 'toGlobal', token: '--to-global' });
+  if (opts.yes) keys.push({ key: 'yes', token: '--yes' });
+  if (opts.json) keys.push({ key: 'json', token: '--json' });
+  return keys;
+}
+
+function assertProjectSubcommandFlags(sub, opts = {}) {
+  const canonical = PROJECT_SUBCOMMAND_CANONICAL[sub];
+  if (!canonical) return;
+  const allowed = PROJECT_SUBCOMMAND_ALLOWED_FLAGS[canonical];
+  const used = Array.isArray(opts.usedOptions) ? opts.usedOptions : inferProjectUsedOptions(opts);
+  for (const opt of used) {
+    if (opt.key === 'help' || opt.key === 'version') continue;
+    if (!allowed.has(opt.key)) {
+      throw new AgearError(
+        `Option ${opt.token} is not supported by \`agear project ${canonical}\`. Run \`agear project ${canonical} --help\` for usage.`,
+        { exitCode: EXIT_CODES.ERROR, code: 'UNSUPPORTED_OPTION' },
+      );
+    }
+  }
+}
+
+export async function runProject(args, opts = {}) {
   const cfg = loadConfig();
   assertWorkspaceInitialized(cfg.repoPath);
   const [sub = 'list', ...rest] = args;
+  assertProjectSubcommandFlags(sub, opts);
 
   if (sub === 'list' || sub === 'ls') {
     const repoProjects = discoverRepoProjects(cfg.repoPath);
@@ -478,25 +541,48 @@ export function runProject(args, opts = {}) {
     };
   }
 
+  if (sub === 'move') {
+    return runProjectMove(rest, cfg, opts);
+  }
+
   if (sub === 'rename' || sub === 'mv') {
     const [oldName, newName] = rest;
     if (!oldName || !newName) throw new Error('Usage: agear project rename <old-name> <new-name>');
+    const globalSkillIds = discoverRepoSkillIds(cfg.repoPath);
+    const oldRepoDir = join(cfg.repoPath, 'projects', oldName);
+    const isOldProject = Object.hasOwn(cfg.projects ?? {}, oldName) || existsSync(oldRepoDir);
+    if (rest.length > 2 && isOldProject && rest.slice(1).some(arg => globalSkillIds.has(arg))) {
+      throw new Error(
+        `Usage: agear project rename <old-name> <new-name>. Did you mean: agear project move ${oldName} ${rest.slice(1).join(' ')}?`,
+      );
+    }
     for (const n of [oldName, newName]) {
       if (!isValidProjectName(n)) {
         throw new Error(`Invalid project name "${n}". Use letters, digits, dots, hyphens, or underscores.`);
       }
     }
+    const moveHint = isOldProject && globalSkillIds.has(newName)
+      ? `Did you mean: agear project move ${oldName} ${newName}?`
+      : '';
     if (oldName === newName) {
-      return { text: `${icon.info()} ${style.dim('Name unchanged.')}`, config: cfg };
+      return {
+        text: [
+          `${icon.info()} ${style.dim('Name unchanged.')}`,
+          ...(moveHint ? [`${icon.info()} ${style.yellow(moveHint)}`] : []),
+        ].join('\n'),
+        config: cfg,
+      };
     }
-    const oldRepoDir = join(cfg.repoPath, 'projects', oldName);
     const newRepoDir = join(cfg.repoPath, 'projects', newName);
     const isBound = Object.hasOwn(cfg.projects ?? {}, oldName);
     if (!isBound && !existsSync(oldRepoDir)) {
-      throw new Error(`Project "${oldName}" is neither bound locally nor in <repo>/projects/.`);
+      const reverseHint = globalSkillIds.has(oldName) && (Object.hasOwn(cfg.projects ?? {}, newName) || existsSync(newRepoDir))
+        ? ` Did you mean: agear project move ${newName} ${oldName}?`
+        : '';
+      throw new Error(`Project "${oldName}" is neither bound locally nor in <repo>/projects/.${reverseHint}`);
     }
     if (Object.hasOwn(cfg.projects ?? {}, newName) || existsSync(newRepoDir)) {
-      throw new Error(`Project "${newName}" already exists. Pick another name.`);
+      throw new Error(`Project "${newName}" already exists. Pick another name.${moveHint ? ` ${moveHint}` : ''}`);
     }
     const oldReal = existsSync(oldRepoDir) ? realpathSync(oldRepoDir) : null;
     if (oldReal) renameSync(oldRepoDir, newRepoDir);
@@ -546,6 +632,7 @@ export function runProject(args, opts = {}) {
     return {
       text: [
         `${icon.ok()} ${style.green(`Renamed project "${oldName}" → "${newName}"`)}${isBound ? ` ${style.dim(`(still bound to ${projects[newName]})`)}` : ''}`,
+        ...(moveHint ? [`${icon.info()} ${style.yellow(`Note: "${newName}" also matches a global skill ID. ${moveHint}`)}`] : []),
         '',
         callout('Next steps', [
           `Run ${style.cmd('agear sync')} to commit the rename. Other machines bound to "${oldName}" need ${style.cmd(`agear project bind ${newName} <local-dir>`)}.`,
@@ -592,5 +679,5 @@ export function runProject(args, opts = {}) {
     });
   }
 
-  throw new Error('Usage: agear project [list | add <path> | bind <name> <local-dir> | targets <name> [dirs] | import <name> [dir] | rename <old> <new> | unbind <name> | remove <name>]');
+  throw new Error('Usage: agear project [list | add <path> | bind <name> <local-dir> | targets <name> [dirs] | import <name> [dir] | move [name] [skill...] | rename <old> <new> | unbind <name> | remove <name>]');
 }

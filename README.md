@@ -133,7 +133,7 @@ Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](h
 | `agear remove [skill\|extension\|project\|env] <id> [--keep-local]` | Remove an item from the repo, upstreams, hosts, or `secrets.env`; `--keep-local` keeps standalone local skill folders and adds them to `ignoredSkills` (alias: `agear rm`) |
 | `agear eject [--restore-copies] [--dry-run] [-j]` | Restore all managed skill links/junctions to standalone local folders and clear local state (preserves sync repo; alias: `agear unlink`) |
 | `agear import skills\|extension ...` | Advanced: copy local skills or host extensions into the repo |
-| `agear project [list\|add\|bind\|targets\|import\|rename\|unbind\|remove]` | Manage bound projects and per-project skill directories |
+| `agear project [list\|add\|bind\|targets\|import\|move\|rename\|unbind\|remove]` | Manage bound projects, per-project skill directories, and lossless skill moves between global and projects |
 | `agear mcp [list\|add\|remove\|apply\|import --dry-run]` | Manage canonical `mcp/<id>.json` templates and project into Claude Code, Cursor, and OpenCode |
 | `agear ignore <id \| project/<name>/<id>>` | Keep a skill machine-local forever (`ignore --list`, `unignore`) |
 | `agear upstream [list\|import-lock\|pin\|remove]` | Inspect or manage tracked upstream sources |

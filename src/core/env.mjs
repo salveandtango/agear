@@ -654,6 +654,174 @@ export function pruneEnvProfileSkills(repoPath, profileId, skillIds = [], scope 
   return { updated: true, removedProfile: false, filePath, profile: profileId, scope, remainingSkills: remaining };
 }
 
+function readRawProfilesDoc(filePath) {
+  if (!existsSync(filePath)) {
+    return { existed: false, doc: { version: 1, profiles: {} } };
+  }
+  const parsed = JSON.parse(readFileSyncSafe(filePath));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid env-profiles.json at ${filePath}`);
+  }
+  const profiles = parsed.profiles && typeof parsed.profiles === 'object' && !Array.isArray(parsed.profiles)
+    ? parsed.profiles
+    : {};
+  return { existed: true, doc: { ...parsed, version: parsed.version ?? 1, profiles } };
+}
+
+function extractRawKeys(rawProf) {
+  const source = Array.isArray(rawProf?.keys)
+    ? rawProf.keys
+    : Array.isArray(rawProf?.vars)
+      ? rawProf.vars
+      : [];
+  return source.map(entry => (entry && typeof entry === 'object' ? { ...entry } : entry));
+}
+
+function rawKeyName(entry) {
+  return typeof entry === 'string' ? entry.trim() : String(entry?.name ?? entry?.key ?? '').trim();
+}
+
+function mergeRawKeys(existingKeys, incomingKeys) {
+  const merged = [];
+  const seen = new Set();
+  for (const entry of [...existingKeys, ...incomingKeys]) {
+    const name = rawKeyName(entry);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    merged.push(entry && typeof entry === 'object' ? { ...entry } : entry);
+  }
+  return merged;
+}
+
+/**
+ * Prune `skillId` from every profile in `scope` that references it (or matches `skillId` with empty skills/mcp).
+ * Deletes profiles that become empty (no remaining skills or mcp references).
+ */
+export function pruneSkillFromScopeEnvProfiles(repoPath, skillId, scope) {
+  const filePath = resolveProfilesFileForScope(repoPath, scope);
+  if (!skillId || !existsSync(filePath)) return { filePath, cleaned: [] };
+  const { doc } = readRawProfilesDoc(filePath);
+  const matchedProfileIds = [];
+  for (const [profId, rawProf] of Object.entries(doc.profiles)) {
+    if (FORBIDDEN_PROFILE_KEYS.has(profId) || !rawProf || typeof rawProf !== 'object') continue;
+    const skills = Array.isArray(rawProf.skills) ? rawProf.skills.map(String) : [];
+    const mcp = Array.isArray(rawProf.mcp) ? rawProf.mcp.map(String) : [];
+    const matchesSkill = skills.includes(skillId)
+      || (skills.length === 0 && mcp.length === 0 && profId === skillId);
+    if (matchesSkill) matchedProfileIds.push(profId);
+  }
+  const cleaned = [];
+  for (const profId of matchedProfileIds) {
+    const res = pruneEnvProfileSkills(repoPath, profId, [skillId], scope);
+    if (res.updated) cleaned.push(res);
+  }
+  return { filePath, cleaned };
+}
+
+/**
+ * Plan lossless migration of env-profiles.json entries referencing `skillId`
+ * from `fromScope` to `toScope`. Pure read-only (zero disk writes).
+ */
+export function planSkillEnvMigration(repoPath, skillId, { fromScope, toScope, excludeSkills = [] }) {
+  const fromFile = resolveProfilesFileForScope(repoPath, fromScope);
+  const toFile = resolveProfilesFileForScope(repoPath, toScope);
+  if (!skillId || fromScope === toScope) {
+    return { fromFile, toFile, fromScope, toScope, entries: [] };
+  }
+
+  const excludeSet = new Set(excludeSkills ?? []);
+  const { doc: fromDoc } = readRawProfilesDoc(fromFile);
+  const entries = [];
+  for (const [profile, rawProf] of Object.entries(fromDoc.profiles)) {
+    if (FORBIDDEN_PROFILE_KEYS.has(profile) || !rawProf || typeof rawProf !== 'object') continue;
+    const skills = Array.isArray(rawProf.skills) ? rawProf.skills.map(String) : [];
+    const mcp = Array.isArray(rawProf.mcp) ? rawProf.mcp.map(String) : [];
+    const matchesSkill = skills.includes(skillId)
+      || (skills.length === 0 && mcp.length === 0 && profile === skillId);
+    if (!matchesSkill) continue;
+
+    const otherSkills = skills.filter(s => s !== skillId && !excludeSet.has(s));
+    const action = (otherSkills.length === 0 && mcp.length === 0) ? 'moved-exclusive' : 'split-shared';
+    const keys = extractRawKeys(rawProf).map(rawKeyName).filter(Boolean);
+    entries.push({
+      profile,
+      action,
+      from_scope: fromScope,
+      to_scope: toScope,
+      keys,
+      otherSkills,
+      mcp,
+    });
+  }
+
+  return { fromFile, toFile, fromScope, toScope, entries };
+}
+
+/**
+ * Migrate env-profiles.json entries referencing `skillId` between `fromScope` and `toScope`.
+ * Exclusive profiles move verbatim; shared profiles (referenced by other skills or MCP entries)
+ * are split/merged into the destination while retaining remaining references at the source.
+ * Local `~/.config/agear/secrets.env` is never modified.
+ */
+export function migrateSkillEnvProfiles(repoPath, skillId, { fromScope, toScope, dryRun = false } = {}) {
+  const plan = planSkillEnvMigration(repoPath, skillId, { fromScope, toScope });
+  const summaryEntries = plan.entries.map(({ profile, action, from_scope, to_scope, keys }) => ({
+    profile,
+    action,
+    from_scope,
+    to_scope,
+    keys,
+  }));
+  if (plan.entries.length === 0 || dryRun) {
+    return { ...plan, changed: false, migrated: summaryEntries };
+  }
+
+  const { doc: fromDoc } = readRawProfilesDoc(plan.fromFile);
+  const { doc: toDoc } = readRawProfilesDoc(plan.toFile);
+
+  for (const entry of plan.entries) {
+    const rawFrom = fromDoc.profiles[entry.profile];
+    if (!rawFrom || typeof rawFrom !== 'object') continue;
+    const incomingKeys = extractRawKeys(rawFrom);
+    const existingTo = Object.hasOwn(toDoc.profiles, entry.profile)
+      ? toDoc.profiles[entry.profile]
+      : null;
+
+    if (entry.action === 'moved-exclusive') {
+      delete fromDoc.profiles[entry.profile];
+    } else {
+      fromDoc.profiles[entry.profile] = {
+        ...rawFrom,
+        skills: entry.otherSkills,
+      };
+    }
+
+    if (existingTo && typeof existingTo === 'object') {
+      const toSkills = new Set(Array.isArray(existingTo.skills) ? existingTo.skills.map(String) : []);
+      toSkills.add(skillId);
+      const mergedKeys = mergeRawKeys(extractRawKeys(existingTo), incomingKeys);
+      const description = existingTo.description || rawFrom.description || '';
+      const toMcp = Array.isArray(existingTo.mcp) ? existingTo.mcp.map(String) : [];
+      toDoc.profiles[entry.profile] = {
+        ...(description ? { description } : {}),
+        skills: [...toSkills],
+        ...(toMcp.length ? { mcp: toMcp } : {}),
+        keys: mergedKeys,
+      };
+    } else {
+      toDoc.profiles[entry.profile] = {
+        ...(rawFrom.description ? { description: rawFrom.description } : {}),
+        skills: [skillId],
+        keys: incomingKeys,
+      };
+    }
+  }
+
+  writeJsonAtomic(plan.fromFile, fromDoc, 0o644);
+  writeJsonAtomic(plan.toFile, toDoc, 0o644);
+  return { ...plan, changed: true, migrated: summaryEntries };
+}
+
 export function resolveProfilesForSkill(profilesMap, skillId) {
   const matches = [];
   for (const profile of profilesMap.values()) {
