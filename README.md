@@ -164,7 +164,7 @@ agear sync --pull-only                  # one-shot pull + apply without changing
 - In `read-only` mode (or with `--pull-only`), `agear sync` fetches, aligns a clean baseline via fast-forward, and applies projections only — it never adopts, commits, updates upstreams, deletes removed skills, or pushes. Local edits in managed files stop sync with exit `2` (`READ_ONLY_LOCAL_CHANGES`) without overwriting anything.
 - `--pull-only` rejects write-only flags (`-m/--message`, `--with-updates`, `--delete-removed`, `--restore-removed`, `--no-push`) with `UNSUPPORTED_OPTION`.
 - Remote errors stay non-destructive: branch protection (`PUSH_PROTECTED`), push 403 (`PUSH_FORBIDDEN`), fetch 401 (`REMOTE_AUTH_FAILED`), fetch 403 (`REMOTE_ACCESS_DENIED`), fetch 404 (`REMOTE_NOT_FOUND`), and network timeouts keep local commits and never remove local skills. Repository permissions stay on your Git host.
-- Unbound workspace check: `agear status`, `agear doctor`, and `agear sync` warn (read-only, without changing exit codes) if the current directory contains `.agents/skills`, `.claude/skills`, `.cursor/skills`, or `.opencode/skills` entries with the same ID as a global skill (`duplicateWorkspaceSkills` in `-j` output, never added to `next_actions`).
+- Unbound workspace check: `agear status`, `agear doctor`, and `agear sync` warn (read-only, without changing exit codes) if the current directory contains `.agents/skills`, `.claude/skills`, `.opencode/skills`, `.cursor/skills`, `.cline/skills`, `.github/skills`, `.roo/skills`, or `.codebuddy/skills` entries with the same ID as a global skill (`duplicateWorkspaceSkills` in `-j` output, never added to `next_actions`).
 
 ## Supported tools
 

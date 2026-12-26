@@ -220,12 +220,13 @@ export async function runTui(opts = {}) {
             io,
           });
           if (ok) {
+            const isReadOnlySync = state.cfg?.syncMode === 'read-only' || Boolean(opts.syncDeps?.pullOnly);
             const syncOpts = {
               columns: viewerCols,
               ...envOpts,
               ...opts.syncDeps,
               ...(plan.includeUpstreamUpdates ? { withUpdates: true } : {}),
-              ...(preview.deletedItems.length
+              ...(!isReadOnlySync && preview.deletedItems.length
                 ? { confirmDeletions: preview.deletedItems.map(i => i.label) }
                 : {}),
             };
@@ -235,7 +236,7 @@ export async function runTui(opts = {}) {
               initialMessage: 'Loading sync…',
               task: setMessage => executeSyncWithProgress(syncOpts, setMessage),
             });
-            if (res.status === 'conflicts') {
+            if (res.status === 'conflicts' && !isReadOnlySync) {
               const flow = await runConflictResolver({
                 io,
                 envOpts,

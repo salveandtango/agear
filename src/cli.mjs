@@ -17,6 +17,7 @@ import { runSelfUpdate } from './commands/self-update.mjs';
 import { runStatus } from './commands/status.mjs';
 import { runSync } from './commands/sync.mjs';
 import { runAddSkill, runUpdateSkills, runUpstream } from './commands/update.mjs';
+import { loadConfig } from './core/config.mjs';
 import { AgearError, EXIT_CODES, jsonEnvelope } from './core/errors.mjs';
 import { checkGitInstalled } from './core/git.mjs';
 import { callout, renderAsciiBrandLines, section, stripAnsi, style } from './core/ui.mjs';
@@ -1317,16 +1318,20 @@ export async function runCliResult(argv, deps = {}) {
         json: flags.json,
         ...deps,
       });
+      const effectiveReadOnly = res.syncMode === 'read-only'
+        || Boolean(flags.pullOnly)
+        || loadConfig().syncMode === 'read-only';
       if (
         res.status === 'conflicts'
         && !flags.json
         && !flags.dryRun
         && !flags.abort
+        && !effectiveReadOnly
         && isInteractiveTerminal(deps)
       ) {
         const io = deps.tuiIO ?? createTuiIO();
         const syncDeps = { ...(deps.syncDeps ?? {}) };
-        for (const key of ['noPush', 'noApply', 'noPrune', 'noAdoptNew', 'adopt', 'noAdopt', 'migrateLegacy', 'noMigrateLegacy']) {
+        for (const key of ['pullOnly', 'noPush', 'noApply', 'noPrune', 'noAdoptNew', 'adopt', 'noAdopt', 'migrateLegacy', 'noMigrateLegacy']) {
           if (flags[key] !== undefined) syncDeps[key] = flags[key];
         }
         if (flags.message) syncDeps.message = flags.message;

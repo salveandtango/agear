@@ -606,3 +606,95 @@ test('eject and unlink restore managed links/junctions to real dirs, keep copies
   assert.equal(lstatSync(join(agentsDir, 'skill-two')).isSymbolicLink(), true);
   assert.equal(existsSync(appliedFile()), true);
 });
+
+test('P1-1: remove --keep-local preserves frontmatter secrets in secrets.env for global and project skills', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-keep-local-secrets-')));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+  const home = join(root, 'home');
+  const projDir = join(root, 'SecretApp');
+  const secretsFile = join(home, '.config', 'agear', 'secrets.env');
+  mkdirSync(join(home, '.config', 'agear'), { recursive: true });
+  mkdirSync(projDir, { recursive: true });
+  withIsolatedEnv(t, { ...baseMachineEnv(home), AGEAR_SECRETS_FILE: secretsFile });
+
+  await runCli(['init', '--no-agear-skill']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+
+  writeRepoSkill(
+    repo,
+    'keep-secret-global',
+    '---\nname: keep-secret-global\nenv:\n  - KEEP_GLOBAL_TOKEN\n---\n# Keep Global\n',
+  );
+  writeRepoSkill(
+    repo,
+    'drop-secret-global',
+    '---\nname: drop-secret-global\nenv:\n  - DROP_GLOBAL_TOKEN\n---\n# Drop Global\n',
+  );
+  writeSkill(
+    join(repo, 'projects', 'SecretApp', 'skills'),
+    'keep-secret-proj',
+    '---\nname: keep-secret-proj\nenv:\n  - KEEP_PROJ_TOKEN\n---\n# Keep Proj\n',
+  );
+  await runCli(['project', 'bind', 'SecretApp', projDir]);
+  await runCli(['apply']);
+
+  writeFileSync(
+    secretsFile,
+    [
+      'KEEP_GLOBAL_TOKEN=global-keep-val',
+      'DROP_GLOBAL_TOKEN=global-drop-val',
+      'KEEP_PROJ_TOKEN=proj-keep-val',
+      '',
+    ].join('\n'),
+    { encoding: 'utf8', mode: 0o600 },
+  );
+
+  // Global --keep-local retains its frontmatter secret in secrets.env.
+  await runCli(['remove', 'keep-secret-global', '--keep-local'], { secretsFile });
+  let envText = readFileSync(secretsFile, 'utf8');
+  assert.match(envText, /^KEEP_GLOBAL_TOKEN=global-keep-val$/mu);
+  assert.equal(existsSync(join(home, '.agents', 'skills', 'keep-secret-global', 'SKILL.md')), true);
+  assert.equal(existsSync(join(repo, 'skills', 'keep-secret-global')), false);
+
+  // Project skill --keep-local also retains its frontmatter secret in secrets.env.
+  await runCli(['remove', 'project', 'SecretApp/keep-secret-proj', '--keep-local'], { secretsFile });
+  envText = readFileSync(secretsFile, 'utf8');
+  assert.match(envText, /^KEEP_PROJ_TOKEN=proj-keep-val$/mu);
+  assert.equal(existsSync(join(projDir, '.agents', 'skills', 'keep-secret-proj', 'SKILL.md')), true);
+  assert.equal(existsSync(join(repo, 'projects', 'SecretApp', 'skills', 'keep-secret-proj')), false);
+
+  // Normal remove (without --keep-local) still cleans up orphan frontmatter secrets.
+  await runCli(['remove', 'drop-secret-global'], { secretsFile });
+  envText = readFileSync(secretsFile, 'utf8');
+  assert.doesNotMatch(envText, /DROP_GLOBAL_TOKEN/u);
+  assert.match(envText, /^(?:export\s+)?KEEP_GLOBAL_TOKEN='?global-keep-val'?$/mu);
+  assert.match(envText, /^(?:export\s+)?KEEP_PROJ_TOKEN='?proj-keep-val'?$/mu);
+});
+
+test('P2-2: eject warns before deleting repoPath when recorded host extensions exist', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-eject-ext-warn-')));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  withIsolatedEnv(t, baseMachineEnv(home));
+
+  await runCli(['init', '--no-agear-skill']);
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  const ledger = loadApplied();
+  ledger.extensions = { omp: { 'demo-ext': { path: join(repo, 'extensions', 'omp', 'demo-ext') } } };
+  saveApplied(ledger);
+
+  const extOut = await runCli(['eject']);
+  const extFlat = extOut.replace(/\n│\s+/gu, ' ');
+  assert.doesNotMatch(extFlat, /rm -rf "/u);
+  assert.match(extFlat, /Host extensions may still reference/u);
+  assert.match(extFlat, /unregister them from your AI hosts before deleting/u);
+
+  // Without recorded extensions, standard rm -rf guidance remains intact.
+  await runCli(['apply']);
+  const plainOut = await runCli(['eject']);
+  const plainFlat = plainOut.replace(/\n│\s+/gu, ' ');
+  assert.match(plainFlat, /To delete the preserved sync repository manually:\s+rm -rf "/u);
+});

@@ -18,6 +18,7 @@ import { loadApplied, loadConfig } from '../src/core/config.mjs';
 import { collectConflicts, resolveConflictById } from '../src/core/conflicts.mjs';
 import { mergeInProgress, runGit } from '../src/core/git.mjs';
 import { stripAnsi } from '../src/core/ui.mjs';
+import { runConflictResolver } from '../src/tui/conflict-flow.mjs';
 import { createScriptedTuiIO } from '../src/tui/terminal.mjs';
 
 const BIN_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agear.mjs');
@@ -966,4 +967,105 @@ test('multi-hunk final validation failure keeps choices and lets the user revise
   assert.match(text, /Merge Conflicts Resolved \(1\/1 staged\)/);
   assert.match(readFileSync(join(repoB, 'skills', 'revise-me', 'SKILL.md'), 'utf8'), /remote-2/);
   assert.doesNotMatch(readFileSync(join(repoB, 'skills', 'revise-me', 'SKILL.md'), 'utf8'), /AKIA1234567890ABCDEF/);
+});
+
+test('P1-3: interactive sync --pull-only and read-only mode do not escape into read-write conflict resolver or Keep local writes', async t => {
+  isolateProcessEnv(t);
+  const { remote, envA, envB, repoA, repoB } = await initTwoMachines(t, 'agear-ro-conflict-flow-');
+  applyEnv(envA);
+  writeSkill(repoA, 'shared', { 'SKILL.md': '---\nname: shared\n---\n# Repo version\n' });
+  await runCli(['sync']);
+
+  // Machine B starts in read-write mode and introduces an unmanaged local skill conflict + untracked private skill.
+  applyEnv(envB);
+  await runCli(['init', remote, '--no-apply']);
+  const agentsB = join(envB.HOME, '.agents', 'skills');
+  mkdirSync(join(agentsB, 'shared'), { recursive: true });
+  writeFileSync(join(agentsB, 'shared', 'SKILL.md'), '---\nname: shared\n---\n# Local unmanaged version\n');
+  mkdirSync(join(agentsB, 'private-local'), { recursive: true });
+  writeFileSync(join(agentsB, 'private-local', 'SKILL.md'), '---\nname: private-local\n---\n# Local private\n');
+
+  // 1. Interactive TTY `agear sync --pull-only` must NOT auto-launch runConflictResolver or adopt/commit/push.
+  const pullOnlyIO = createScriptedTuiIO([]);
+  const pullOnlyRes = await runCliResult(['sync', '--pull-only'], { tuiIO: pullOnlyIO });
+  assert.equal(pullOnlyRes.exitCode, 2);
+  assert.equal(pullOnlyIO.frames.length, 0, 'pull-only conflict must not launch write-repo conflict resolver');
+  assert.match(stripAnsi(pullOnlyRes.text), /Read-only \/ --pull-only sync does not write local changes back/iu);
+  assert.equal(loadConfig().syncMode, 'read-write');
+  assert.equal(existsSync(join(repoB, 'skills', 'private-local')), false);
+  assert.equal(runGit(['status', '--porcelain'], { cwd: repoB }).stdout.trim(), '');
+
+  // 2. Direct runConflictResolver with syncDeps.pullOnly disables [1] Keep local and ignores pressing `1`/`l`, allowing [2] repo.
+  const resolverPullOnlyIO = createScriptedTuiIO([
+    'enter', // open skill:shared projection conflict
+    '1', // ignored in read-only / pull-only mode
+    'l', // ignored in read-only / pull-only mode
+    '2', // Use repo version (GitHub)
+    'enter', // Apply projections
+    'enter', // dismiss Apply Result viewer
+  ]);
+  const resolverPullOnlyFlow = await runConflictResolver({
+    io: resolverPullOnlyIO,
+    syncDeps: { pullOnly: true },
+    backLabel: 'Exit',
+  });
+  const pullOnlyFrames = stripAnsi(resolverPullOnlyIO.frames.join('\n'));
+  assert.match(pullOnlyFrames, /Keep local \(disabled in read-only mode\)/u);
+  assert.match(pullOnlyFrames, /Read-only mode: writing local changes back to the sync repo is disabled\./u);
+  assert.equal(resolverPullOnlyFlow.exitCode, 0, pullOnlyFrames.slice(-2000));
+  assert.match(readFileSync(join(repoB, 'skills', 'shared', 'SKILL.md'), 'utf8'), /# Repo version/u);
+  assert.equal(runGit(['status', '--porcelain'], { cwd: repoB }).stdout.trim(), '');
+  assert.equal(existsSync(join(repoB, 'skills', 'private-local')), false);
+
+  // 3. Switch machine B to persistent read-only mode; recreate unmanaged conflict and verify interactive `agear sync` skips auto-resolver.
+  await runCli(['config', 'set', 'syncMode', 'read-only']);
+  rmSync(join(agentsB, 'shared'), { recursive: true, force: true });
+  mkdirSync(join(agentsB, 'shared'), { recursive: true });
+  writeFileSync(join(agentsB, 'shared', 'SKILL.md'), '---\nname: shared\n---\n# Another local edit\n');
+
+  const roIO = createScriptedTuiIO([]);
+  const roRes = await runCliResult(['sync'], { tuiIO: roIO });
+  assert.equal(roRes.exitCode, 2);
+  assert.equal(roIO.frames.length, 0, 'read-only sync conflict must not launch conflict resolver');
+  assert.equal(runGit(['status', '--porcelain'], { cwd: repoB }).stdout.trim(), '');
+
+  // Using repo version via runConflictResolver keeps repo clean so subsequent read-only sync exits 0.
+  const resolverRoIO = createScriptedTuiIO([
+    'enter', // open skill:shared
+    '1', // disabled / ignored
+    '2', // Use repo version
+    'enter', // Apply projections
+    'enter', // dismiss viewer
+  ]);
+  const resolverRoFlow = await runConflictResolver({ io: resolverRoIO, backLabel: 'Exit' });
+  assert.equal(resolverRoFlow.exitCode, 0);
+  assert.equal(runGit(['status', '--porcelain'], { cwd: repoB }).stdout.trim(), '');
+  const cleanRoSync = await runCliResult(['sync']);
+  assert.equal(cleanRoSync.exitCode, 0);
+
+  // 4. Read-only / pull-only conflict resolver on a paused git-merge conflict blocks resolution and hides Commit merge & push.
+  applyEnv(envA);
+  writeFileSync(join(repoA, 'skills', 'shared', 'SKILL.md'), '---\nname: shared\n---\n# Remote merge change\n');
+  await runCli(['sync']);
+
+  applyEnv(envB);
+  writeFileSync(join(repoB, 'skills', 'shared', 'SKILL.md'), '---\nname: shared\n---\n# Local merge change\n');
+  runGit(['add', 'skills/shared/SKILL.md'], { cwd: repoB });
+  runGit(['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'local divergent'], { cwd: repoB });
+  runGit(['fetch', 'origin'], { cwd: repoB });
+  const mergeRes = runGit(['merge', '--no-edit', 'origin/main'], { cwd: repoB, allowFailure: true });
+  assert.notEqual(mergeRes.status, 0);
+  assert.equal(mergeInProgress(repoB), true);
+
+  const roMergeIO = createScriptedTuiIO([
+    'enter', // open git:skills/shared/SKILL.md
+    'enter', // Back to conflicts
+    'escape', // exit resolver
+  ]);
+  const roMergeFlow = await runConflictResolver({ io: roMergeIO, backLabel: 'Exit' });
+  const roMergeText = stripAnsi(roMergeIO.frames.join('\n'));
+  assert.equal(roMergeFlow.exitCode, 2);
+  assert.match(roMergeText, /Read-only mode cannot resolve, stage, or commit Git merge conflicts\./u);
+  assert.doesNotMatch(roMergeText, /Commit merge & push/u);
+  assert.equal(mergeInProgress(repoB), true);
 });

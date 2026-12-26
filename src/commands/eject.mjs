@@ -480,7 +480,11 @@ export function runEject(opts = {}) {
     ? [`Re-run without ${style.cmd('--dry-run')} to restore standalone directories and clear local Agear state.`]
     : [
         `Your local skills are now independent folders and Agear's local state ledger has been cleared.`,
-        ...(repoExists ? [`To delete the preserved sync repository manually: ${style.cmd(`rm -rf "${repoPath}"`)}`] : []),
+        ...(repoExists
+          ? [hasRecordedExtensions
+              ? `Host extensions may still reference ${style.path(join(repoPath, 'extensions'))}; unregister them from your AI hosts before deleting ${style.path(repoPath)}.`
+              : `To delete the preserved sync repository manually: ${style.cmd(`rm -rf "${repoPath}"`)}`]
+          : []),
         `To uninstall the CLI: ${style.cmd('npm uninstall -g @salveandtango/agear')}`,
         `If you run ${style.cmd('agear sync')} again later, identical folders are re-linked safely and local edits are protected.`,
       ];

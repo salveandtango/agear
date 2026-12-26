@@ -1,5 +1,6 @@
 import { loadApplied, loadConfig } from '../core/config.mjs';
 import {
+  aheadBehind,
   conflictFiles,
   currentBranch,
   dirtyPaths,
@@ -46,6 +47,7 @@ export function buildDashboardState(opts = {}) {
       conflicts: [],
       localDirty: [],
       localUnits: [],
+      syncCounts: { ahead: 0, behind: 0, hasRemoteBranch: false },
       counts: {
         totalSkills: 0,
         syncedSkills: 0,
@@ -67,6 +69,7 @@ export function buildDashboardState(opts = {}) {
         adoptNew: 0,
         locallyDeleted: 0,
         upstreamUpdates: 0,
+        behind: 0,
       },
       hasPendingSync: false,
       hasPendingApply: false,
@@ -82,6 +85,7 @@ export function buildDashboardState(opts = {}) {
   const conflicts = merging ? conflictFiles(cfg.repoPath) : [];
   const localDirty = dirtyPaths(cfg.repoPath);
   const localUnits = groupPathsByUnit(localDirty);
+  const syncCounts = remoteUrl ? aheadBehind(cfg.repoPath, remoteName, branch) : { ahead: 0, behind: 0, hasRemoteBranch: false };
 
   const ledger = loadApplied();
   const repoSkills = discoverRepoSkills(cfg.repoPath, { hashCache });
@@ -172,6 +176,7 @@ export function buildDashboardState(opts = {}) {
     adoptNew: adoptPlan.global.length + adoptPlan.projects.length,
     locallyDeleted: deletionPlan.global.length + deletionPlan.projects.length,
     upstreamUpdates: upstreamUpdates.length,
+    behind: syncCounts.behind,
     danglingEnvProfiles,
   };
 
@@ -189,6 +194,7 @@ export function buildDashboardState(opts = {}) {
     conflicts,
     localDirty,
     localUnits,
+    syncCounts,
     skills: activeSkills,
     hosts,
     hostReports,
@@ -211,8 +217,23 @@ export function buildDashboardState(opts = {}) {
 /**
  * Determine the single clearest recommended next action for the top of the dashboard.
  */
+function readOnlySyncBadgeCounts(state) {
+  const behind = state.counts?.behind ?? state.syncCounts?.behind ?? 0;
+  const pendingApplyRaw = (state.counts?.pendingSkills ?? 0)
+    + (state.counts?.hostPending ?? 0)
+    + (state.counts?.projectPending ?? 0);
+  const pendingApply = pendingApplyRaw > 0 ? pendingApplyRaw : (state.hasPendingApply ? 1 : 0);
+  return { behind, pendingApply, total: behind + pendingApply };
+}
+
 function formatSyncBadge(state) {
   const parts = [];
+  if (state.cfg?.syncMode === 'read-only') {
+    const { behind, pendingApply } = readOnlySyncBadgeCounts(state);
+    if (behind) parts.push(`${behind} behind`);
+    if (pendingApply) parts.push(`${pendingApply} apply`);
+    return parts.join(' · ');
+  }
   const localCount = state.localUnits.length + state.counts.projectLocalModified;
   if (state.counts.locallyDeleted) parts.push(`${state.counts.locallyDeleted} deleted`);
   if (localCount) parts.push(`${localCount} local`);
@@ -455,7 +476,8 @@ export function renderDashboardHeader(state, version, opts = {}) {
   const repoMeta = state.remoteUrl
     ? `(${state.branch})`
     : `(${state.branch} · local-only)`;
-  const modeBadge = state.cfg?.syncMode === 'read-only' ? `  ${t.warn('read-only')}` : '';
+  const isReadOnly = state.cfg?.syncMode === 'read-only';
+  const modeBadge = isReadOnly ? `  ${t.warn('read-only')}` : '';
 
   const projCountLabel = state.counts.totalProjectSkills > 0
     ? `${state.counts.boundProjects} (${state.counts.totalProjectSkills} ${plural(state.counts.totalProjectSkills, 'skill')})`
@@ -494,17 +516,24 @@ export function renderDashboardHeader(state, version, opts = {}) {
   if (pendingApply > 0) {
     addIssue(`${pendingApply} pending apply`);
   }
-  const adoptNew = state.counts.adoptNew ?? 0;
-  if (adoptNew > 0) {
-    addIssue(`${adoptNew} new ${plural(adoptNew, 'skill')} to adopt`);
-  }
-  const locallyDeleted = state.counts.locallyDeleted ?? 0;
-  if (locallyDeleted > 0) {
-    addIssue(`${locallyDeleted} locally deleted ${plural(locallyDeleted, 'skill')}`);
-  }
-  const upstreamUpdates = state.counts.upstreamUpdates ?? 0;
-  if (upstreamUpdates > 0) {
-    addIssue(`${upstreamUpdates} upstream ${plural(upstreamUpdates, 'update')}`);
+  if (isReadOnly) {
+    const behindCount = state.counts?.behind ?? state.syncCounts?.behind ?? 0;
+    if (behindCount > 0) {
+      addIssue(`${behindCount} behind remote`);
+    }
+  } else {
+    const adoptNew = state.counts.adoptNew ?? 0;
+    if (adoptNew > 0) {
+      addIssue(`${adoptNew} new ${plural(adoptNew, 'skill')} to adopt`);
+    }
+    const locallyDeleted = state.counts.locallyDeleted ?? 0;
+    if (locallyDeleted > 0) {
+      addIssue(`${locallyDeleted} locally deleted ${plural(locallyDeleted, 'skill')}`);
+    }
+    const upstreamUpdates = state.counts.upstreamUpdates ?? 0;
+    if (upstreamUpdates > 0) {
+      addIssue(`${upstreamUpdates} upstream ${plural(upstreamUpdates, 'update')}`);
+    }
   }
   const messyTotal = state.audit.invalidEntries.length + state.counts.projectInvalidEntries;
   if (messyTotal > 0) {
@@ -589,11 +618,14 @@ export function buildDashboardMenuItems(state) {
     ];
   }
 
-  const syncBadgeCount = state.localUnits.length
-    + state.counts.projectLocalModified
-    + state.counts.locallyDeleted
-    + state.counts.adoptNew
-    + state.counts.upstreamUpdates;
+  const isReadOnly = state.cfg?.syncMode === 'read-only';
+  const syncBadgeCount = isReadOnly
+    ? readOnlySyncBadgeCounts(state).total
+    : (state.localUnits.length
+      + state.counts.projectLocalModified
+      + state.counts.locallyDeleted
+      + state.counts.adoptNew
+      + state.counts.upstreamUpdates);
   const syncBadgeText = formatSyncBadge(state);
   const envAttentionIds = new Set([
     ...(state.onboarding.missingEnvProfiles ?? []).map(p => `${p.scope}:${p.profile}`),

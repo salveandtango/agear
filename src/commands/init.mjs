@@ -93,6 +93,7 @@ export async function runInit(opts = {}) {
   const branch = opts.branch ? validateGitRefName(opts.branch, 'Git branch') : (cfg.branch || 'main');
   const readOnly = Boolean(opts.readOnly);
   const nextSyncMode = readOnly ? 'read-only' : cfg.syncMode;
+  const effectiveReadOnly = nextSyncMode === 'read-only';
   const remoteUrl = opts.remoteUrl ? validateGitRemoteUrl(opts.remoteUrl) : null;
   let action;
 
@@ -126,13 +127,15 @@ export async function runInit(opts = {}) {
         throw err;
       }
     }
-    if (!readOnly) {
+    if (!effectiveReadOnly) {
       scaffoldWorkspace(repoPath);
     }
     ensureGitIdentity(repoPath);
     action = hasHead(repoPath) ? 'cloned' : 'cloned-empty';
   } else if (isGitRepo(repoPath)) {
-    scaffoldWorkspace(repoPath);
+    if (!effectiveReadOnly) {
+      scaffoldWorkspace(repoPath);
+    }
     if (remoteUrl) {
       setRemoteUrl(repoPath, cfg.remote || 'origin', remoteUrl);
     }
@@ -251,8 +254,12 @@ export async function runInit(opts = {}) {
           uniqueUntracked,
           { width: null, limit: 6, inlineMax: 1, formatItem: s => style.white(s.id) },
         ),
-        `  ${style.dim('The next')} ${style.cmd('agear sync')} ${style.dim('adopts them automatically (copies into the repo and links them back).')}`,
-        `  ${style.dim('Keep any of them local-only with')} ${style.cmd('agear ignore <id>')} ${style.dim('first.')}`
+        ...(effectiveReadOnly
+          ? [`  ${style.dim('Read-only mode is active:')} ${style.cmd('agear sync')} ${style.dim('will not adopt local private skills into the sync repo.')}`]
+          : [
+              `  ${style.dim('The next')} ${style.cmd('agear sync')} ${style.dim('adopts them automatically (copies into the repo and links them back).')}`,
+              `  ${style.dim('Keep any of them local-only with')} ${style.cmd('agear ignore <id>')} ${style.dim('first.')}`,
+            ]),
       );
     }
     if (audit.invalidEntries.length) {
@@ -279,9 +286,20 @@ export async function runInit(opts = {}) {
     if (opts.noApply) {
       nextLines.push(`${style.dim('1.')} Link skills & register host extensions: ${style.cmd('agear sync')}`);
       nextLines.push(`${style.dim('2.')} Check workspace & AI tools health:     ${style.cmd('agear status')}`);
+    } else if (effectiveReadOnly) {
+      nextLines.push(`${style.dim('1.')} Check workspace & AI tools health: ${style.cmd('agear status')}`);
+      nextLines.push(`${style.dim('2.')} Daily workflow — pull and apply remote updates with ${style.cmd('agear sync')} (read-only)`);
     } else {
       nextLines.push(`${style.dim('1.')} Check workspace & AI tools health: ${style.cmd('agear status')}`);
       nextLines.push(`${style.dim('2.')} Daily workflow — edit or add skills, then run ${style.cmd('agear sync')}`);
+    }
+  } else if (effectiveReadOnly) {
+    nextLines.push(`${style.dim('1.')} Read-only mode: ${style.cmd('agear sync')} pulls and applies remote updates only (local private skills are never adopted).`);
+    if (!effectiveRemote) {
+      nextLines.push(`${style.dim('2.')} Connect a Git remote: ${style.cmd('agear config set remote <git-url>')}`);
+      nextLines.push(`${style.dim('3.')} Pull & apply locally: ${style.cmd('agear sync')}`);
+    } else {
+      nextLines.push(`${style.dim('2.')} Pull & apply locally: ${style.cmd('agear sync')}`);
     }
   } else {
     nextLines.push(`${style.dim('1.')} Your skills are adopted on sync: ${style.cmd('agear status')} ${style.dim('previews what')} ${style.cmd('agear sync')} ${style.dim(`will adopt (or place folders in ${repoSkillsDir})`)}`);
