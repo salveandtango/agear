@@ -2,7 +2,11 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**Git-backed multi-machine sync for AI agent skills, extensions, and project configs.** Keep everything in one Git repo you own and project it into Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw.
+[![npm version](https://img.shields.io/npm/v/@salveandtango/agear)](https://www.npmjs.com/package/@salveandtango/agear) [![CI](https://github.com/salveandtango/agear/actions/workflows/ci.yml/badge.svg)](https://github.com/salveandtango/agear/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**Switching machines shouldn't mean rebuilding your AI coding setup by hand.** Agear keeps your Claude Code, Codex, and Cursor skills and project configs in a Git repo you own and restores them in one command. Real credentials stay local (`0600`, never committed), and plaintext keys or `.env` files are blocked before they reach Git.
+
+Git-backed sync for AI agent skills, extensions, and project configs — one repository, projected into each agent's skill, extension, and project directories.
 
 Requires **Node.js >= 20** and **Git** · zero external runtime dependencies · [Website](https://agear.cc) · [Docs](https://agear.cc/docs) · [中文文档](https://agear.cc/zh/docs)
 
@@ -19,6 +23,21 @@ npx @salveandtango/agear --help
 npx @salveandtango/agear doctor
 ```
 
+## Why not GNU Stow / chezmoi / manual symlinks?
+
+GNU Stow, chezmoi, and hand-written symlinks are solid tools for keeping ordinary dotfiles and shell config in sync across machines. If that is all you need, they are lighter choices and you should keep using them. Agear targets a narrower, busier case: several AI coding agents, project-scoped skills, upstream skill updates, and credentials that must stay off Git.
+
+| Need | Stow / chezmoi / manual symlinks | Agear |
+| --- | --- | --- |
+| Ordinary dotfiles | Purpose-built and often simpler | Not a general dotfiles manager |
+| Multiple agents and projects | You define every link or template yourself | Knows Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw directories plus bound projects, and projects skills, extensions, and project files into them |
+| Upstream skill updates | Managed by your own Git workflow | Tracks upstream commits; locally edited skills are skipped with `UPSTREAM_LOCAL_MODIFIED` (exit 2) instead of being overwritten. Choose `agear update --force` or `agear upstream pin` |
+| Windows without admin | You pick the link strategy; native symlinks can require Developer Mode or admin | Projects skill folders with NTFS junctions; when linking is unavailable it falls back to a tracked managed copy and upgrades it back when possible |
+| Local-only credentials | Handled separately with env files, templates, or a secret manager | Declares env keys with `agear env add`, stores values in `~/.config/agear/secrets.env` (`0600`), injects them per skill with `agear run --skill`, and blocks plaintext secrets before commit with `SECRET_DETECTED` (exit 3) |
+| Conflict handling | Git plus your editor or scripts | Interactive TUI hunk-by-hunk resolver (keep local, use remote, keep both, edit) plus a versioned `-j / --json` protocol (`schema_version: 1`) and semantic exit codes for agents |
+
+If you use one tool on one machine with a handful of hand-written static links, Stow or manual symlinks are plenty. Agear is for setups that have outgrown one machine or one tool.
+
 ## When to use Agear
 
 | If you… | What Agear does |
@@ -30,9 +49,11 @@ npx @salveandtango/agear doctor
 | Use API keys or tokens in skills | Keeps secrets local in a `0600` file, injects them on demand, and blocks accidental commits |
 | Want AI agents to manage skills safely | Ships a companion skill, versioned `-j` JSON output, and semantic exit codes |
 
-If you use one agent on one machine with a handful of static skills, manual symlinks may be enough. Agear is for setups that have outgrown one machine or one tool.
-
 ## Quick Start
+
+<!-- TUI demo GIF placeholder: replace the marker below with a hosted GIF URL when available.
+     Keep binary assets out of git; embed an external URL instead. -->
+<!-- AGEAR_TUI_DEMO_GIF -->
 
 ```sh
 # 1. First machine: connect your Git repo (owner/repo, HTTPS, SSH, or local bare repo)
@@ -134,4 +155,6 @@ Claude Code, Codex, Cursor, OpenCode, OMP, Pi, DSH-TUI, and OpenClaw, plus custo
 - Website: [agear.cc](https://agear.cc) · [中文](https://agear.cc/zh/)
 - Docs: [English](https://agear.cc/docs) · [中文](https://agear.cc/zh/docs)
 - Issues: [github.com/salveandtango/agear/issues](https://github.com/salveandtango/agear/issues)
+- Contributing: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Security: [SECURITY.md](SECURITY.md)
 - [MIT License](LICENSE)

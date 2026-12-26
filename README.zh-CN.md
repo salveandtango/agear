@@ -2,7 +2,11 @@
 
 [English](README.md) | 简体中文
 
-**基于 Git 的多机同步工具，管理 AI Agent 的 Skills、Extensions 与项目配置。** 这些内容全部放在你自己的一个 Git 仓库里，再自动链接到 Claude Code、Codex、Cursor、OpenCode、OMP、Pi、DSH-TUI 与 OpenClaw。
+[![npm version](https://img.shields.io/npm/v/@salveandtango/agear)](https://www.npmjs.com/package/@salveandtango/agear) [![CI](https://github.com/salveandtango/agear/actions/workflows/ci.yml/badge.svg)](https://github.com/salveandtango/agear/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**换一台电脑，不该意味着把 AI 编码环境从头搭一遍。** Agear 把你的 Claude Code、Codex、Cursor 技能和项目配置放进一个属于你自己的 Git 仓库，一条命令就能恢复。真实凭据只留在本机（`0600`，永不提交），明文密钥和 `.env` 文件在进入 Git 之前就会被拦下。
+
+基于 Git 的 AI Agent 技能、扩展与项目配置同步工具——一个仓库，自动投影到各个 Agent 的技能、扩展与项目目录。
 
 需要 **Node.js >= 20** 与 **Git** · 零外部运行时依赖 · [官网](https://agear.cc/zh/) · [中文文档](https://agear.cc/zh/docs) · [English docs](https://agear.cc/docs)
 
@@ -19,6 +23,21 @@ npx @salveandtango/agear --help
 npx @salveandtango/agear doctor
 ```
 
+## 为什么不直接用 GNU Stow / chezmoi / 手动软链接？
+
+GNU Stow、chezmoi 和手写软链接都是同步普通 dotfiles 与终端配置的可靠方案。如果你只需要这些，它们更轻，继续用就好。Agear 面向的是一个更窄、但也更拥挤的场景：同时用好几个 AI 编码 Agent、按项目管理技能、跟进上游技能更新，以及把凭据挡在 Git 之外。
+
+| 需求 | Stow / chezmoi / 手动软链接 | Agear |
+| --- | --- | --- |
+| 普通 dotfiles | 专门为此设计，通常更简单 | 不是通用 dotfiles 管理器 |
+| 多个 Agent 与项目 | 每个链接或模板都需要自己维护 | 识别 Claude Code、Codex、Cursor、OpenCode、OMP、Pi、DSH-TUI 与 OpenClaw 的目录以及绑定项目，自动把技能、扩展和项目文件投影到对应位置 |
+| 上游技能更新 | 依赖你自己的 Git 流程 | 追踪上游提交；本地改过的技能不会被覆盖，而是以 `UPSTREAM_LOCAL_MODIFIED`（退出码 2）跳过，由你决定用 `agear update --force` 还是 `agear upstream pin` |
+| Windows 免管理员 | 链接方式要自己选；原生符号链接可能需要开发者模式或管理员权限 | 用 NTFS junction 投影；链接不可用时回退到由本地账本追踪的受管副本，条件恢复后自动升级回链接 |
+| 本机凭据 | 需要另配 env 文件、模板或密钥管理工具 | 用 `agear env add` 声明变量名，真实值保存在 `~/.config/agear/secrets.env`（`0600`），通过 `agear run --skill` 按技能注入；提交前拦截明文密钥，返回 `SECRET_DETECTED`（退出码 3） |
+| 冲突处理 | 靠 Git 加编辑器或脚本 | TUI 逐块冲突解决器（保留本地、采用远端、保留两边、手动编辑），同时提供版本化的 `-j / --json` 协议（`schema_version: 1`）与语义化退出码给 Agent 使用 |
+
+如果你只在单台机器上用一个工具、手写几个静态链接，Stow 或手动软链接完全够用。Agear 面向的是配置已经超出单机或单工具的场景。
+
 ## 什么时候适合用 Agear
 
 | 如果你的情况是…… | Agear 提供什么 |
@@ -30,9 +49,11 @@ npx @salveandtango/agear doctor
 | 技能需要 API Key 或 Token | 密钥只保存在本机 `0600` 文件里，运行时按需注入，提交前拦截泄露 |
 | 希望 AI Agent 也能安全管理技能 | 内置 companion skill、结构化 `-j` JSON 输出与语义化退出码 |
 
-如果你只在单台机器上使用单个 Agent，只维护少量固定技能，手动软链接就足够了。Agear 面向配置已经超出单机或单工具的场景。
-
 ## 快速开始
+
+<!-- TUI 演示 GIF 占位：外链就绪后，用托管的 GIF 地址替换下方标记。
+     不要把二进制资源提交进 git，请引用外部链接。 -->
+<!-- AGEAR_TUI_DEMO_GIF -->
 
 ```sh
 # 1. 第一台机器：连上你的 Git 仓库（支持 owner/repo、HTTPS、SSH 或本地裸仓库）
@@ -130,4 +151,6 @@ Claude Code、Codex、Cursor、OpenCode、OMP、Pi、DSH-TUI、OpenClaw，以及
 - 官网：[agear.cc/zh/](https://agear.cc/zh/) · [English](https://agear.cc/)
 - 文档：[中文](https://agear.cc/zh/docs) · [English](https://agear.cc/docs)
 - Issues：[github.com/salveandtango/agear/issues](https://github.com/salveandtango/agear/issues)
+- 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
+- 安全策略：[SECURITY.md](SECURITY.md)
 - [MIT License](LICENSE)
