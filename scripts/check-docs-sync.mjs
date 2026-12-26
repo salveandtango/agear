@@ -31,6 +31,8 @@ export const TOP_LEVEL_COMMANDS = Object.freeze([
   'apply',
   'import',
   'upstream',
+  'eject',
+  'unlink',
   'path',
   'upgrade',
   'self-update',
@@ -57,6 +59,7 @@ const REQUIRED_SKILL_COMMANDS = Object.freeze([
   'project',
   'ignore',
   'unignore',
+  'eject',
   'init',
   'path',
 ]);

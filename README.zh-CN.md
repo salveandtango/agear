@@ -100,6 +100,7 @@ agear sync                    # 纳入、确认、同步并应用
 3. **`agear resolve`** 用同一套流程查看和解决 Git 合并冲突及未受管的本地投影分歧：在交互式 TTY 中打开两层嵌套冲突解决器，在脚本与 AI Agent 场景下保持严格的 `-j` JSON 输出与非交互契约。
 4. **密钥只留在本地。** 用 `agear env add <skill> KEY1 'KEY2?'` 声明变量名；真实值只保存在本机 `~/.config/agear/secrets.env`（`0600` 权限，永不提交）。技能脚本只读取标准环境变量，通过 `agear run --skill <skill-id> -- <cmd>` 运行。`agear run` 按 profile 或按技能注入环境变量，目的是缩小凭证的意外暴露面（日志、崩溃转储、无关子进程）；对于已经能执行任意 Shell 命令的 Agent，它并不是权限隔离沙箱。提交、自动纳入与冲突解决前都会扫描并拦截明文 Token、`.env`、私钥与凭证文件（已核实的示例可用 `agear:allow-secret` 显式放行）。
 5. **同样为 AI Agent 设计。** 全新 `agear init` 默认安装内置 `agear` companion skill（传入 `--no-agear-skill` 可跳过，之后也可随时移除或忽略，且不会复活）；如果已有仓库缺少该技能，`agear status` 会显示一条非阻塞提示，引导运行 `agear add agear`。核心命令支持 `-j / --json`（`schema_version: 1`）与语义化退出码：`0` 成功，`1` 错误，`2` 需要处理，`3` 密钥拦截，`4` 未初始化。非交互调用绝不会因等待 TTY 确认提示而阻塞。
+6. **无损退出（随时下车）。** 想把单个技能撤出同步但保留本机目录时，运行 `agear remove <id> --keep-local`（项目技能用 `agear remove project <proj>/<id> --keep-local`）：先将软链接/Junction 还原为独立实体目录，再移除仓库条目并自动写入本机 `ignoredSkills`。想让整台机器无损退出时，运行 `agear eject --restore-copies`（别名：`agear unlink`），把全部受管软链接/Junction 还原为独立普通目录并清理本机状态账本 `v2-applied.json`，默认保留 Git 同步仓库供你自行决定去留。
 
 ### 交互式冲突解决器
 
@@ -129,7 +130,8 @@ agear sync                    # 纳入、确认、同步并应用
 | `agear add <url \| owner/repo \| path \| agear>` | 从 Git、`npx skills add ...` 命令或本地目录添加技能；或安装内置 companion skill |
 | `agear update [--check \| --sync \| --force] [id...]` | 检查或拉取上游更新；默认保护本地修改，`--force` 才会覆盖 |
 | `agear list [skills\|extensions\|projects] [query]` | 列出或过滤受管条目（也可用 `agear search` / `agear find`） |
-| `agear remove [skill\|extension\|project\|env] <id>` | 从仓库、上游记录、本机宿主或 `secrets.env` 中彻底移除（别名：`agear rm`） |
+| `agear remove [skill\|extension\|project\|env] <id> [--keep-local]` | 从仓库、上游记录、本机宿主或 `secrets.env` 中彻底移除；技能支持 `--keep-local` 保留独立实体目录并加入本机忽略列表（别名：`agear rm`） |
+| `agear eject [--restore-copies] [--dry-run] [-j]` | 将本机所有受管技能软链接/Junction 无损还原为独立实体目录并清理本机状态账本（默认保留同步仓库；别名：`agear unlink`） |
 | `agear import skills\|extension ...` | 高级用法：把任意目录中的本地技能或宿主扩展复制进仓库 |
 | `agear project [list\|add\|bind\|targets\|import\|rename\|unbind\|remove]` | 管理绑定项目与项目内技能目录 |
 | `agear ignore <id \| project/<name>/<id>>` | 将技能永久保留在本机（配合 `ignore --list`、`unignore`） |

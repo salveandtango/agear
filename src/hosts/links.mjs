@@ -323,6 +323,72 @@ export function replaceManagedCopyWithLink(target, copyPath, options = {}) {
 }
 
 /**
+ * Replace a managed symlink or Windows junction with an independent real directory copy of
+ * `sourceDir`. Swaps via sibling temp and backup entries and removes the replaced link via
+ * `removeLink` (never `rmSync`), so a failure leaves the original link untouched and a Windows
+ * junction can never be followed into the source directory.
+ */
+export function replaceLinkWithCopy(sourceDir, linkPath, options = {}) {
+  const ops = resolveLinkOps(options);
+  const linkStat = safeLstat(linkPath);
+  if (!linkStat || !linkStat.isSymbolicLink()) {
+    throw new Error(`Cannot restore non-link path as a directory copy: ${linkPath}`);
+  }
+  const sourceReal = safeRealpath(sourceDir) ?? resolve(sourceDir);
+  const srcStat = safeLstat(sourceReal);
+  if (!srcStat || !srcStat.isDirectory()) {
+    throw new Error(`Cannot restore ${linkPath}: source directory does not exist (${sourceDir})`);
+  }
+  const parent = dirname(linkPath);
+  const parentReal = safeRealpath(parent) ?? resolve(parent);
+  if (
+    samePath(parentReal, sourceReal, { platform: ops.platform })
+    || isPathWithin(parentReal, sourceReal, { platform: ops.platform })
+  ) {
+    throw new Error(`Refusing to restore ${linkPath} inside its own source directory ${sourceReal}`);
+  }
+
+  const fresh = join(parent, `.agear-restore-${randomBytes(8).toString('hex')}`);
+  try {
+    ops.copyTree(sourceReal, fresh);
+  } catch (error) {
+    try {
+      if (safeLstat(fresh)) rmSync(fresh, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of partial copy.
+    }
+    throw error;
+  }
+
+  const backup = join(parent, `.agear-restore-old-${randomBytes(8).toString('hex')}`);
+  let movedOld = false;
+  try {
+    ops.renameSync(linkPath, backup);
+    movedOld = true;
+    ops.renameSync(fresh, linkPath);
+  } catch (error) {
+    try {
+      if (safeLstat(fresh)) rmSync(fresh, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of temp copy.
+    }
+    if (movedOld) {
+      try {
+        ops.renameSync(backup, linkPath);
+      } catch {
+        if (error && typeof error === 'object') error.backupPath = backup;
+      }
+    }
+    throw error;
+  }
+  try {
+    if (safeLstat(backup)) ops.removeLink(backup, ops);
+  } catch {
+    // Best-effort cleanup of the replaced link/junction reparse point.
+  }
+}
+
+/**
  * Probe whether directory links can be created inside `probeDir`. On Windows the managed copy
  * fallback is transient (e.g. the target was temporarily on a non-NTFS path, a restricted
  * directory, or the host lacked link privilege); `apply` calls this once per target when

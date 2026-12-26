@@ -223,6 +223,8 @@ test('all CLI help screens, runtime sources, docs, and installer use agear witho
     ['rm', '-h'],
     ['remove', 'skill', '-h'],
     ['remove', 'extension', '-h'],
+    ['eject', '-h'],
+    ['unlink', '-h'],
     ['upstream', '-h'],
     ['upstream', 'list', '-h'],
     ['upstream', 'import-lock', '-h'],
