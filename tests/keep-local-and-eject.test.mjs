@@ -23,7 +23,7 @@ import { AgearError, EXIT_CODES } from '../src/core/errors.mjs';
 import { runGit } from '../src/core/git.mjs';
 import { directoryHash } from '../src/core/safety.mjs';
 import { loadUpstreams, saveUpstreams } from '../src/core/upstream.mjs';
-import { removeLinkSync, replaceLinkWithCopy } from '../src/hosts/links.mjs';
+import { removeLinkSync, replaceLinkWithCopy, samePath } from '../src/hosts/links.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_PATH = join(ROOT, 'bin', 'agear.mjs');
@@ -517,8 +517,9 @@ test('eject and unlink restore managed links/junctions to real dirs, keep copies
 
   await runCli(['project', 'bind', 'DemoProj', projDir]);
   await runCli(['apply']);
+  await runCli(['sync', '--no-adopt-new']);
 
-  // Turn skill-copy into a Windows-style managed copy fallback entry in the ledger.
+  // Turn skill-copy into a Windows-style managed copy fallback entry AFTER sync so applySkills doesn't upgrade it back to a junction on NTFS.
   removeLinkSync(join(agentsDir, 'skill-copy'));
   writeSkill(agentsDir, 'skill-copy');
   const preLedger = loadApplied();
@@ -528,8 +529,6 @@ test('eject and unlink restore managed links/junctions to real dirs, keep copies
     mode: 'copy',
   };
   saveApplied(preLedger);
-
-  await runCli(['sync', '--no-adopt-new']);
 
   // Convert project skill into a symlink/junction AFTER sync so applyProjects doesn't materialize it before eject.
   const projSkillDest = join(projDir, '.agents', 'skills', 'proj-s1');
@@ -548,7 +547,7 @@ test('eject and unlink restore managed links/junctions to real dirs, keep copies
   assert.equal(dryJson.repoPreserved, true);
   assert.equal(dryJson.wouldClearLedger, true);
   assert.equal(dryJson.ledgerCleared, false);
-  assert.ok(dryJson.counts.restored >= 3);
+  assert.equal(dryJson.counts.restored, 3);
   assert.equal(dryJson.counts.keptCopies, 1);
   assert.equal(lstatSync(join(agentsDir, 'skill-one')).isSymbolicLink(), true);
   assert.equal(lstatSync(projSkillDest).isSymbolicLink(), true);
@@ -560,7 +559,7 @@ test('eject and unlink restore managed links/junctions to real dirs, keep copies
   assert.equal(ejectJson.ok, true);
   assert.equal(ejectJson.dryRun, false);
   assert.equal(ejectJson.repoPreserved, true);
-  assert.equal(ejectJson.repoPath, repo);
+  assert.equal(samePath(ejectJson.repoPath, repo), true);
   assert.equal(ejectJson.ledgerCleared, true);
 
   for (const p of [
