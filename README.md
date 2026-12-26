@@ -141,6 +141,7 @@ Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](h
 | `agear run -p <profile> -- <cmd>` | Run a command with scoped environment injection |
 | `agear config [list\|get\|set]` | Configure tool targets, hosts, remote, `syncMode`, and ignored skills |
 | `agear path` | Print the sync workspace directory path |
+| `agear completion <bash\|zsh\|fish\|powershell>` | Generate dynamic shell Tab completion scripts |
 | `agear doctor [--no-fetch]` | Diagnose Node.js, Git/`gh`, targets, projects, and credentials |
 | `agear self-update [--check]` | Check for or install the latest CLI (alias: `agear upgrade`) |
 | `agear onboard` | Re-run the 2-step setup wizard (alias: `agear setup`) |
@@ -149,7 +150,7 @@ Run `agear <command> --help` for flags and examples.
 
 `agear sync` has no `--dry-run` by design: it adopts, commits, fetches/merges, pushes, and applies changes. Running `agear sync --dry-run` exits with status 1 and prints guidance. Use `agear status --no-fetch` (or the TUI sync preview) to inspect pending changes, or `agear apply --dry-run` for a read-only projection preview. Commands reject unknown or unsupported flags with an error instead of ignoring them.
 
-**Automatic update checks:** When installed from npm and run in an interactive terminal, `agear` checks npm in the background at most once every 24 hours (cached in `~/.local/state/agear/update-check.json`) without blocking startup. If a newer version is available, it prints a one-line notice on `stderr` (or in the TUI header). `agear` skips these checks in non-TTY/piped execution, CI (`CI=1`/`true`), `-j`/`--json`, `doctor`, `run`, `path`, `self-update`, `--help`/`--version`, and local Git checkouts (ensuring `agear doctor` writes zero files even on an uninitialized machine). Set `AGEAR_NO_UPDATE_CHECK=1` to opt out.
+**Automatic update checks:** When installed from npm and run in an interactive terminal, `agear` checks npm in the background at most once every 24 hours (cached in `~/.local/state/agear/update-check.json`) without blocking startup. If a newer version is available, it prints a one-line notice on `stderr` (or in the TUI header). `agear` skips these checks in non-TTY/piped execution, CI (`CI=1`/`true`), `-j`/`--json`, `doctor`, `run`, `path`, `self-update`, `completion`, `--help`/`--version`, and local Git checkouts (ensuring `agear doctor` writes zero files even on an uninitialized machine). Set `AGEAR_NO_UPDATE_CHECK=1` to opt out.
 
 ### Diagnostics, token estimates & upstream protection
 
@@ -158,6 +159,24 @@ Run `agear <command> --help` for flags and examples.
 - **Shadowed global skills:** when a bound project (`projects/<p>/skills/<id>`) shares an ID with a global skill (`skills/<id>`), `doctor` (`shadowedGlobalSkills`) and `status` (`shadowed_global_skills`) print a gentle informational line without altering exit codes or `next_actions`.
 - **Pre-harvest before upstream updates:** non-check `agear update` and `agear update --sync` runs harvest unsynced edits from bound projects first (blocking immediately with `SECRET_DETECTED` exit `3` if a secret is found) so `UPSTREAM_LOCAL_MODIFIED` (exit `2`) protects local project edits while updating clean peers in the same batch.
 - **Project lockfile upstream inheritance:** importing or adopting project skills automatically reads standard `<projectRoot>/skills-lock.json` and `<projectRoot>/.agents/.skill-lock.json` (or run `agear upstream import-lock --project <name>`), tracking GitHub sources under `project/<name>/<id>` in `upstreams.json`.
+
+### Shell completion
+
+Enable dynamic Tab completion for commands, flags, global/project skills, bound projects, MCP servers, env profiles, and config keys (served by a zero-subprocess `agear __complete` fast path):
+
+```sh
+# Bash (~/.bashrc or ~/.bash_profile on macOS)
+eval "$(agear completion bash)"
+
+# Zsh (~/.zshrc, after compinit)
+eval "$(agear completion zsh)"
+
+# Fish
+agear completion fish > ~/.config/fish/completions/agear.fish
+
+# PowerShell 5.1 / pwsh 7 ($PROFILE)
+agear completion powershell | Out-String | Invoke-Expression
+```
 
 ### Read-only sync & collaborator sharing
 

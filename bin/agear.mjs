@@ -5,40 +5,50 @@ if (major < 20) {
   process.exit(1);
 }
 
-const { detectJsonMode, runCliResult, VERSION } = await import('../src/cli.mjs');
-const { SCHEMA_VERSION } = await import('../src/core/errors.mjs');
-const { style, icon } = await import('../src/core/ui.mjs');
-const { runCliUpdateCheck } = await import('../src/core/update-check.mjs');
-
-const argv = process.argv.slice(2);
-const { jsonMode, isRunCommand } = detectJsonMode(argv);
-
-try {
-  const res = await runCliResult(argv);
-  if (res.text) console.log(res.text);
-  if (typeof res.exitCode === 'number') {
-    process.exitCode = res.exitCode;
+if (process.argv[2] === '__complete') {
+  try {
+    const { runFastComplete } = await import('../src/core/complete.mjs');
+    runFastComplete(process.argv.slice(3));
+  } catch {
+    // Completion must never pollute stderr or return a non-zero exit code.
   }
-  runCliUpdateCheck(argv, { currentVersion: VERSION, stderr: process.stderr });
-} catch (error) {
-  const msg = error instanceof Error ? error.message : String(error);
-  const exitCode = Number.isInteger(error?.exitCode) ? error.exitCode : 1;
-  process.exitCode = exitCode;
-  if (jsonMode && !isRunCommand) {
-    console.log(JSON.stringify({
-      schema_version: SCHEMA_VERSION,
-      ok: false,
-      code: error?.code ?? 'ERROR',
-      error: msg,
-      ...(error?.syncMode ? { sync_mode: error.syncMode } : {}),
-      ...(error?.pullOnly ? { pull_only: true } : {}),
-      ...(error?.warnings?.length ? { warnings: error.warnings } : {}),
-      ...(error?.details ? { details: error.details } : {}),
-      ...(error?.nextActions?.length ? { next_actions: error.nextActions } : {}),
-    }, null, 2));
-  } else if (error?.suppressPrefix) {
-    console.error(`${icon.err()} ${msg}`);
-  } else {
-    console.error(`${icon.err()} ${style.boldRed('agear:')} ${msg}`);
+  process.exitCode = 0;
+} else {
+  const { detectJsonMode, runCliResult, VERSION } = await import('../src/cli.mjs');
+  const { SCHEMA_VERSION } = await import('../src/core/errors.mjs');
+  const { style, icon } = await import('../src/core/ui.mjs');
+  const { runCliUpdateCheck } = await import('../src/core/update-check.mjs');
+
+  const argv = process.argv.slice(2);
+  const { jsonMode, isRunCommand } = detectJsonMode(argv);
+
+  try {
+    const res = await runCliResult(argv);
+    if (res.text) console.log(res.text);
+    if (typeof res.exitCode === 'number') {
+      process.exitCode = res.exitCode;
+    }
+    runCliUpdateCheck(argv, { currentVersion: VERSION, stderr: process.stderr });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    const exitCode = Number.isInteger(error?.exitCode) ? error.exitCode : 1;
+    process.exitCode = exitCode;
+    if (jsonMode && !isRunCommand) {
+      console.log(JSON.stringify({
+        schema_version: SCHEMA_VERSION,
+        ok: false,
+        code: error?.code ?? 'ERROR',
+        error: msg,
+        ...(error?.syncMode ? { sync_mode: error.syncMode } : {}),
+        ...(error?.pullOnly ? { pull_only: true } : {}),
+        ...(error?.warnings?.length ? { warnings: error.warnings } : {}),
+        ...(error?.details ? { details: error.details } : {}),
+        ...(error?.nextActions?.length ? { next_actions: error.nextActions } : {}),
+      }, null, 2));
+    } else if (error?.suppressPrefix) {
+      console.error(`${icon.err()} ${msg}`);
+    } else {
+      console.error(`${icon.err()} ${style.boldRed('agear:')} ${msg}`);
+    }
   }
 }

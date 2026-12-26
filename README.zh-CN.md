@@ -141,6 +141,7 @@ agear sync                    # 纳入、确认、同步并应用
 | `agear run -p <profile> -- <cmd>` | 按 profile 注入环境变量后执行命令 |
 | `agear config [list\|get\|set]` | 配置工具目标、宿主、远端、`syncMode` 与忽略技能 |
 | `agear path` | 输出同步工作区目录路径 |
+| `agear completion <bash\|zsh\|fish\|powershell>` | 生成动态 Shell Tab 补全脚本 |
 | `agear doctor [--no-fetch]` | 诊断 Node.js、Git/`gh`、目标目录、绑定项目与凭证 |
 | `agear self-update [--check]` | 检查或安装最新 CLI（别名：`agear upgrade`） |
 | `agear onboard` | 重新运行两步引导（别名：`agear setup`） |
@@ -154,6 +155,24 @@ agear sync                    # 纳入、确认、同步并应用
 - **已绑定项目同名提醒（`shadowedGlobalSkills`）**：当已绑定项目 `<repo>/projects/<p>/skills/<id>` 与全局 `<repo>/skills/<id>` 同名时，`doctor`（`shadowedGlobalSkills`）与 `status`（`shadowed_global_skills`）仅作温和提示，不改变退出码，也不进入 `next_actions`。
 - **上游更新前置回采**：非 `--check` 的 `agear update` 与 `agear update --sync` 在检查/覆盖上游前先对绑定项目执行回采（命中密钥立即以 `SECRET_DETECTED` 退出码 `3` 阻断），确保尚未执行 `agear sync` 的本地项目魔改也能被 `UPSTREAM_LOCAL_MODIFIED`（退出码 `2`）精准保护，同时正常更新同批其他未改动的项目与全局 Skill。
 - **项目级标准 lockfile 上游继承**：导入或自动纳管项目 Skill 时，仅检查标准 `<projectRoot>/skills-lock.json` 与 `<projectRoot>/.agents/.skill-lock.json`（或手动运行 `agear upstream import-lock --project <name>`），自动将 GitHub 上游写入 `upstreams.json` 的 `project/<name>/<id>` 条目。
+
+### Shell Tab 补全
+
+启用动态 Tab 补全，覆盖命令、参数、全局/项目技能、绑定项目、MCP 服务、env profile 与配置项（由零子进程的 `agear __complete` 极速通道驱动）：
+
+```sh
+# Bash（写入 ~/.bashrc，macOS 可写入 ~/.bash_profile）
+eval "$(agear completion bash)"
+
+# Zsh（写入 ~/.zshrc，位于 compinit 之后）
+eval "$(agear completion zsh)"
+
+# Fish
+agear completion fish > ~/.config/fish/completions/agear.fish
+
+# PowerShell 5.1 / pwsh 7（写入 $PROFILE）
+agear completion powershell | Out-String | Invoke-Expression
+```
 
 ### 只读同步与协作者共享
 
