@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { isSkillIgnored, PROJECT_SKILL_TARGET_PRESETS, userHome } from './config.mjs';
@@ -8,6 +8,7 @@ import { icon, style } from './ui.mjs';
 import { safeLstat, safeRealpath } from '../hosts/common.mjs';
 import { isSafeChildRelativePath } from '../hosts/projects.mjs';
 import { discoverRepoSkillEntries } from '../hosts/skills.mjs';
+import { runGit } from './git.mjs';
 
 export const MAX_SKILL_MD_BYTES = 1024 * 1024;
 
@@ -169,12 +170,32 @@ export function detectDuplicateWorkspaceSkills(repoDir, cfg, {
       const content = localHash === globalHash ? 'identical' : 'diverged';
       const relPath = `${presetRel}/${name}/SKILL.md`.replace(/\\/gu, '/');
 
+      // Timestamps: local from fs, global from git log (fallback to fs mtime).
+      let localMtime = null;
+      try { localMtime = statSync(localMdReal).mtimeMs; } catch { /* ignore */ }
+
+      let globalMtime = null;
+      let globalMtimeSource = 'fs';
+      try {
+        const gitResult = runGit(['log', '-1', '--format=%cI', '--', `skills/${name}`], { cwd: repoDir, allowFailure: true });
+        if (gitResult?.status === 0 && gitResult.stdout) {
+          globalMtime = new Date(gitResult.stdout.trim()).getTime();
+          globalMtimeSource = 'git';
+        }
+      } catch { /* fall through to fs */ }
+      if (globalMtime === null) {
+        try { globalMtime = statSync(globalMdReal).mtimeMs; globalMtimeSource = 'fs'; } catch { /* ignore */ }
+      }
+
       hits.push({
         id: name,
         path: relPath,
         content,
         local_hash: localHash,
         global_hash: globalHash,
+        local_mtime: localMtime,
+        global_mtime: globalMtime,
+        global_mtime_source: globalMtimeSource,
       });
     }
   }
@@ -198,12 +219,20 @@ export function formatDuplicateWorkspaceSkillWarnings(items) {
 export function formatDuplicateWorkspaceSkillsText(items, { limit = 5 } = {}) {
   if (!Array.isArray(items) || !items.length) return '';
 
+  function formatDateHint(item) {
+    if (item.content !== 'diverged') return '';
+    const localDate = item.local_mtime ? new Date(item.local_mtime).toISOString().slice(0, 10) : '?';
+    const globalDate = item.global_mtime ? new Date(item.global_mtime).toISOString().slice(0, 10) : '?';
+    return ` (local: ${localDate}, global: ${globalDate})`;
+  }
+
   if (items.length === 1) {
     const item = items[0];
     const verb = item.content === 'identical' ? 'matches' : 'differs from';
+    const dateHint = formatDateHint(item);
     return [
       `${icon.warn()} ${style.yellow(`Duplicate workspace skill: ${item.id} (${item.path})`)}`,
-      `  Content ${verb} the global ${item.id}; this workspace is not bound to Agear and local files were not changed.`,
+      `  Content ${verb} the global ${item.id}${dateHint}; this workspace is not bound to Agear and local files were not changed.`,
       `  Next: bind it with ${style.cmd('`agear project add .`')}, or rename/remove the local copy.`,
     ].join('\n');
   }
@@ -217,7 +246,8 @@ export function formatDuplicateWorkspaceSkillsText(items, { limit = 5 } = {}) {
   for (const item of shown) {
     const statusText = item.content === 'identical' ? 'matches global' : 'differs from global';
     const statusStyled = item.content === 'identical' ? style.dim(statusText) : style.yellow(statusText);
-    lines.push(`  - ${style.white(item.id.padEnd(idWidth))}  ${style.path(item.path.padEnd(pathWidth))}  ${statusStyled}`);
+    const dateHint = formatDateHint(item);
+    lines.push(`  - ${style.white(item.id.padEnd(idWidth))}  ${style.path(item.path.padEnd(pathWidth))}  ${statusStyled}${dateHint}`);
   }
   if (items.length > shown.length) {
     lines.push(`  ${style.dim(`… and ${items.length - shown.length} more (run agear doctor for the full list).`)}`);

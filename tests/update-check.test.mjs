@@ -553,13 +553,11 @@ test('bin/agear.mjs in a non-git install emits stderr notice only, preserves std
   );
 
   // 3. Non-zero exit code (doctor --no-fetch returns exit 1 when workspace is not initialized) is preserved
+  // Note: 'doctor' is now in SKIP_COMMANDS, so update check is skipped and stderr is empty
   const doctorRes = runForcedTty(['doctor', '--no-fetch']);
   assert.equal(doctorRes.status, 1);
   assert.doesNotMatch(doctorRes.stdout, /Update available/);
-  assert.equal(
-    stripAnsi(doctorRes.stderr).trim(),
-    `Update available: v${pkg.version} → v99.0.0 · run agear self-update`,
-  );
+  assert.equal(stripAnsi(doctorRes.stderr).trim(), '');
   const repoDir = join(home, '.local', 'state', 'agear', 'repo');
   // 4. Opt-out / CI / JSON / path / --version suppress stderr notice completely
   const optOutRes = runForcedTty(['config', 'list'], { AGEAR_NO_UPDATE_CHECK: '1' });

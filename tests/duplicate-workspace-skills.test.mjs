@@ -102,20 +102,22 @@ test('duplicateWorkspaceSkills detects identical vs diverged raw bytes (LF vs CR
   const statusHuman = await runCliResult(['status', '--no-fetch'], { cwd: workspace });
   assert.equal(statusHuman.exitCode, EXIT_CODES.OK);
   assert.match(statusHuman.text, /! Duplicate workspace skill: db-report \(\.claude\/skills\/db-report\/SKILL\.md\)/);
-  assert.match(statusHuman.text, /Content differs from the global db-report; this workspace is not bound to Agear and local files were not changed\./);
+  assert.match(statusHuman.text, /Content differs from the global db-report \(local: \d{4}-\d{2}-\d{2}, global: \d{4}-\d{2}-\d{2}\); this workspace is not bound to Agear and local files were not changed\./);
   assert.match(statusHuman.text, /Next: bind it with `agear project add \.`, or rename\/remove the local copy\./);
 
   const statusJsonRes = await runCliResult(['status', '--no-fetch', '-j'], { cwd: workspace });
   assert.equal(statusJsonRes.exitCode, EXIT_CODES.OK);
   const statusJson = JSON.parse(statusJsonRes.text);
   assert.equal(statusJson.duplicateWorkspaceSkills.length, 1);
-  assert.deepEqual(statusJson.duplicateWorkspaceSkills[0], {
-    id: 'db-report',
-    path: '.claude/skills/db-report/SKILL.md',
-    content: 'diverged',
-    local_hash: sha(crlfBytes),
-    global_hash: sha(lfBytes),
-  });
+  const hit0 = statusJson.duplicateWorkspaceSkills[0];
+  assert.equal(hit0.id, 'db-report');
+  assert.equal(hit0.path, '.claude/skills/db-report/SKILL.md');
+  assert.equal(hit0.content, 'diverged');
+  assert.equal(hit0.local_hash, sha(crlfBytes));
+  assert.equal(hit0.global_hash, sha(lfBytes));
+  assert.ok(hit0.local_mtime !== undefined);
+  assert.ok(hit0.global_mtime !== undefined);
+  assert.ok(['git', 'fs'].includes(hit0.global_mtime_source));
   assert.ok(statusJson.warnings.some(w => w.includes('db-report')));
   assert.ok(!(statusJson.next_actions ?? []).some(a => /project add/i.test(a.command)));
 
