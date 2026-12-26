@@ -1,3 +1,4 @@
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { knownSkillTargets, loadApplied, loadConfig } from '../core/config.mjs';
 import { buildEnvLookup, evaluateProfile, loadAllEnvProfiles } from '../core/env.mjs';
@@ -21,16 +22,28 @@ import {
   validateGitRemoteUrl,
 } from '../core/git.mjs';
 import { inspectOnboarding } from '../core/onboarding.mjs';
+import { isValidId } from '../core/safety.mjs';
+import { summarizeSkillsTokenFootprint } from '../core/skill-meta.mjs';
 import { callout, formatSampleList, icon, section, stripControlChars, style } from '../core/ui.mjs';
 import {
   detectDuplicateWorkspaceSkills,
+  detectShadowedGlobalSkills,
   formatDuplicateWorkspaceSkillsText,
   formatDuplicateWorkspaceSkillWarnings,
+  formatShadowedGlobalSkillsLine,
 } from '../core/workspace-skills.mjs';
+import { safeLstat, safeRealpath } from '../hosts/common.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { inspectMcp } from '../hosts/mcp.mjs';
 import { auditBoundProjects, inspectProjects } from '../hosts/projects.mjs';
-import { auditLocalSkills, findUnenabledSkillTargets, inspectSkills, uniqueUntrackedSkills } from '../hosts/skills.mjs';
+import {
+  auditLocalSkills,
+  discoverRepoSkillEntries,
+  findUnenabledSkillTargets,
+  inspectSkills,
+  skillTargetPhysicalKey,
+  uniqueUntrackedSkills,
+} from '../hosts/skills.mjs';
 
 function parseNodeMajor(rawVersion) {
   const cleaned = String(rawVersion ?? '').trim().replace(/^v/i, '');
@@ -96,7 +109,166 @@ function formatDoctorText(checks, summary) {
   return lines.join('\n');
 }
 
-function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger = null, opts = {}) {
+function formatSkillsMetadataLines(estimate) {
+  if (!estimate) return [];
+  const countStr = String(estimate.skill_count);
+  const tokensStr = estimate.estimated_metadata_tokens.toLocaleString('en-US');
+  const lines = [
+    `${icon.info()} ${style.white('Global skills metadata:')} ${style.white(`${countStr} unique`)} ${style.dim(`(~${tokensStr} tokens est. per session)`)}`,
+  ];
+  if (estimate.suggest_project_split) {
+    const top = (estimate.top_heavy_skills ?? []).slice(0, 3);
+    if (top.length > 0) {
+      const topList = top
+        .map(s => `${style.white(s.id)} ${style.dim(`(~${s.estimated_tokens})`)}`)
+        .join(style.dim(', '));
+      lines.push(`  ${style.dim('Top heavy skills:')} ${topList}`);
+    }
+    lines.push(
+      `  ${style.dim('Consider moving project-specific skills into bound projects with')} ${style.cmd('agear project add .')} ${style.dim('/')} ${style.cmd('agear project move')}`,
+    );
+  }
+  return lines;
+}
+
+function collectSkillInventory(cfg, repoInitialized, { platform = process.platform, repoSkills = null } = {}) {
+  const configuredTargets = Array.isArray(cfg?.skillTargets) ? cfg.skillTargets.filter(Boolean) : [];
+  const known = knownSkillTargets();
+  const configuredKeys = new Set(configuredTargets.map(t => skillTargetPhysicalKey(t, { platform })));
+
+  const candidateTargets = [];
+  for (const k of known) {
+    const key = skillTargetPhysicalKey(k.path, { platform });
+    const enabled = configuredKeys.has(key);
+    if (enabled || k.detected) {
+      candidateTargets.push({ alias: k.alias, path: k.path, enabled, detected: Boolean(k.detected), key });
+    }
+  }
+  for (const t of configuredTargets) {
+    const key = skillTargetPhysicalKey(t, { platform });
+    const matchedKnown = known.find(k => skillTargetPhysicalKey(k.path, { platform }) === key);
+    candidateTargets.push({
+      alias: matchedKnown?.alias ?? 'custom',
+      path: t,
+      enabled: true,
+      detected: existsSync(t) || Boolean(matchedKnown?.detected),
+      key,
+    });
+  }
+
+  // Deduplicate scanned targets by physical path so symlinked targets are never double-counted.
+  const byPhysKey = new Map();
+  for (const cand of candidateTargets) {
+    const st = safeLstat(cand.path);
+    const isSym = Boolean(st?.isSymbolicLink());
+    const existing = byPhysKey.get(cand.key);
+    if (!existing) {
+      byPhysKey.set(cand.key, {
+        alias: cand.alias,
+        path: cand.path,
+        enabled: cand.enabled,
+        detected: cand.detected,
+        isSym,
+      });
+    } else {
+      existing.enabled = existing.enabled || cand.enabled;
+      existing.detected = existing.detected || cand.detected;
+      if (existing.isSym && !isSym) {
+        existing.path = cand.path;
+        existing.alias = cand.alias;
+        existing.isSym = false;
+      } else if (existing.alias === 'custom' && cand.alias !== 'custom') {
+        existing.alias = cand.alias;
+      }
+    }
+  }
+
+  const instancesById = new Map();
+  const recordInstance = (id, physDir) => {
+    const physKey = skillTargetPhysicalKey(physDir, { platform });
+    let rec = instancesById.get(id);
+    if (!rec) {
+      rec = { physKeys: new Set(), skillDir: physDir };
+      instancesById.set(id, rec);
+    }
+    rec.physKeys.add(physKey);
+  };
+
+  if (repoInitialized && Array.isArray(repoSkills)) {
+    for (const s of repoSkills) {
+      recordInstance(s.id, s.path);
+    }
+  }
+
+  const scanned_targets = [];
+  for (const target of byPhysKey.values()) {
+    let skill_count = 0;
+    if (existsSync(target.path)) {
+      let names = [];
+      try {
+        names = readdirSync(target.path).sort();
+      } catch {
+        names = [];
+      }
+      for (const name of names) {
+        if (name.startsWith('.') || !isValidId(name)) continue;
+        const entryPath = join(target.path, name);
+        let entryStat;
+        try {
+          entryStat = safeLstat(entryPath);
+        } catch {
+          continue;
+        }
+        if (!entryStat) continue;
+        const resolved = entryStat.isSymbolicLink() ? safeRealpath(entryPath) : entryPath;
+        if (!resolved) continue;
+        let resolvedStat;
+        try {
+          resolvedStat = safeLstat(resolved);
+        } catch {
+          continue;
+        }
+        if (!resolvedStat || !resolvedStat.isDirectory()) continue;
+        if (!existsSync(join(resolved, 'SKILL.md'))) continue;
+        skill_count += 1;
+        recordInstance(name, resolved);
+      }
+    }
+    scanned_targets.push({
+      alias: target.alias,
+      path: target.path,
+      enabled: target.enabled,
+      detected: target.detected,
+      skill_count,
+    });
+  }
+
+  let total_instances = 0;
+  const duplicate_skill_ids = [];
+  const uniqueSkillEntries = [];
+  for (const [id, rec] of [...instancesById.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    total_instances += rec.physKeys.size;
+    if (rec.physKeys.size > 1) {
+      duplicate_skill_ids.push(id);
+    }
+    uniqueSkillEntries.push({ id, skillDir: rec.skillDir });
+  }
+
+  const unique_skills = instancesById.size;
+  return {
+    inventory: {
+      initialized: Boolean(repoInitialized),
+      scanned_targets,
+      total_instances,
+      unique_skills,
+      duplicate_instances: Math.max(0, total_instances - unique_skills),
+      duplicate_skill_ids,
+    },
+    uniqueSkillEntries,
+  };
+}
+
+function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger = null, opts = {}, inventory = null) {
   const configuredTargets = cfg?.skillTargets ?? [];
   const unenabled = findUnenabledSkillTargets(configuredTargets, knownSkillTargets(), { platform: opts?.platform });
   if (unenabled.length > 0) {
@@ -105,7 +277,7 @@ function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger =
       title: 'Skill targets',
       status: 'warn',
       detail: `Configured: ${configuredTargets.join(', ')}; detected but not enabled: ${unenabled.map(t => t.alias).join(', ')}`,
-      fix: 'agear config set skillTargets all-detected',
+      ...(repoInitialized ? { fix: 'agear config set skillTargets all-detected' } : {}),
     });
   } else {
     addCheck({
@@ -116,8 +288,11 @@ function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger =
     });
   }
 
+  const scanTargets = repoInitialized
+    ? configuredTargets
+    : (inventory?.scanned_targets?.map(t => t.path) ?? configuredTargets);
   const repoLookup = repoInitialized ? cfg.repoPath : join(cfg.repoPath, '__uninitialized__');
-  const audit = auditLocalSkills(repoLookup, configuredTargets, {
+  const audit = auditLocalSkills(repoLookup, scanTargets, {
     ignoredSkills: cfg.ignoredSkills,
     recordedSkills: ledger?.skills ?? null,
   });
@@ -125,7 +300,14 @@ function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger =
   if (uniqueUntracked.length > 0 || audit.invalidEntries.length > 0) {
     const parts = [];
     if (uniqueUntracked.length > 0) {
-      parts.push(`${uniqueUntracked.length} untracked, adopted on next sync (${formatSampleList(uniqueUntracked, 4, s => s.id)})`);
+      if (repoInitialized) {
+        parts.push(`${uniqueUntracked.length} untracked, adopted on next sync (${formatSampleList(uniqueUntracked, 4, s => s.id)})`);
+      } else {
+        const dupNote = inventory?.duplicate_instances > 0
+          ? `; ${inventory.duplicate_instances} duplicate instance(s)`
+          : '';
+        parts.push(`${uniqueUntracked.length} existing skill(s) across ${inventory?.scanned_targets?.length ?? scanTargets.length} target(s)${dupNote} (${formatSampleList(uniqueUntracked, 4, s => s.id)})`);
+      }
     }
     if (audit.invalidEntries.length > 0) {
       parts.push(`${audit.invalidEntries.length} messy (${formatSampleList(audit.invalidEntries, 4, e => `${e.name}:${e.reason}`)})`);
@@ -135,9 +317,13 @@ function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger =
       title: 'Local skills hygiene',
       status: 'warn',
       detail: parts.join('; '),
-      fix: uniqueUntracked.length > 0
-        ? 'agear sync (or agear ignore <id>)'
-        : `Clean invalid entries in ${configuredTargets.join(', ')}`,
+      ...(repoInitialized
+        ? {
+            fix: uniqueUntracked.length > 0
+              ? 'agear sync (or agear ignore <id>)'
+              : `Clean invalid entries in ${configuredTargets.join(', ')}`,
+          }
+        : {}),
     });
   } else {
     addCheck({
@@ -703,6 +889,11 @@ export function runDoctor(opts = {}) {
   let cfg = null;
   let configError = null;
   let mcpSummary = null;
+  let repoInitialized = false;
+  let repoSkills = [];
+  let skillInventory = null;
+  let skillsTokenEstimate = null;
+  let shadowedGlobalSkills = [];
   try {
     cfg = loadConfig();
   } catch (error) {
@@ -718,6 +909,9 @@ export function runDoctor(opts = {}) {
       fix: 'Fix or reset your agear v2-config.json file',
     });
   } else if (!gitInstalled || !isGitRepo(cfg.repoPath)) {
+    const invRes = collectSkillInventory(cfg, false, { platform: opts.platform });
+    skillInventory = invRes.inventory;
+    skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
     addCheck({
       id: 'workspace.init',
       title: 'Sync workspace',
@@ -728,8 +922,18 @@ export function runDoctor(opts = {}) {
       fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
     });
     addHostChecks(addCheck, cfg, null, false);
-    addSkillTargetAndHygieneChecks(addCheck, cfg, false, null, opts);
+    addSkillTargetAndHygieneChecks(addCheck, cfg, false, null, opts, skillInventory);
   } else {
+    repoInitialized = true;
+    repoSkills = discoverRepoSkillEntries(cfg.repoPath);
+    const invRes = collectSkillInventory(cfg, true, { platform: opts.platform, repoSkills });
+    skillInventory = invRes.inventory;
+    skillsTokenEstimate = summarizeSkillsTokenFootprint(
+      repoSkills.map(s => ({ id: s.id, skillDir: s.path })),
+      { scope: 'global-unique' },
+    );
+    shadowedGlobalSkills = detectShadowedGlobalSkills(cfg.repoPath, cfg, { repoSkills });
+
     addWorkspaceAndRemoteChecks(addCheck, cfg, opts);
 
     const ledger = loadApplied();
@@ -748,7 +952,7 @@ export function runDoctor(opts = {}) {
     }
 
     addHostChecks(addCheck, cfg, ledger, true);
-    addSkillTargetAndHygieneChecks(addCheck, cfg, true, ledger, opts);
+    addSkillTargetAndHygieneChecks(addCheck, cfg, true, ledger, opts, skillInventory);
     addSkillProjectionCheck(addCheck, cfg, ledger);
     addProjectChecks(addCheck, cfg, ledger, onboarding);
     addEnvChecks(addCheck, cfg, opts);
@@ -758,8 +962,13 @@ export function runDoctor(opts = {}) {
   const summary = summarizeChecks(checks);
   const ok = summary.fail === 0;
   const exitCode = ok ? 0 : 1;
-  const duplicateWorkspaceSkills = cfg && gitInstalled && isGitRepo(cfg.repoPath)
-    ? detectDuplicateWorkspaceSkills(cfg.repoPath, cfg, { cwd: opts.cwd, platform: opts.platform })
+  const duplicateWorkspaceSkills = cfg && repoInitialized
+    ? detectDuplicateWorkspaceSkills(cfg.repoPath, cfg, {
+        cwd: opts.cwd,
+        platform: opts.platform,
+        repoSkills,
+        env: opts.env,
+      })
     : [];
   const duplicateWarnings = formatDuplicateWorkspaceSkillWarnings(duplicateWorkspaceSkills);
 
@@ -772,6 +981,9 @@ export function runDoctor(opts = {}) {
     repoPath: cfg?.repoPath ?? null,
     checks,
     ...(mcpSummary ? { mcp: mcpSummary } : {}),
+    skillInventory,
+    skillsTokenEstimate,
+    shadowedGlobalSkills,
     duplicateWorkspaceSkills,
     ...(combinedWarnings.length ? { warnings: combinedWarnings } : {}),
   };
@@ -780,9 +992,15 @@ export function runDoctor(opts = {}) {
     return { text: JSON.stringify(payload, null, 2), ...payload, exitCode };
   }
 
+  const blocks = [formatDoctorText(checks, summary)];
+  const metaLines = formatSkillsMetadataLines(skillsTokenEstimate);
+  if (metaLines.length) blocks.push(metaLines.join('\n'));
+  const shadowedLine = formatShadowedGlobalSkillsLine(shadowedGlobalSkills);
+  if (shadowedLine) blocks.push(shadowedLine);
   const dupText = formatDuplicateWorkspaceSkillsText(duplicateWorkspaceSkills, { limit: Infinity });
+  if (dupText) blocks.push(dupText);
   return {
-    text: dupText ? `${formatDoctorText(checks, summary)}\n\n${dupText}` : formatDoctorText(checks, summary),
+    text: blocks.join('\n\n'),
     ...payload,
     exitCode,
   };

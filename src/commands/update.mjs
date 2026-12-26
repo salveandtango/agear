@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
 import { getBuiltinAgearSkill, isBuiltinAgearSpec, isBuiltinSkillMeta } from '../core/builtin-skill.mjs';
-import { assertWorkspaceInitialized, loadConfig, resolvePathArg } from '../core/config.mjs';
+import { assertWorkspaceInitialized, loadApplied, loadConfig, resolvePathArg } from '../core/config.mjs';
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import { dirtyPaths } from '../core/git.mjs';
 import {
@@ -38,6 +38,7 @@ import {
   loadUpstreams,
   normalizeRepoSpec,
   parseAddCommandInput,
+  projectSkillLockPaths,
   resolveCloneSubdir,
   resolveRemoteHead,
   resolveRemoteHeadAsync,
@@ -47,7 +48,7 @@ import {
   shallowCloneAsync,
 } from '../core/upstream.mjs';
 import { copyTreeDereference, safeLstat, safeRealpath } from '../hosts/common.mjs';
-import { detectProjectSkillRels, ensureRepoProjectSkillsDir } from '../hosts/projects.mjs';
+import { detectProjectSkillRels, ensureRepoProjectSkillsDir, harvestProjects } from '../hosts/projects.mjs';
 import { runApply } from './apply.mjs';
 import { runProject } from './project.mjs';
 import { runSync } from './sync.mjs';
@@ -99,12 +100,14 @@ function resolveSafeUpstreamDest(repoPath, id, meta) {
     return {
       label: `project/${meta.project}/${skillId}`,
       destDir: join(repoPath, 'projects', meta.project, 'skills', skillId),
+      skillId,
     };
   }
   if (!isValidId(id)) return null;
   return {
     label: `skill/${id}`,
     destDir: join(repoPath, 'skills', id),
+    skillId: id,
   };
 }
 
@@ -160,9 +163,21 @@ async function processUpstreamGroup(group, index, { cfg, check, overwrite = fals
         result.errors.push(`${target.label}: ${error.message}`);
         continue;
       }
-      const { sub, dir: srcDir } = resolvedSrc;
+      let { sub, dir: srcDir } = resolvedSrc;
       const destDir = target.destDir;
-      const mdStat = safeLstat(join(srcDir, 'SKILL.md'));
+      let mdStat = safeLstat(join(srcDir, 'SKILL.md'));
+      if ((!mdStat || !mdStat.isFile()) && (!meta.subpath || meta.subpath === '.')) {
+        try {
+          const matches = discoverSkillsInClone(cloned.dir).filter(d => d.id === target.skillId);
+          if (matches.length === 1) {
+            sub = matches[0].subpath;
+            srcDir = matches[0].dir;
+            mdStat = safeLstat(join(srcDir, 'SKILL.md'));
+          }
+        } catch {
+          // Keep standard missing-SKILL.md error below.
+        }
+      }
       if (!mdStat || !mdStat.isFile()) {
         result.errors.push(`${target.label}: upstream subpath "${sub}" no longer contains SKILL.md in ${group.source}`);
         continue;
@@ -178,6 +193,7 @@ async function processUpstreamGroup(group, index, { cfg, check, overwrite = fals
         if (upstreamHash === meta.treeHash || upstreamHash === beforeComparableHash) {
           result.skillUpdates.push([id, {
             ...meta,
+            subpath: sub,
             commit: cloned.commit,
             treeHash: upstreamHash === beforeComparableHash ? beforeComparableHash : meta.treeHash,
             updatedAt: new Date().toISOString(),
@@ -203,6 +219,7 @@ async function processUpstreamGroup(group, index, { cfg, check, overwrite = fals
       const afterHash = copyUpstreamTree(srcDir, destDir, exclude);
       result.skillUpdates.push([id, {
         ...meta,
+        subpath: sub,
         commit: cloned.commit,
         treeHash: afterHash,
         updatedAt: new Date().toISOString(),
@@ -647,6 +664,13 @@ export async function runUpdateSkills(args, opts = {}) {
   };
 
   try {
+    // Pre-harvest bound project local edits before checking/overwriting upstreams so
+    // UPSTREAM_LOCAL_MODIFIED protects unsynced project changes and SECRET_DETECTED blocks immediately.
+    if (!opts.check && !opts.alreadyHarvested && cfg.syncMode !== 'read-only' && Object.keys(cfg.projects ?? {}).length > 0) {
+      progress.update('Checking bound projects for local edits...');
+      harvestProjects(cfg.repoPath, cfg, loadApplied());
+    }
+
     let upstreamsChanged = false;
     if (builtinSelected.length > 0) {
       const builtin = getBuiltinAgearSkill();
@@ -998,10 +1022,27 @@ export function runUpstream(args, opts = {}) {
   }
 
   if (sub === 'import-lock') {
-    const lockPath = rest[0]
-      ? resolvePathArg(rest[0])
-      : defaultSkillLockPath();
-    const { imported, skipped } = importFromSkillLock(cfg.repoPath, lockPath);
+    const project = opts.project || null;
+    if (project && !isValidProjectName(project)) {
+      throw new Error(`Invalid project name "${project}". Use letters, digits, dots, hyphens, or underscores.`);
+    }
+    let lockPath;
+    if (rest[0]) {
+      lockPath = resolvePathArg(rest[0]);
+    } else if (project) {
+      const projectRoot = cfg.projects?.[project];
+      if (!projectRoot) {
+        throw new Error(`Project "${project}" is not bound on this machine. Run \`agear project bind ${project} <local-dir>\` or pass an explicit lockfile path.`);
+      }
+      const candidates = projectSkillLockPaths(projectRoot);
+      lockPath = candidates.find(p => existsSync(p)) ?? null;
+      if (!lockPath) {
+        throw new Error(`Skill lockfile not found for project "${project}". Checked: ${candidates.join(', ')}`);
+      }
+    } else {
+      lockPath = defaultSkillLockPath();
+    }
+    const { imported, skipped } = importFromSkillLock(cfg.repoPath, lockPath, { project });
     const lines = [
       `${icon.ok()} ${style.white(`Imported ${imported.length} upstream source(s)`)} ${style.dim('from')} ${style.path(lockPath)} ${style.dim('into upstreams.json.')}`,
     ];

@@ -20,6 +20,7 @@ import {
   statusPorcelain,
 } from '../core/git.mjs';
 import { formatDanglingProfileNotices, formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
+import { summarizeSkillsTokenFootprint } from '../core/skill-meta.mjs';
 import {
   aiPromptLine,
   callout,
@@ -39,8 +40,10 @@ import {
 import { getKnownUpstreamUpdates, refreshUpstreamUpdateCache } from '../core/upstream.mjs';
 import {
   detectDuplicateWorkspaceSkills,
+  detectShadowedGlobalSkills,
   formatDuplicateWorkspaceSkillsText,
   formatDuplicateWorkspaceSkillWarnings,
+  formatShadowedGlobalSkillsLine,
 } from '../core/workspace-skills.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { safeRealpath } from '../hosts/common.mjs';
@@ -242,6 +245,8 @@ export async function runStatus(opts = {}) {
   let currentProject;
   let duplicateWorkspaceSkills = [];
   let duplicateWarnings = [];
+  let skillsTokenEstimate = null;
+  let shadowedGlobalSkills = [];
   let readOnlyModifiedFiles = [];
   let mcpReport;
 
@@ -383,10 +388,16 @@ export async function runStatus(opts = {}) {
       (opts.stderr ?? process.stderr)?.write?.(`${secretPermissions.warning}\n`);
     }
     currentProject = detectCurrentProject(cfg, projectReports, projectAudit, opts.cwd || process.cwd());
+    skillsTokenEstimate = summarizeSkillsTokenFootprint(
+      repoSkills.map(s => ({ id: s.id, skillDir: s.path })),
+      { scope: 'global-unique' },
+    );
+    shadowedGlobalSkills = detectShadowedGlobalSkills(cfg.repoPath, cfg, { repoSkills, repoProjects, hashCache });
     duplicateWorkspaceSkills = detectDuplicateWorkspaceSkills(cfg.repoPath, cfg, {
       cwd: opts.cwd || process.cwd(),
       platform: opts.platform,
       repoSkills,
+      env: opts.env,
     });
     duplicateWarnings = formatDuplicateWorkspaceSkillWarnings(duplicateWorkspaceSkills);
     if (cfg.syncMode === 'read-only') {
@@ -506,6 +517,28 @@ export async function runStatus(opts = {}) {
     ));
   } else {
     lines.push(`${skillCountLabel}${style.dim('none')}`);
+  }
+  if (skillsTokenEstimate) {
+    lines.push(...wrapIndented(
+      `  ${style.dim('Global skills metadata:')} `,
+      `${style.white(`${skillsTokenEstimate.skill_count} unique`)} ${style.dim(`(~${skillsTokenEstimate.estimated_metadata_tokens.toLocaleString('en-US')} tokens est. per session)`)}`,
+      { width, continuationIndent: '    ' },
+    ));
+    if (skillsTokenEstimate.suggest_project_split) {
+      const top = (skillsTokenEstimate.top_heavy_skills ?? []).slice(0, 3);
+      if (top.length > 0) {
+        lines.push(...wrapIndented(
+          `    ${style.dim('Top heavy skills:')} `,
+          top.map(s => `${style.white(s.id)} ${style.dim(`(~${s.estimated_tokens})`)}`).join(style.dim(', ')),
+          { width, continuationIndent: '      ' },
+        ));
+      }
+      lines.push(...wrapIndented(
+        '    ',
+        `${style.dim('Consider moving project-specific skills into bound projects with')} ${style.cmd('agear project add .')} ${style.dim('/')} ${style.cmd('agear project move')}`,
+        { width, continuationIndent: '    ' },
+      ));
+    }
   }
 
   if (!hosts.length) {
@@ -726,6 +759,11 @@ export async function runStatus(opts = {}) {
 
   if (danglingSkills.length) {
     lines.push('', ...formatDanglingProfileNotices(danglingSkills, { width }));
+  }
+
+  const shadowedLine = formatShadowedGlobalSkillsLine(shadowedGlobalSkills);
+  if (shadowedLine) {
+    lines.push('', ...wrapIndented('', shadowedLine, { width, continuationIndent: '  ' }));
   }
 
   const dupText = formatDuplicateWorkspaceSkillsText(duplicateWorkspaceSkills, { limit: 5 });
@@ -975,6 +1013,8 @@ export async function runStatus(opts = {}) {
         current_project: currentProject,
         permissions_warning: secretPermissions.warning,
         dangling_skills: danglingSkills,
+        skills_token_estimate: skillsTokenEstimate,
+        shadowed_global_skills: shadowedGlobalSkills,
         duplicateWorkspaceSkills,
         will_adopt: isReadOnly
           ? []
@@ -1048,6 +1088,8 @@ export async function runStatus(opts = {}) {
       syncCounts,
       currentProject,
       danglingSkills,
+      skillsTokenEstimate,
+      shadowedGlobalSkills,
       skills,
       hostReports,
       projectReports,
@@ -1071,6 +1113,8 @@ export async function runStatus(opts = {}) {
     syncCounts,
     currentProject,
     danglingSkills,
+    skillsTokenEstimate,
+    shadowedGlobalSkills,
     duplicateWorkspaceSkills,
     skills,
     hostReports,

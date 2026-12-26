@@ -147,6 +147,14 @@ agear sync                    # 纳入、确认、同步并应用
 
 各命令的参数与示例可用 `agear <command> --help` 查看。
 
+### 体检、常驻 Token 预估与上游更新保护
+
+- **零写入与未初始化全盘盘点**：`doctor` 会跳过后台更新检查，即使在空 `HOME`、未初始化且处于交互式终端时也零文件写入；未初始化运行 `agear doctor` 会合并扫描所有已配置与已检测的全局技能目录（按物理路径去重避免软链双计数），在 `-j` 中输出 `skillInventory` 与 `skillsTokenEstimate`，且 `Remediation` 仅引导 `agear init <git-remote-url>`，不再误导执行 `agear sync`。
+- **常驻元数据 Token 预估**：`agear doctor` 与 `agear status` 仅基于每个全局唯一 Skill 的 frontmatter `name`（或 ID）、`description` 及固定 20 Token 包装开销估算每会话常驻提示词消耗（区分 CJK 与 ASCII，不算 `SKILL.md` 正文），在 `-j` 中分别输出 `skillsTokenEstimate`（`doctor`）与 `skills_token_estimate`（`status`），并在超过阈值时列出 `top_heavy_skills` 与项目化拆分建议。
+- **已绑定项目同名提醒（`shadowedGlobalSkills`）**：当已绑定项目 `<repo>/projects/<p>/skills/<id>` 与全局 `<repo>/skills/<id>` 同名时，`doctor`（`shadowedGlobalSkills`）与 `status`（`shadowed_global_skills`）仅作温和提示，不改变退出码，也不进入 `next_actions`。
+- **上游更新前置回采**：非 `--check` 的 `agear update` 与 `agear update --sync` 在检查/覆盖上游前先对绑定项目执行回采（命中密钥立即以 `SECRET_DETECTED` 退出码 `3` 阻断），确保尚未执行 `agear sync` 的本地项目魔改也能被 `UPSTREAM_LOCAL_MODIFIED`（退出码 `2`）精准保护，同时正常更新同批其他未改动的项目与全局 Skill。
+- **项目级标准 lockfile 上游继承**：导入或自动纳管项目 Skill 时，仅检查标准 `<projectRoot>/skills-lock.json` 与 `<projectRoot>/.agents/.skill-lock.json`（或手动运行 `agear upstream import-lock --project <name>`），自动将 GitHub 上游写入 `upstreams.json` 的 `project/<name>/<id>` 条目。
+
 ### 只读同步与协作者共享
 
 对于只需拉取共享仓库更新的机器或协作者，可以把本机 `syncMode` 设为 `read-only`（仅保存在本机 `v2-config.json`，永不进 Git）：
@@ -161,7 +169,7 @@ agear sync --pull-only                  # 一次性只读拉取并应用（不�
 - 在 `read-only` 模式或传入 `--pull-only` 时，`agear sync` 仅执行 fetch、干净基线的 fast-forward 对齐和本地应用：不 adopt、不 commit、不 push、不更新上游、不删除技能；若受管文件存在本机修改，则以退出码 `2`（`READ_ONLY_LOCAL_CHANGES`）跳过且绝不覆盖。
 - `--pull-only` 与写操作专属参数（`-m/--message`、`--with-updates`、`--delete-removed`、`--restore-removed`、`--no-push`）组合时会报 `UNSUPPORTED_OPTION`。
 - 遇到远端错误绝不删本地文件：分支保护拒推（`PUSH_PROTECTED`）、推送 403（`PUSH_FORBIDDEN`）、拉取 401（`REMOTE_AUTH_FAILED`）、拉取 403（`REMOTE_ACCESS_DENIED`）、拉取 404（`REMOTE_NOT_FOUND`）及断网/超时都会保留本地提交且绝不移除本机受管技能。账号权限边界始终留在你的 Git 托管平台上。
-- 未绑定工作区同名技能提醒：运行 `agear status`、`agear doctor`、`agear sync` 时，若当前目录存在未绑定到 Agear 且与全局同名的 Skill（扫描 `.agents/skills`、`.claude/skills`、`.opencode/skills`、`.cursor/skills`、`.cline/skills`、`.github/skills`、`.roo/skills`、`.codebuddy/skills`），会以只读方式提醒并计算原始字节 SHA-256（`-j` 输出中的 `duplicateWorkspaceSkills` 与 `warnings`，绝不放进 `next_actions`，也不改变原有退出码）。
+- 未绑定工作区同名技能提醒：运行 `agear status`、`agear doctor`、`agear sync` 时，若当前目录存在未绑定到 Agear 且与全局同名的 Skill（扫描 `.agents/skills`、`.claude/skills`、`.opencode/skills`、`.cursor/skills`、`.cline/skills`、`.github/skills`、`.roo/skills`、`.codebuddy/skills`），会以只读方式提醒并计算原始字节 SHA-256（`-j` 输出中的 `duplicateWorkspaceSkills` 与 `warnings`，绝不放进 `next_actions`，也不改变原有退出码）。每条记录还附带 ISO-8601 UTC 的 `local_mtime`（目录树最新文件时间）、`global_mtime` 与 `global_mtime_source`（`"git"` 或 `"fs"`），终端对内容不一致项弱化显示简短日期。
 
 ### MCP 配置模板同步（v1）
 
