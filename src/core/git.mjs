@@ -34,7 +34,8 @@ export function normalizeGitRemoteUrl(url, { exists = existsSync } = {}) {
     return trimmed;
   }
   if (
-    exists(trimmed)
+    !trimmed.split(/[\\/]/u).includes('..')
+    && exists(trimmed)
     && (exists(join(trimmed, '.git')) || (exists(join(trimmed, 'HEAD')) && exists(join(trimmed, 'objects'))))
   ) {
     return resolve(trimmed);
@@ -192,11 +193,12 @@ export function isHttpsGitHubUrl(url) {
 }
 
 /** Format a Git `credential.helper` value invoking `<gh> auth git-credential`, quoting paths when needed. */
-export function formatGhCredentialHelper(ghBin = resolveGhBin()) {
-  if (/^[A-Za-z0-9_./-]+$/u.test(ghBin)) {
-    return `!${ghBin} auth git-credential`;
+export function formatGhCredentialHelper(ghBin = resolveGhBin(), { platform = process.platform } = {}) {
+  const normalized = platform === 'win32' ? String(ghBin).replaceAll('\\', '/') : String(ghBin);
+  if (/^[A-Za-z0-9_./-]+$/u.test(normalized)) {
+    return `!${normalized} auth git-credential`;
   }
-  const quoted = `'${ghBin.replaceAll("'", "'\\''")}'`;
+  const quoted = `'${normalized.replaceAll("'", "'\\''")}'`;
   return `!${quoted} auth git-credential`;
 }
 

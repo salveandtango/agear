@@ -518,7 +518,7 @@ function prepareShallowClone(url, ref = null) {
   const validUrl = validateGitRemoteUrl(url);
   const validRef = ref ? validateGitRefName(ref, 'Git ref') : null;
   const dir = mkdtempSync(join(tmpdir(), 'agear-upstream-'));
-  const args = ['clone', '--depth', '1'];
+  const args = ['-c', 'core.autocrlf=false', 'clone', '--depth', '1'];
   if (validRef) args.push('--branch', validRef);
   args.push('--', validUrl, dir);
   return { dir, args, cleanup: () => rmSync(dir, { recursive: true, force: true }) };

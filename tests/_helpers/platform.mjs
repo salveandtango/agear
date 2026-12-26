@@ -42,10 +42,14 @@ export function resolveRealGit() {
 export function createNodeScriptBin(dir, name, esmBody) {
   mkdirSync(dir, { recursive: true });
   if (process.platform === 'win32') {
+    const body = esmBody.replace(/^#!.*\r?\n/u, '');
     const scriptPath = join(dir, `${name}.mjs`);
     const cmdPath = join(dir, `${name}.cmd`);
-    writeFileSync(scriptPath, esmBody, 'utf8');
-    writeFileSync(cmdPath, `@"${process.execPath}" "%~dp0\\${name}.mjs" %*\r\n`, 'utf8');
+    const shPath = join(dir, name);
+    const nodePosix = process.execPath.replaceAll('\\', '/');
+    writeFileSync(scriptPath, body, 'utf8');
+    writeFileSync(cmdPath, `@"${process.execPath}" "%~dp0${name}.mjs" %*\r\n`, 'utf8');
+    writeFileSync(shPath, `#!/bin/sh\nexec "${nodePosix}" "$(dirname "$0")/${name}.mjs" "$@"\n`, 'utf8');
     return cmdPath;
   }
   const binPath = join(dir, name);

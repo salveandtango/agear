@@ -126,22 +126,28 @@ test('agear env supports keys/vars normalization, dangling_skills, atomic 0600 s
   assert.match(setSecretOut, /Saved TEST_DEMO_DB_TOKEN/);
   assert.doesNotMatch(setSecretOut, /s3cr3t/);
 
-  // Verify 0600 file and 0700 directory permissions + exact round-trip parsing
-  const mode = statSync(secretsFile).mode & 0o777;
-  assert.equal(mode, 0o600);
-  const dirMode = statSync(join(root, 'config')).mode & 0o777;
-  assert.equal(dirMode, 0o700);
+  // Verify 0600 file and 0700 directory permissions on POSIX + exact round-trip parsing
+  if (process.platform !== 'win32') {
+    const mode = statSync(secretsFile).mode & 0o777;
+    assert.equal(mode, 0o600);
+    const dirMode = statSync(join(root, 'config')).mode & 0o777;
+    assert.equal(dirMode, 0o700);
+  }
   const parsed = parseEnvFile(secretsFile);
   assert.equal(parsed.TEST_IMAP_USER, 'alice@example.com');
   assert.equal(parsed.TEST_DEMO_DB_TOKEN, trickySecret);
 
-  // 6) Wide permissions (>0600) emit warning on stderr while keeping secrets hidden
+  // 6) Wide permissions (>0600) emit warning on stderr on POSIX while keeping secrets hidden
   chmodSync(secretsFile, 0o644);
   let stderrOut = '';
   const stderrStream = { write: chunk => { stderrOut += String(chunk); } };
   const permCheck = JSON.parse(await runCli(['env', 'check', 'demo-db', '-j'], { ...deps, stderr: stderrStream }));
-  assert.match(stderrOut, /wider than 0600/);
-  assert.match(permCheck.permissions_warning, /wider than 0600/);
+  if (process.platform !== 'win32') {
+    assert.match(stderrOut, /wider than 0600/);
+    assert.match(permCheck.permissions_warning, /wider than 0600/);
+  } else {
+    assert.equal(permCheck.permissions_warning, null);
+  }
   assert.doesNotMatch(stderrOut, /s3cr3t|alice@example\.com|AGEAR_SENTINEL/);
 
   // Restore 0600 via interactive setup (only prompts for missing required/optional vars in mail-imap)
@@ -157,7 +163,9 @@ test('agear env supports keys/vars normalization, dangling_skills, atomic 0600 s
   assert.match(secretPrompts[0], /TEST_IMAP_PASSWORD/);
   assert.match(setupOut, /Saved 1 variable/);
   assert.doesNotMatch(setupOut, /imap-pass-999/);
-  assert.equal(statSync(secretsFile).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(secretsFile).mode & 0o777, 0o600);
+  }
 
   // 7) `env check` via skill shorthand (`--skill`) and direct profile alias (`agear env mail-imap -j`)
   const readyRes = await runCliResult(['env', 'mail-imap', '-j'], deps);

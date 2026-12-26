@@ -6,9 +6,10 @@ export function isWindowsBatchShim(binPath, { platform = process.platform } = {}
   return platform === 'win32' && /\.(?:cmd|bat)$/iu.test(String(binPath ?? ''));
 }
 
-/** Read `PATH` from an environment object case-insensitively (`PATH`, `Path`, etc.). */
+/** Read `PATH` from an environment object case-insensitively (`PATH`, `Path`, etc.), preferring explicit `PATH`. */
 export function getPathEnvValue(env = process.env) {
   if (!env || typeof env !== 'object') return '';
+  if (Object.hasOwn(env, 'PATH')) return String(env.PATH ?? '');
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === 'path') {
       return String(env[key] ?? '');
@@ -17,14 +18,18 @@ export function getPathEnvValue(env = process.env) {
   return '';
 }
 
-/** Read and normalize Windows `PATHEXT` entries case-insensitively. */
+/** Read and normalize Windows `PATHEXT` entries case-insensitively, preferring explicit `PATHEXT`. */
 export function getPathextList(env = process.env) {
   let raw = '';
   if (env && typeof env === 'object') {
-    for (const key of Object.keys(env)) {
-      if (key.toLowerCase() === 'pathext') {
-        raw = String(env[key] ?? '');
-        break;
+    if (Object.hasOwn(env, 'PATHEXT')) {
+      raw = String(env.PATHEXT ?? '');
+    } else {
+      for (const key of Object.keys(env)) {
+        if (key.toLowerCase() === 'pathext') {
+          raw = String(env[key] ?? '');
+          break;
+        }
       }
     }
   }

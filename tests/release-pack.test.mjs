@@ -107,7 +107,9 @@ test('npm pack --dry-run --json includes only minimal runtime files and zero sec
   const packedFiles = packEntry.files;
   const packedPaths = packedFiles.map(f => f.path);
   for (const f of packedFiles) {
-    const expectedMode = f.path.startsWith('bin/') ? 0o755 : 0o644;
+    const expectedMode = process.platform === 'win32'
+      ? 0o644
+      : (f.path.startsWith('bin/') ? 0o755 : 0o644);
     assert.equal(f.mode, expectedMode, `packaged file ${f.path} should have mode ${expectedMode.toString(8)}, found ${f.mode?.toString?.(8)}`);
   }
   assert.ok(packedPaths.includes('package.json'));

@@ -7,9 +7,9 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCli } from '../src/cli.mjs';
 import { prepareNpmSpawn, resolveNpmBinPath, runSelfUpdate } from '../src/commands/self-update.mjs';
-import { runGit } from '../src/core/git.mjs';
+import { formatGhCredentialHelper, runGit } from '../src/core/git.mjs';
 import { stripAnsi } from '../src/core/ui.mjs';
-import { resolveRealGit } from './_helpers/platform.mjs';
+import { createNodeScriptBin, resolveRealGit } from './_helpers/platform.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_PATH = join(ROOT, 'bin', 'agear.mjs');
@@ -51,10 +51,7 @@ function baseMachineEnv(home, extra = {}) {
 }
 
 function createFakeGh(dir, { authenticated = true, token = 'gho_doctor_test_token' } = {}) {
-  mkdirSync(dir, { recursive: true });
-  const binPath = join(dir, 'gh');
-  const script = `#!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+  const script = `import { readFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === 'auth' && args[1] === 'status') {
   process.exit(${authenticated ? 0 : 1});
@@ -70,16 +67,11 @@ if (args[0] === 'auth' && args[1] === 'git-credential' && args[2] === 'get') {
 }
 process.exit(1);
 `;
-  writeFileSync(binPath, script, 'utf8');
-  chmodSync(binPath, 0o755);
-  return binPath;
+  return createNodeScriptBin(dir, 'gh', script);
 }
 
 function createFakeGit(dir, { remoteMap = {}, logFile, requireAuthFor = [], failWith = {} } = {}) {
-  mkdirSync(dir, { recursive: true });
-  const binPath = join(dir, 'git');
-  const script = `#!/usr/bin/env node
-import { appendFileSync } from 'node:fs';
+  const script = `import { appendFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
 const REAL_GIT = ${JSON.stringify(REAL_GIT)};
@@ -190,9 +182,7 @@ if (mappedUrl) {
 const passthrough = spawnSync(REAL_GIT, argv, { stdio: 'inherit' });
 process.exit(passthrough.status ?? 1);
 `;
-  writeFileSync(binPath, script, 'utf8');
-  chmodSync(binPath, 0o755);
-  return binPath;
+  return createNodeScriptBin(dir, 'git', script);
 }
 
 function readJsonLines(file) {
@@ -743,7 +733,7 @@ test('agear self-update (git checkout mode) checks commits behind, guards dirty 
   const fetchCall = ghGitCalls.find(c => c.argv.includes('fetch'));
   assert.ok(fetchCall, 'expected git fetch invocation');
   assert.equal(fetchCall.argv[0], '-c');
-  assert.equal(fetchCall.argv[1], `credential.helper=!${fakeGh} auth git-credential`);
+  assert.equal(fetchCall.argv[1], `credential.helper=${formatGhCredentialHelper(fakeGh)}`);
 });
 
 test('agear doctor flags host extension conflicts, bound project local-modified/conflict, and unresolved merge conflicts', async t => {
@@ -992,11 +982,17 @@ test('self-update resolves Windows npm.cmd shims via PATHEXT/AGEAR_NPM_BIN and p
     const installRoot = join(root, 'npm-install');
     mkdirSync(installRoot, { recursive: true });
     writeFileSync(join(installRoot, 'package.json'), JSON.stringify({ name: '@salveandtango/agear', version: '0.1.5' }));
+    const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+    const winLiveEnv = {
+      ...process.env,
+      [pathKey]: `${binDir};${process.env[pathKey] || ''}`,
+      PATHEXT: '.COM;.EXE;.BAT;.CMD',
+    };
     const res = await runSelfUpdate({
       installRoot,
       check: true,
       json: true,
-      env: { ...process.env, PATH: binDir, PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+      env: winLiveEnv,
     });
     assert.equal(res.mode, 'npm');
     assert.equal(res.status, 'up-to-date');

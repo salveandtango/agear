@@ -280,7 +280,9 @@ test('resolve protects differing auxiliary scripts via DIRECTORY_MERGE_REQUIRED 
   assert.match(readFileSync(join(repoSkill, 'SKILL.md'), 'utf8'), /merged md/);
   assert.match(readFileSync(join(repoSkill, 'scripts', 'helper.sh'), 'utf8'), /echo merged/);
   assert.match(readFileSync(join(localSkill, 'scripts', 'extra.sh'), 'utf8'), /echo extra/);
-  assert.notEqual(statSync(join(repoSkill, 'scripts', 'helper.sh')).mode & 0o100, 0);
+  if (process.platform !== 'win32') {
+    assert.notEqual(statSync(join(repoSkill, 'scripts', 'helper.sh')).mode & 0o100, 0);
+  }
 
   // 2. Same DIRECTORY_MERGE_REQUIRED guard applies to bound project skill directories
   const projDir = join(root, 'app');

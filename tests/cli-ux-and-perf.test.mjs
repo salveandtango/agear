@@ -37,7 +37,7 @@ import { buildDashboardState, renderDashboardHeader } from '../src/tui/dashboard
 import { canUseSyncWorker, executeSyncWithProgress, prepareSyncPreviewTask } from '../src/tui/sync-worker-client.mjs';
 import { createScriptedTuiIO, outputViewer } from '../src/tui/terminal.mjs';
 import { panel } from '../src/tui/theme.mjs';
-import { resolveRealGit } from './_helpers/platform.mjs';
+import { resolveRealGit, createNodeScriptBin } from './_helpers/platform.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REAL_GIT = resolveRealGit();
@@ -567,9 +567,7 @@ test('agear sync ticks timer-driven spinner smoothly during slow async git netwo
     projects: {},
   }));
 
-  const slowGit = join(binDir, 'git');
-  writeFileSync(slowGit, `#!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+  const slowGit = createNodeScriptBin(binDir, 'git', `import { spawnSync } from 'node:child_process';
 const argv = process.argv.slice(2);
 const run = () => {
   const res = spawnSync(${JSON.stringify(REAL_GIT)}, argv, { stdio: 'inherit' });
@@ -577,8 +575,7 @@ const run = () => {
 };
 if (argv.includes('fetch')) setTimeout(run, 360);
 else run();
-`, 'utf8');
-  chmodSync(slowGit, 0o755);
+`);
 
   withIsolatedEnv(t, {
     HOME: home,
@@ -657,18 +654,13 @@ test('directoryHash caches per-pass digests and refreshUpstreamUpdateCache bound
   }
   writeFileSync(join(repo, 'upstreams.json'), JSON.stringify({ version: 1, skills, extensions: {} }));
 
-  const fakeGh = join(binDir, 'gh');
-  writeFileSync(fakeGh, `#!/usr/bin/env node
-import { appendFileSync } from 'node:fs';
+  const fakeGh = createNodeScriptBin(binDir, 'gh', `import { appendFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(ghLog)}, JSON.stringify(args) + '\\n');
 process.exit(args[0] === 'auth' && args[1] === 'status' ? 0 : 1);
-`, 'utf8');
-  chmodSync(fakeGh, 0o755);
+`);
 
-  const fakeGit = join(binDir, 'git');
-  writeFileSync(fakeGit, `#!/usr/bin/env node
-import { appendFileSync } from 'node:fs';
+  const fakeGit = createNodeScriptBin(binDir, 'git', `import { appendFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 const MAP = ${JSON.stringify(remoteMap)};
 const argv = process.argv.slice(2);
@@ -686,8 +678,7 @@ const finish = () => {
 };
 if (isLsRemote) setTimeout(finish, 120);
 else finish();
-`, 'utf8');
-  chmodSync(fakeGit, 0o755);
+`);
 
   withIsolatedEnv(t, {
     HOME: home,

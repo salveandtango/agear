@@ -102,7 +102,7 @@ test('fresh machine TUI recommends Setup Wizard, completes onboarding with previ
   // Verify config and workspace were created and projected directly to detected AI tool (~/.claude/skills)
   const cfg = loadConfig();
   assert.ok(cfg.tools.includes('claude'));
-  assert.ok(cfg.skillTargets.some(p => p.endsWith('/.claude/skills')));
+  assert.ok(cfg.skillTargets.some(p => p.replaceAll('\\', '/').endsWith('/.claude/skills')));
   assert.ok(existsSync(join(home, '.local', 'state', 'agear', 'repo', '.git')));
 
   // Verify 2-step flow, [detected] tool hints, and live dashboard rendered (no confirmation fatigue or summary wall!)

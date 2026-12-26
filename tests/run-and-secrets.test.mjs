@@ -241,9 +241,11 @@ test('agear run enforces 4-tier env merge, pure stdout, exit-code passthrough, s
   assert.equal(out.optAbsent, false);
   assert.deepEqual(out.argv, ['--json', '-h']);
 
-  // stderr contains inherited & wide-mode warnings, NEVER leaking sentinel values
+  // stderr contains inherited (& wide-mode on POSIX) warnings, NEVER leaking sentinel values
   assert.match(runOk.stderr, /inherited required key\(s\).*REQ_INHERIT_KEY/);
-  assert.match(runOk.stderr, /wider than 0600/);
+  if (process.platform !== 'win32') {
+    assert.match(runOk.stderr, /wider than 0600/);
+  }
   assert.doesNotMatch(runOk.stderr, new RegExp(`${sentinelStore}|${sentinelInherited}|${sentinelOptional}`));
 
   // Multi `-p` with disjoint keys + exit code passthrough (42)

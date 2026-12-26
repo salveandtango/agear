@@ -44,7 +44,7 @@ test('formatSecretFindings documents both inline agear:allow-secret and sync.jso
   assert.match(msg, /skills\/demo\/device\.json \[sensitive-filename\]/);
   assert.match(msg, /agear:allow-secret/);
   assert.match(msg, /allowSecrets/);
-  assert.match(msg, /\/tmp\/demo-repo\/sync\.json/);
+  assert.match(msg, /[\\/]tmp[\\/]demo-repo[\\/]sync\.json/);
   assert.match(msg, /"file":\s*"skills\/demo\/fixture\.json"/);
   assert.match(msg, /"rule":\s*"generic-secret"/);
   assert.equal(formatSecretFindings([]), '');
