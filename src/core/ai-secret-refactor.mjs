@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { hasConflictMarkers } from './conflicts.mjs';
 import { setSecretVar, upsertSkillEnvProfile } from './env.mjs';
@@ -7,6 +7,9 @@ import { ENV_KEY_RE, secretsEnvFile } from './secret-store.mjs';
 import { ALLOW_MARKER, isValidId, isValidProjectName, scanBufferForSecrets, SECRET_RULES } from './safety.mjs';
 
 export const PLACEHOLDER_TOKEN_RE = /<SECRET_PLACEHOLDER_\d+>/gu;
+const PEM_PRIVATE_KEY_HEADER_RE = /-----BEGIN [ A-Z]*PRIVATE KEY-----/u;
+
+const OUTER_SPAN_RULES = new Set(['generic-secret', 'url-credentials']);
 
 function filterAllowedFindings(findings, relativePath, allowRules = []) {
   return findings.filter(finding => !allowRules.some(entry =>
@@ -19,20 +22,95 @@ function makeGlobalRule(rule) {
   return new RegExp(rule.pattern.source, flags);
 }
 
-function replaceGenericSecretValue(matchStr, alloc) {
-  // generic-secret matches key/value assignments with quoted long literals
-  return matchStr.replace(/([:=]\s*["'])([^"']{16,})(["'])/u, (_, prefix, secretVal, quote) => {
-    const ph = alloc(secretVal, 'generic-secret');
-    return `${prefix}${ph}${quote}`;
-  });
+/**
+ * Extract the sensitive value span `{ start, end, value, rule }` inside a line match.
+ * For compound outer rules (`generic-secret`, `url-credentials`), only the quoted value
+ * or credential segment is extracted so surrounding keys/hosts remain intact for AI context.
+ */
+function extractSecretSpan(ruleName, matchText, matchIndex) {
+  if (ruleName === 'generic-secret') {
+    const inner = /[:=]\s*["']([^"']{16,})["']/u.exec(matchText);
+    if (inner) {
+      const quoteOffset = matchText.indexOf(inner[1], inner.index);
+      if (quoteOffset >= 0) {
+        return {
+          start: matchIndex + quoteOffset,
+          end: matchIndex + quoteOffset + inner[1].length,
+          value: inner[1],
+          rule: ruleName,
+        };
+      }
+    }
+  }
+  if (ruleName === 'url-credentials') {
+    const inner = /:([^/\s@"'<>]+)@/u.exec(matchText);
+    const fullCreds = /:\/\/([^/\s@"'<>]+)@/u.exec(matchText);
+    if (fullCreds) {
+      const credsOffset = matchText.indexOf(fullCreds[1], fullCreds.index);
+      if (credsOffset >= 0) {
+        return {
+          start: matchIndex + credsOffset,
+          end: matchIndex + credsOffset + fullCreds[1].length,
+          value: fullCreds[1],
+          rule: ruleName,
+        };
+      }
+    }
+    if (inner) {
+      const off = matchText.indexOf(inner[1], inner.index);
+      if (off >= 0) {
+        return {
+          start: matchIndex + off,
+          end: matchIndex + off + inner[1].length,
+          value: inner[1],
+          rule: ruleName,
+        };
+      }
+    }
+  }
+  return {
+    start: matchIndex,
+    end: matchIndex + matchText.length,
+    value: matchText,
+    rule: ruleName,
+  };
 }
 
-function replaceUrlCredentialsValue(matchStr, alloc) {
-  // url-credentials matches scheme://user:pass@host
-  return matchStr.replace(/(:\/\/)([^/\s@"'<>]+)(@)/u, (_, scheme, creds, at) => {
-    const ph = alloc(creds, 'url-credentials');
-    return `${scheme}${ph}${at}`;
+/**
+ * Select non-overlapping secret spans prioritizing outer enclosing spans
+ * (`generic-secret`, `url-credentials`, then longer matches).
+ */
+function selectOuterSpans(line) {
+  const candidates = [];
+  for (const rule of SECRET_RULES) {
+    if (rule.name === 'private-key') continue;
+    const re = makeGlobalRule(rule);
+    let m;
+    while ((m = re.exec(line)) !== null) {
+      if (!m[0]) break;
+      const span = extractSecretSpan(rule.name, m[0], m.index);
+      if (span.value) {
+        candidates.push({
+          ...span,
+          outerPriority: OUTER_SPAN_RULES.has(rule.name) ? 1 : 0,
+          len: span.end - span.start,
+        });
+      }
+    }
+  }
+  candidates.sort((a, b) => {
+    if (a.outerPriority !== b.outerPriority) return b.outerPriority - a.outerPriority;
+    if (a.len !== b.len) return b.len - a.len;
+    return a.start - b.start;
   });
+
+  const chosen = [];
+  for (const cand of candidates) {
+    const overlaps = chosen.some(existing => cand.start < existing.end && cand.end > existing.start);
+    if (!overlaps) chosen.push(cand);
+  }
+  chosen.sort((a, b) => a.start - b.start);
+  return chosen;
 }
 
 /**
@@ -56,6 +134,16 @@ export function redactSecretsToPlaceholders(text, relativePath, { allowRules = [
     };
   }
 
+  // Reject ANY PEM private key (complete or truncated) so multi-line keys are never leaked or dropped.
+  if (PEM_PRIVATE_KEY_HEADER_RE.test(rawText) && initialFindings.some(f => f.rule === 'private-key')) {
+    return {
+      ok: false,
+      code: 'PRIVATE_KEY_MANUAL_REQUIRED',
+      message: `Detected a PEM private key in "${relativePath}". Move private keys out of the sync repo manually and reference a local file path instead of AI refactoring.`,
+      findings: initialFindings.filter(f => f.rule === 'private-key'),
+    };
+  }
+
   const placeholderMap = new Map();
   const valueToPlaceholder = new Map();
   let counter = 0;
@@ -72,33 +160,43 @@ export function redactSecretsToPlaceholders(text, relativePath, { allowRules = [
     return ph;
   };
 
-  // First handle multi-line PEM private key blocks so END markers and bodies are never leaked.
-  let working = rawText.replace(
-    /-----BEGIN [ A-Z]*PRIVATE KEY-----[\s\S]*?-----END [ A-Z]*PRIVATE KEY-----/gu,
-    (block) => {
-      const lineNum = rawText.slice(0, rawText.indexOf(block)).split(/\r?\n/u).length;
-      return alloc(block, 'private-key', lineNum);
-    },
-  );
-
-  const lines = working.split('\n');
-  for (let i = 0; i < lines.length; i += 1) {
-    let line = lines[i];
-    if (line.includes(ALLOW_MARKER)) continue;
-    const lineNo = i + 1;
-    for (const rule of SECRET_RULES) {
-      const re = makeGlobalRule(rule);
-      if (rule.name === 'generic-secret') {
-        line = line.replace(re, match => replaceGenericSecretValue(match, (val, r) => alloc(val, r, lineNo)));
-      } else if (rule.name === 'url-credentials') {
-        line = line.replace(re, match => replaceUrlCredentialsValue(match, (val, r) => alloc(val, r, lineNo)));
-      } else {
-        line = line.replace(re, match => alloc(match, rule.name, lineNo));
+  const applyRulePass = (inputText, rulesSubset) => {
+    const allowedRules = new Set(rulesSubset.map(r => r.name));
+    const lines = inputText.split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (line.includes(ALLOW_MARKER)) continue;
+      const spans = selectOuterSpans(line).filter(s => allowedRules.has(s.rule));
+      if (!spans.length) continue;
+      const lineNo = i + 1;
+      let out = '';
+      let cursor = 0;
+      for (const span of spans) {
+        out += line.slice(cursor, span.start);
+        out += alloc(span.value, span.rule, lineNo);
+        cursor = span.end;
+      }
+      out += line.slice(cursor);
+      lines[i] = out;
+    }
+    let swept = lines.join('\n');
+    const sortedEntries = [...placeholderMap.entries()]
+      .sort(([, a], [, b]) => b.value.length - a.value.length);
+    for (const [ph, meta] of sortedEntries) {
+      if (meta.value && swept.includes(meta.value)) {
+        swept = swept.split(meta.value).join(ph);
       }
     }
-    lines[i] = line;
-  }
-  const redactedText = lines.join('\n');
+    return swept;
+  };
+
+  // Pass 1: outer enclosing rules (generic-secret, url-credentials) + full-file literal sweep
+  // so compound secrets repeated in comments are masked in full before inner rules run.
+  const outerRules = SECRET_RULES.filter(r => OUTER_SPAN_RULES.has(r.name));
+  const innerRules = SECRET_RULES.filter(r => !OUTER_SPAN_RULES.has(r.name) && r.name !== 'private-key');
+  let redactedText = applyRulePass(rawText, outerRules);
+  // Pass 2: all remaining rules + full-file literal sweep (longest secret first).
+  redactedText = applyRulePass(redactedText, innerRules);
 
   // Verify the redacted text has zero remaining findings under scanBufferForSecrets.
   const remaining = filterAllowedFindings(
@@ -243,13 +341,13 @@ function inferSkillScopeFromRel(targetRel) {
   const norm = String(targetRel ?? '').replace(/\\/gu, '/').replace(/^\/+/u, '');
   const projMatch = /^projects\/([^/]+)\/skills\/([^/]+)\//u.exec(norm);
   if (projMatch && isValidProjectName(projMatch[1]) && isValidId(projMatch[2])) {
-    return { project: projMatch[1], skillId: projMatch[2] };
+    return { project: projMatch[1], skillId: projMatch[2], explicitGlobal: false };
   }
   const globalMatch = /^skills\/([^/]+)\//u.exec(norm);
   if (globalMatch && isValidId(globalMatch[1])) {
-    return { project: null, skillId: globalMatch[1] };
+    return { project: null, skillId: globalMatch[1], explicitGlobal: true };
   }
-  return { project: null, skillId: null };
+  return { project: null, skillId: null, explicitGlobal: false };
 }
 
 function writeFileAtomic(filePath, content) {
@@ -271,9 +369,10 @@ function writeFileAtomic(filePath, content) {
 
 /**
  * Apply a user-confirmed secret refactor:
- *   1. Atomically writes `refactoredContent` to `targetAbs`,
- *   2. Registers required env var(s) in `env-profiles.json` when inside a skill,
- *   3. Saves each captured real secret value into local 0600 `secrets.env`.
+ *   1. Pre-validates ALL secret values & target env-profiles.json BEFORE modifying any file,
+ *   2. Saves each captured real secret value into local 0600 `secrets.env`,
+ *   3. Registers required env var(s) in `env-profiles.json` (respecting explicit global scope),
+ *   4. Atomically writes `refactoredContent` to `targetAbs`, rolling back on failure.
  */
 export function applySecretRefactor({
   targetAbs,
@@ -291,32 +390,84 @@ export function applySecretRefactor({
     : new Map(Object.entries(placeholderMap || {}));
 
   const targetSecretsFile = secretsFile || secretsEnvFile();
-  const storedKeys = [];
-
-  // Persist real secret values locally (0600) first so we never drop secrets if something fails later.
-  for (const ev of envVars) {
-    if (!ev?.name || !ENV_KEY_RE.test(ev.name)) continue;
-    const entry = mapEntries.get(ev.placeholder);
-    if (!entry || typeof entry.value !== 'string' || !entry.value.length) continue;
-    if (/[\r\n\0]/u.test(entry.value)) {
-      // Multi-line secrets (e.g. private keys) cannot be stored in single-line secrets.env.
-      continue;
-    }
-    setSecretVar(ev.name, entry.value, targetSecretsFile);
-    storedKeys.push(ev.name);
-  }
-
-  writeFileAtomic(targetAbs, refactoredContent);
-
   const inferred = inferSkillScopeFromRel(targetRel);
   const resolvedSkillId = skillId ?? inferred.skillId;
   const resolvedProject = project ?? inferred.project;
-  let registeredProfile = null;
-  const validKeyNames = [...new Set(envVars.map(ev => ev?.name).filter(name => ENV_KEY_RE.test(String(name ?? ''))))];
+  const forceGlobal = project === null && inferred.explicitGlobal;
+
+  // Step 1: Pre-validate all secret entries before mutating anything on disk.
+  const toStore = [];
+  for (const ev of envVars) {
+    if (!ev?.name || !ENV_KEY_RE.test(ev.name)) {
+      throw new Error(`Invalid environment variable name "${ev?.name ?? ''}". Refusing to apply secret refactor.`);
+    }
+    const entry = mapEntries.get(ev.placeholder);
+    if (!entry || typeof entry.value !== 'string' || !entry.value.length) {
+      throw new Error(`Missing captured secret value for "${ev.name}" (${ev.placeholder}). Refusing to overwrite ${targetRel}.`);
+    }
+    if (/[\r\n\0]/u.test(entry.value)) {
+      throw new Error(`Secret value for "${ev.name}" contains newline or NUL characters and cannot be stored safely in secrets.env. Move it out of the repo manually.`);
+    }
+    toStore.push({ name: ev.name, value: entry.value });
+  }
+
+  // Step 2: Pre-validate existing env-profiles.json before mutating targetAbs or secrets.env.
+  const validKeyNames = [...new Set(toStore.map(item => item.name))];
   if (repoPath && resolvedSkillId && validKeyNames.length > 0) {
-    registeredProfile = upsertSkillEnvProfile(repoPath, resolvedSkillId, validKeyNames, {
-      project: resolvedProject,
-    });
+    const profileFile = resolvedProject
+      ? join(repoPath, 'projects', resolvedProject, 'env-profiles.json')
+      : join(repoPath, 'env-profiles.json');
+    if (existsSync(profileFile)) {
+      const parsed = JSON.parse(readFileSync(profileFile, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`Invalid env-profiles.json at ${profileFile}. Refusing to overwrite ${targetRel}.`);
+      }
+    }
+  }
+
+  // Snapshot previous files for rollback safety.
+  const hadTarget = existsSync(targetAbs);
+  const prevTargetContent = hadTarget ? readFileSync(targetAbs) : null;
+  const hadSecrets = existsSync(targetSecretsFile);
+  const prevSecretsContent = hadSecrets ? readFileSync(targetSecretsFile) : null;
+
+  const storedKeys = [];
+  let registeredProfile = null;
+  let wroteTarget = false;
+
+  try {
+    for (const item of toStore) {
+      setSecretVar(item.name, item.value, targetSecretsFile);
+      storedKeys.push(item.name);
+    }
+
+    writeFileAtomic(targetAbs, refactoredContent);
+    wroteTarget = true;
+
+    if (repoPath && resolvedSkillId && validKeyNames.length > 0) {
+      registeredProfile = upsertSkillEnvProfile(repoPath, resolvedSkillId, validKeyNames, {
+        project: resolvedProject,
+        forceGlobal,
+      });
+    }
+  } catch (err) {
+    if (wroteTarget) {
+      try {
+        if (hadTarget && prevTargetContent !== null) writeFileAtomic(targetAbs, prevTargetContent);
+        else rmSync(targetAbs, { force: true });
+      } catch {
+        // ignore rollback error
+      }
+    }
+    if (storedKeys.length > 0) {
+      try {
+        if (hadSecrets && prevSecretsContent !== null) writeFileAtomic(targetSecretsFile, prevSecretsContent);
+        else rmSync(targetSecretsFile, { force: true });
+      } catch {
+        // ignore rollback error
+      }
+    }
+    throw err;
   }
 
   return {

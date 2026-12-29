@@ -594,3 +594,238 @@ test('demo-v030-sandbox.mjs --setup-only builds all 4 isolated sandbox fixtures 
     rmSync(info.sandboxRoot, { recursive: true, force: true });
   }
 });
+
+import { defaultSpawnRunner } from '../src/core/ai-cli.mjs';
+import { runConfig } from '../src/commands/config.mjs';
+import { inspectMcp } from '../src/hosts/mcp.mjs';
+import { setupSandbox } from '../scripts/demo-v030-sandbox.mjs';
+
+test('P0-1: rejects complete & truncated PEM keys, throws on newline secret, masks compound/URL/comment repeats', () => {
+  const fullPem = '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n';
+  const pemRes = redactSecretsToPlaceholders(fullPem, 'skills/demo/key.txt');
+  assert.equal(pemRes.ok, false);
+  assert.equal(pemRes.code, 'PRIVATE_KEY_MANUAL_REQUIRED');
+
+  const truncPem = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n';
+  const truncRes = redactSecretsToPlaceholders(truncPem, 'skills/demo/key.txt');
+  assert.equal(truncRes.ok, false);
+  assert.equal(truncRes.code, 'PRIVATE_KEY_MANUAL_REQUIRED');
+
+  // Compound prefix secret, URL credential with embedded token, and repeated secret in comment
+  const compoundVal = `my-prefix-${FAKE_OPENAI_KEY}`;
+  const urlCreds = `realuser:prefix_${FAKE_GITHUB_TOKEN}`;
+  const compoundSource = [
+    `const api_key = "${compoundVal}";`,
+    `// fallback comment: ${compoundVal}`,
+    `const url = "https://${urlCreds}@api.example.invalid/v1";`,
+    '',
+  ].join('\n');
+  const redacted = redactSecretsToPlaceholders(compoundSource, 'skills/demo/client.mjs');
+  assert.equal(redacted.ok, true);
+  assert.equal(redacted.redactedText.includes('my-prefix-'), false);
+  assert.equal(redacted.redactedText.includes(FAKE_OPENAI_KEY), false);
+  assert.equal(redacted.redactedText.includes('realuser:prefix_'), false);
+  assert.equal(redacted.redactedText.includes(FAKE_GITHUB_TOKEN), false);
+  // Repeated comment occurrence uses the same placeholder as line 1
+  const ph1 = redacted.placeholders[0].placeholder;
+  assert.equal(redacted.redactedText.split(ph1).length - 1, 2);
+  assert.equal(redacted.placeholderMap.get(ph1).value, compoundVal);
+
+  // applySecretRefactor refuses newline secret WITHOUT modifying targetAbs
+  withIsolatedHome(({ xdgState, secretsFile }) => {
+    const repoPath = join(xdgState, 'agear', 'repo');
+    const targetAbs = join(repoPath, 'skills', 'demo', 'run.mjs');
+    mkdirSync(dirname(targetAbs), { recursive: true });
+    writeFileSync(targetAbs, 'ORIGINAL_CONTENT', 'utf8');
+    assert.throws(() => {
+      applySecretRefactor({
+        targetAbs,
+        targetRel: 'skills/demo/run.mjs',
+        repoPath,
+        refactoredContent: 'NEW_CONTENT',
+        envVars: [{ name: 'MY_KEY', placeholder: '<SECRET_PLACEHOLDER_1>' }],
+        placeholderMap: new Map([['<SECRET_PLACEHOLDER_1>', { value: 'line1\nline2', rule: 'private-key', line: 1 }]]),
+        secretsFile,
+      });
+    }, /newline or NUL/i);
+    assert.equal(readFileSync(targetAbs, 'utf8'), 'ORIGINAL_CONTENT');
+  });
+});
+
+test('P0-2 & P2-1: verifies read-only CLI args for codex/pi/opencode, isolated temp cwd, and timeout cleanup', async () => {
+  const codexInv = buildAiCliInvocation('codex', { platform: 'linux', binPath: '/usr/bin/codex' });
+  assert.deepEqual(codexInv.args, ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '-']);
+
+  const piInv = buildAiCliInvocation('pi', { platform: 'linux', binPath: '/usr/bin/pi' });
+  assert.deepEqual(piInv.args, ['-p', '--no-tools', '--no-session', '--no-context-files', '--no-skills', '--no-extensions']);
+
+  const ocInv = buildAiCliInvocation('opencode', { platform: 'linux', binPath: '/usr/bin/opencode' });
+  assert.deepEqual(ocInv.args, ['run', '--archived']);
+
+  // Verify defaultSpawnRunner uses a fresh empty temp cwd and deletes it on exit
+  const cwdRes = await defaultSpawnRunner({
+    command: process.execPath,
+    args: ['-e', 'const fs = require("node:fs"); console.log(JSON.stringify({ cwd: process.cwd(), files: fs.readdirSync(process.cwd()) }));'],
+    timeoutMs: 5000,
+  });
+  assert.equal(cwdRes.status, 0);
+  const info = JSON.parse(cwdRes.stdout.trim());
+  assert.deepEqual(info.files, []);
+  assert.equal(existsSync(info.cwd), false);
+
+  // Verify timeout terminates cleanly
+  const timeoutRes = await defaultSpawnRunner({
+    command: process.execPath,
+    args: ['-e', 'setTimeout(() => {}, 10000);'],
+    timeoutMs: 120,
+  });
+  assert.equal(timeoutRes.timedOut, true);
+});
+
+test('P0-3: dashboard sandbox produces 3 valid MCP templates, strips AGEAR_*, and sets XDG_DATA_HOME', () => {
+  const prevMcp = process.env.AGEAR_CLAUDE_MCP_CONFIG;
+  process.env.AGEAR_CLAUDE_MCP_CONFIG = '/tmp/host-should-be-stripped.json';
+  let sandbox;
+  try {
+    sandbox = setupSandbox('dashboard', { withMockAi: true });
+    assert.equal(sandbox.env.AGEAR_CLAUDE_MCP_CONFIG, undefined);
+    assert.ok(sandbox.env.XDG_DATA_HOME.startsWith(sandbox.home));
+    const report = inspectMcp(sandbox.repoDir, { version: 1, mcp: {} }, { env: sandbox.env });
+    assert.equal(report.servers.length, 3);
+    assert.equal(report.invalidTemplates.length, 0);
+  } finally {
+    if (prevMcp === undefined) delete process.env.AGEAR_CLAUDE_MCP_CONFIG;
+    else process.env.AGEAR_CLAUDE_MCP_CONFIG = prevMcp;
+    if (sandbox?.sandboxRoot) rmSync(sandbox.sandboxRoot, { recursive: true, force: true });
+  }
+});
+
+test('P1-1: validateAiMergedContent uses fullTextForFrontmatter for SKILL.md hunks containing --- dividers', () => {
+  const hunkFragment = '## Section\n\n---\n\nDivider text.\n';
+  const fullReassembled = `---\nname: divider-demo\ndescription: Valid frontmatter\n---\n\n${hunkFragment}`;
+  const res = validateAiMergedContent(hunkFragment, 'skills/divider-demo/SKILL.md', null, {
+    checkFrontmatter: true,
+    fullTextForFrontmatter: fullReassembled,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.gates[1].ok, true);
+});
+
+test('P1-2: parseStructuredAiResponse handles ANSI codes, prose preamble, and nested triple-backticks', () => {
+  const nestedContent = '# Demo\n\n```sh\necho hi\n```\n';
+  const noisy = `\u001b[32mSure! Here is your result:\u001b[0m\n${JSON.stringify({
+    summary: 'Merged fenced snippet cleanly.',
+    mergedContent: nestedContent,
+  })}\nHope that helps!`;
+  const parsed = parseStructuredAiResponse(noisy, 'conflict-merge');
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.data.mergedContent, nestedContent);
+});
+
+test('P1-4: projection pre-checks non-SKILL.md divergence & applySecretRefactor isolates global scope and rolls back', async () => {
+  await withIsolatedHome(async ({ home, xdgState, secretsFile }) => {
+    const repoPath = join(xdgState, 'agear', 'repo');
+    const repoSkillDir = join(repoPath, 'skills', 'multi-demo');
+    const localSkillRoot = join(home, '.agents', 'skills');
+    const localSkillDir = join(localSkillRoot, 'multi-demo');
+    mkdirSync(repoSkillDir, { recursive: true });
+    mkdirSync(localSkillDir, { recursive: true });
+    git(['init', '-b', 'main'], repoPath);
+    writeFileSync(join(repoPath, 'sync.json'), JSON.stringify({ version: 2, allowSecrets: [] }), 'utf8');
+    writeFileSync(join(repoSkillDir, 'SKILL.md'), '---\nname: multi-demo\ndescription: r\n---\n\nRepo.\n', 'utf8');
+    writeFileSync(join(repoSkillDir, 'helper.mjs'), 'export const v = 1;\n', 'utf8');
+    writeFileSync(join(localSkillDir, 'SKILL.md'), '---\nname: multi-demo\ndescription: l\n---\n\nLocal.\n', 'utf8');
+    writeFileSync(join(localSkillDir, 'helper.mjs'), 'export const v = 2;\n', 'utf8');
+
+    saveConfig({
+      repoPath,
+      remote: 'origin',
+      branch: 'main',
+      syncMode: 'read-write',
+      hosts: 'auto',
+      skillTargets: [localSkillRoot],
+      projects: {},
+    });
+    saveApplied({ version: 1, skills: {}, extensions: {}, projects: {}, mcp: {} });
+
+    let called = 0;
+    const actions = buildAiConflictAction({
+      env: { CLAUDECODE: '1' },
+      whichFn: (bin) => (bin === 'claude' ? '/usr/bin/claude' : null),
+      invokeFn: async () => {
+        called += 1;
+        return { ok: true, cli: 'claude', data: { summary: 'x', mergedContent: 'y' } };
+      },
+    });
+    const io = createScriptedTuiIO(['enter', 'a', 'escape', 'escape'], { columns: 100, rows: 30 });
+    await runConflictResolver({ io, extraConflictActions: actions });
+    assert.equal(called, 0);
+
+    // Explicit global skills/<id>/ must NOT write into projects/P1/skills/<id> env-profiles.json
+    const projSkillDir = join(repoPath, 'projects', 'P1', 'skills', 'shared-id');
+    mkdirSync(projSkillDir, { recursive: true });
+    writeFileSync(join(projSkillDir, 'SKILL.md'), '---\nname: shared-id\ndescription: p\n---\n', 'utf8');
+    const globalScript = join(repoPath, 'skills', 'shared-id', 'run.mjs');
+    mkdirSync(dirname(globalScript), { recursive: true });
+    writeFileSync(globalScript, `const k = '${FAKE_OPENAI_KEY}';\n`, 'utf8');
+    applySecretRefactor({
+      targetAbs: globalScript,
+      targetRel: 'skills/shared-id/run.mjs',
+      repoPath,
+      refactoredContent: 'const k = process.env.OPENAI_API_KEY;\n',
+      envVars: [{ name: 'OPENAI_API_KEY', placeholder: '<SECRET_PLACEHOLDER_1>' }],
+      placeholderMap: new Map([['<SECRET_PLACEHOLDER_1>', { value: FAKE_OPENAI_KEY, rule: 'openai-key', line: 1 }]]),
+      secretsFile,
+    });
+    assert.equal(existsSync(join(repoPath, 'projects', 'P1', 'env-profiles.json')), false);
+    const rootProfiles = JSON.parse(readFileSync(join(repoPath, 'env-profiles.json'), 'utf8'));
+    assert.deepEqual(rootProfiles.profiles['shared-id'].keys, ['OPENAI_API_KEY']);
+
+    // Corrupt env-profiles.json must abort BEFORE modifying targetAbs
+    writeFileSync(join(repoPath, 'env-profiles.json'), '{not-valid-json', 'utf8');
+    writeFileSync(globalScript, 'KEEP_ME', 'utf8');
+    assert.throws(() => {
+      applySecretRefactor({
+        targetAbs: globalScript,
+        targetRel: 'skills/shared-id/run.mjs',
+        repoPath,
+        refactoredContent: 'OVERWRITE_ME',
+        envVars: [{ name: 'OPENAI_API_KEY', placeholder: '<SECRET_PLACEHOLDER_1>' }],
+        placeholderMap: new Map([['<SECRET_PLACEHOLDER_1>', { value: FAKE_OPENAI_KEY, rule: 'openai-key', line: 1 }]]),
+        secretsFile,
+      });
+    });
+    assert.equal(readFileSync(globalScript, 'utf8'), 'KEEP_ME');
+  });
+});
+
+test('P2-2: preferredCli config command and multi-CLI label behavior', async () => {
+  await withIsolatedHome(async ({ xdgState }) => {
+    const repoPath = join(xdgState, 'agear', 'repo');
+    mkdirSync(repoPath, { recursive: true });
+    saveConfig({ repoPath, remote: 'origin', branch: 'main', syncMode: 'read-write', hosts: 'auto', projects: {} });
+
+    const setRes = await runConfig(['set', 'preferredCli', 'codex'], { json: true });
+    assert.equal(JSON.parse(setRes.text).value, 'codex');
+    assert.equal(loadConfig().aiAssist.preferredCli, 'codex');
+
+    const getRes = await runConfig(['get', 'preferredCli'], { json: true });
+    assert.equal(JSON.parse(getRes.text).value, 'codex');
+
+    const multiUnconfigured = buildAiConflictAction({
+      env: {},
+      whichFn: (bin) => (bin === 'claude' || bin === 'codex' ? `/usr/bin/${bin}` : null),
+    });
+    assert.match(multiUnconfigured[0].label, /Ask local AI CLI to assist/);
+
+    const multiPreferred = buildAiConflictAction({
+      env: {},
+      whichFn: (bin) => (bin === 'claude' || bin === 'codex' ? `/usr/bin/${bin}` : null),
+      preferredCli: 'codex',
+    });
+    assert.match(multiPreferred[0].label, /Ask Codex to assist/);
+
+    await runConfig(['set', 'preferredCli', 'auto'], { json: true });
+    assert.equal(loadConfig().aiAssist, undefined);
+  });
+});

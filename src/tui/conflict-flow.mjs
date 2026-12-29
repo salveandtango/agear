@@ -343,6 +343,16 @@ async function resolveGitContentEntry(ctx, entry) {
       hunk,
       hunkIndex,
       totalHunks: total,
+      assembleFullText(candidateHunkText) {
+        const targetEol = parsed.eol === '\r\n' ? '\r\n' : '\n';
+        let normalized = String(candidateHunkText ?? '').replace(/\r\n|\n/gu, targetEol);
+        if (normalized && !normalized.endsWith(targetEol)) normalized += targetEol;
+        const tempChoices = resolutions.map((r, idx) => {
+          if (idx === hunkIndex) return { choice: 'edited', text: normalized };
+          return r ?? { choice: 'local' };
+        });
+        return buildResolvedText(parsed, tempChoices);
+      },
       io: ctx.io,
       envOpts: ctx.envOpts,
     });

@@ -13,8 +13,9 @@ import {
   validateRefactoredSecretOutput,
 } from '../core/ai-secret-refactor.mjs';
 import { loadApplied, loadConfig } from '../core/config.mjs';
-import { hasConflictMarkers, resolveConflictById } from '../core/conflicts.mjs';
+import { hasConflictMarkers, hasNonSkillMdDivergence, resolveConflictById } from '../core/conflicts.mjs';
 import { formatUnifiedDiff } from '../core/diff.mjs';
+import { safeRealpath } from '../hosts/common.mjs';
 import { loadAllowSecretRules, scanBufferForSecrets } from '../core/safety.mjs';
 import { callout, icon, truncateVisible } from '../core/ui.mjs';
 import { editTextWithExternalEditor } from './external-edit.mjs';
@@ -50,7 +51,7 @@ function filterAllowedFindings(findings, relativePath, allowRules = []) {
  *   2. Valid SKILL.md frontmatter (when target is SKILL.md and checkFrontmatter is true)
  *   3. Zero secret findings via scanBufferForSecrets (respecting allowRules)
  */
-export function validateAiMergedContent(text, targetRel, repoPath = null, { checkFrontmatter = null } = {}) {
+export function validateAiMergedContent(text, targetRel, repoPath = null, { checkFrontmatter = null, fullTextForFrontmatter = null } = {}) {
   const content = String(text ?? '');
   const rel = String(targetRel ?? 'file.txt');
   const shouldCheckFm = checkFrontmatter === null ? isSkillMdPath(rel) : Boolean(checkFrontmatter);
@@ -66,7 +67,7 @@ export function validateAiMergedContent(text, targetRel, repoPath = null, { chec
   });
 
   if (shouldCheckFm) {
-    const fm = validateSkillMdFrontmatter(content);
+    const fm = validateSkillMdFrontmatter(fullTextForFrontmatter ?? content);
     gates.push({
       name: 'Valid SKILL.md frontmatter',
       ok: fm.ok,
@@ -166,6 +167,8 @@ async function confirmAiConsent({
 async function chooseAiCli(io, clis) {
   if (!Array.isArray(clis) || !clis.length) return null;
   if (clis.length === 1) return clis[0];
+  const preferred = clis.find(c => c.preferred);
+  if (preferred) return preferred;
   const pick = await selectMenu({
     headerLines: [
       `  ${icon.info()} ${t.heading('Choose Local AI CLI')}`,
@@ -355,17 +358,21 @@ export function buildAiConflictAction({
   const clis = detectLocalAiClis({ env, platform, whichFn, preferredCli });
   if (!clis.length) return [];
   const lead = clis[0];
+  const hasPreferred = Boolean(clis.find(c => c.preferred));
+  const actionLabel = clis.length > 1 && !hasPreferred
+    ? `[a] Ask local AI CLI to assist (${lead.label}…)`
+    : `[a] Ask ${lead.label} to assist (preview before applying)`;
 
   return [{
     value: 'ai-assist',
     hotkey: 'a',
-    label: `[a] Ask ${lead.label} to assist (preview before applying)`,
+    label: actionLabel,
     description: clis.length > 1
       ? `Draft a merge using a local AI CLI (${clis.length} detected) with consent & diff preview.`
       : `Draft a merge using local \`${lead.bin}\` over stdin with consent & diff preview.`,
     safetyNote: 'Read-only stdin call; asks consent first and never writes without your confirmation.',
     async onSelect(actionCtx) {
-      const { io, conflict, scope, envOpts } = actionCtx;
+      const { io, conflict, scope, envOpts, assembleFullText } = actionCtx;
       const cfg = loadConfig();
       const readOnly = cfg?.syncMode === 'read-only';
       if (readOnly && scope === 'projection') {
@@ -376,11 +383,31 @@ export function buildAiConflictAction({
         };
       }
 
+      const texts = getConflictTexts(actionCtx);
+
+      // P1-4: Pre-check multi-file directory divergence or identical SKILL.md before prompting consent / calling AI.
+      if (scope === 'projection' && (conflict.kind === 'skill-unmanaged' || conflict.entryKind === 'dir')) {
+        const rawLocal = conflict.localPaths?.[0];
+        const leadLocal = rawLocal ? (safeRealpath(rawLocal) ?? rawLocal) : null;
+        if (leadLocal && hasNonSkillMdDivergence(leadLocal, conflict.repoPath)) {
+          return {
+            status: 'warn',
+            kind: 'notice',
+            message: 'Conflict also has differing files outside SKILL.md. Use [1] Keep local, [2] Use repo, or merge the folder manually.',
+          };
+        }
+        if (texts.localContent && texts.remoteContent && texts.localContent === texts.remoteContent) {
+          return {
+            status: 'warn',
+            kind: 'notice',
+            message: 'SKILL.md is identical on both sides. Choose [1] Keep local or [2] Use repo to finish.',
+          };
+        }
+      }
+
       const chosen = await chooseAiCli(io, clis);
       if (chosen?.quit) return { status: 'quit' };
       if (!chosen) return { status: 'stay' };
-
-      const texts = getConflictTexts(actionCtx);
       const consent = await confirmAiConsent({
         title: `Ask ${chosen.label} to Assist?`,
         willDo: [
@@ -436,6 +463,7 @@ export function buildAiConflictAction({
         targetRel: texts.targetRel,
         validateFn: (text) => validateAiMergedContent(text, texts.targetRel, cfg.repoPath, {
           checkFrontmatter: texts.checkFrontmatter,
+          fullTextForFrontmatter: typeof assembleFullText === 'function' ? assembleFullText(text) : null,
         }),
         editFn,
         env: envOpts?.env ?? env,

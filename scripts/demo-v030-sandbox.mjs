@@ -7,7 +7,7 @@
  *   node scripts/demo-v030-sandbox.mjs [first-run|dashboard|conflict|secret] [--mock-ai] [--keep] [--setup-only]
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -32,27 +32,61 @@ function git(args, cwd, env) {
   return res.stdout.trim();
 }
 
+function copyHostAiAuthFiles(hostHome, hostXdgData, sandboxHome, sandboxXdgData) {
+  const candidates = [
+    [join(hostHome, '.codex', 'auth.json'), join(sandboxHome, '.codex', 'auth.json')],
+    [join(hostHome, '.pi', 'agent', 'auth.json'), join(sandboxHome, '.pi', 'agent', 'auth.json')],
+    [join(hostXdgData, 'opencode', 'auth.json'), join(sandboxXdgData, 'opencode', 'auth.json')],
+    [join(hostHome, '.claude', '.credentials.json'), join(sandboxHome, '.claude', '.credentials.json')],
+    [join(hostHome, '.claude.json'), join(sandboxHome, '.claude.json')],
+    [join(hostHome, '.gemini', 'oauth_creds.json'), join(sandboxHome, '.gemini', 'oauth_creds.json')],
+  ];
+  for (const [src, dst] of candidates) {
+    try {
+      if (!existsSync(src)) continue;
+      mkdirSync(dirname(dst), { recursive: true });
+      copyFileSync(src, dst);
+      if (process.platform !== 'win32') {
+        chmodSync(dst, 0o600);
+      }
+    } catch {
+      // ignore unreadable or missing host auth files
+    }
+  }
+}
+
 function makeSandboxEnv(root, { withMockAi = false } = {}) {
+  const hostHome = process.env.HOME || process.env.USERPROFILE || '';
+  const hostXdgData = process.env.XDG_DATA_HOME || (hostHome ? join(hostHome, '.local', 'share') : '');
+
   const home = join(root, 'home');
   const xdgConfig = join(home, '.config');
   const xdgState = join(home, '.local', 'state');
+  const xdgData = join(home, '.local', 'share');
   const secretsFile = join(xdgConfig, 'agear', 'secrets.env');
   mkdirSync(home, { recursive: true });
   mkdirSync(xdgConfig, { recursive: true });
   mkdirSync(xdgState, { recursive: true });
+  mkdirSync(xdgData, { recursive: true });
 
-  const env = {
-    ...process.env,
+  const env = { ...process.env };
+  // Strip ALL inherited AGEAR_* env vars so sandbox cannot leak into or read host config/MCP paths.
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('AGEAR_')) delete env[key];
+  }
+
+  Object.assign(env, {
     HOME: home,
     USERPROFILE: home,
     XDG_CONFIG_HOME: xdgConfig,
     XDG_STATE_HOME: xdgState,
+    XDG_DATA_HOME: xdgData,
     AGEAR_SECRETS_FILE: secretsFile,
     GIT_AUTHOR_NAME: 'Agear Demo',
     GIT_AUTHOR_EMAIL: 'demo@agear.local',
     GIT_COMMITTER_NAME: 'Agear Demo',
     GIT_COMMITTER_EMAIL: 'demo@agear.local',
-  };
+  });
 
   // Clear active AI host markers so mock CLI or clean PATH behaves predictably when --mock-ai is requested.
   if (withMockAi) {
@@ -76,9 +110,12 @@ function makeSandboxEnv(root, { withMockAi = false } = {}) {
     }
     env.PATH = `${mockBinDir}${delimiter}${existingPath}`;
     env.CLAUDECODE = '1';
+  } else if (hostHome) {
+    // Copy only existing AI CLI auth credential files (never symlink host skills or MCP configs).
+    copyHostAiAuthFiles(hostHome, hostXdgData, home, xdgData);
   }
 
-  return { env, home, xdgConfig, xdgState, secretsFile };
+  return { env, home, xdgConfig, xdgState, xdgData, secretsFile };
 }
 
 function installMockAiCli(mockBinDir) {
@@ -203,21 +240,38 @@ function setupDashboard(root, envCtx) {
   // Bound project skill
   writeSkill(join(repoDir, 'projects', 'FWDProject', 'skills'), 'eprint-knowledge', 'ePrint architecture notes.');
 
-  // 3 MCP templates (1 missing env var)
+  // 3 valid schema_version: 1 MCP templates (1 missing env var)
   const mcpDir = join(repoDir, 'mcp');
   mkdirSync(mcpDir, { recursive: true });
   writeFileSync(join(mcpDir, 'filesystem.json'), JSON.stringify({
+    schema_version: 1,
+    id: 'filesystem',
+    transport: 'stdio',
     command: 'npx',
     args: ['-y', '@modelcontextprotocol/server-filesystem', '.'],
+    env: [],
+    secretDelivery: 'wrap',
+    enabled: true,
   }, null, 2) + '\n', 'utf8');
   writeFileSync(join(mcpDir, 'sqlite.json'), JSON.stringify({
+    schema_version: 1,
+    id: 'sqlite',
+    transport: 'stdio',
     command: 'npx',
     args: ['-y', '@modelcontextprotocol/server-sqlite'],
+    env: [],
+    secretDelivery: 'wrap',
+    enabled: true,
   }, null, 2) + '\n', 'utf8');
   writeFileSync(join(mcpDir, 'github.json'), JSON.stringify({
+    schema_version: 1,
+    id: 'github',
+    transport: 'stdio',
     command: 'npx',
     args: ['-y', '@modelcontextprotocol/server-github'],
-    env: { GITHUB_PERSONAL_ACCESS_TOKEN: '${GITHUB_PERSONAL_ACCESS_TOKEN}' },
+    env: ['GITHUB_PERSONAL_ACCESS_TOKEN'],
+    secretDelivery: 'wrap',
+    enabled: true,
   }, null, 2) + '\n', 'utf8');
 
   // 1 missing secret declared in env-profiles.json

@@ -274,7 +274,7 @@ function scanTreeForSecretsAndMarkers(dirPath, repoRelPrefix, repoDir) {
   }
 }
 
-function hasNonSkillMdDivergence(localDir, repoTargetDir) {
+export function hasNonSkillMdDivergence(localDir, repoTargetDir) {
   if (!localDir || !repoTargetDir || !safeLstat(localDir)?.isDirectory() || !safeLstat(repoTargetDir)?.isDirectory()) {
     return false;
   }

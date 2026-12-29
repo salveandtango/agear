@@ -393,7 +393,7 @@ export function loadAllEnvProfiles(repoPath) {
  * Create or update a skill's env declaration in `<repo>/env-profiles.json` (or project env-profiles.json).
  * Profile ID defaults to `skillId` unless `profileId` is explicitly specified.
  */
-export function upsertSkillEnvProfile(repoPath, skillId, rawKeys, { profileId = null, project = null, description = '' } = {}) {
+export function upsertSkillEnvProfile(repoPath, skillId, rawKeys, { profileId = null, project = null, forceGlobal = false, description = '' } = {}) {
   if (!skillId || !isValidId(skillId)) {
     throw new Error(`Invalid skill id "${skillId}".`);
   }
@@ -410,12 +410,12 @@ export function upsertSkillEnvProfile(repoPath, skillId, rawKeys, { profileId = 
     throw new Error('Provide at least one environment variable name (e.g. `agear env add my-skill API_KEY`).');
   }
 
-  // Auto-detect project scope if skill only lives under a single repo project
-  let targetProject = project || null;
+  // Auto-detect project scope if skill only lives under a single repo project (unless forceGlobal is set)
+  let targetProject = forceGlobal ? null : (project || null);
   if (targetProject && !isValidProjectName(targetProject)) {
     throw new Error(`Invalid project name "${targetProject}".`);
   }
-  if (!targetProject && !existsSync(join(repoPath, 'skills', skillId, 'SKILL.md'))) {
+  if (!forceGlobal && !targetProject && !existsSync(join(repoPath, 'skills', skillId, 'SKILL.md'))) {
     const projectsDir = join(repoPath, 'projects');
     if (existsSync(projectsDir)) {
       const hits = [];

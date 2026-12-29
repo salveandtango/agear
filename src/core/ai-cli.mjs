@@ -1,7 +1,9 @@
-import { spawn } from 'node:child_process';
-import { existsSync, accessSync, constants as fsConstants } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, accessSync, constants as fsConstants, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { getPathEnvValue, getPathextList, prepareCommandSpawn } from './exec.mjs';
+import { stripAnsi } from './ui.mjs';
 
 export const DEFAULT_AI_TIMEOUT_MS = 90_000;
 const MAX_STDERR_SNIPPET = 400;
@@ -22,7 +24,7 @@ export const AI_CLI_SPECS = Object.freeze([
     id: 'codex',
     label: 'Codex',
     bin: 'codex',
-    args: Object.freeze(['exec', '--sandbox', 'read-only', '-']),
+    args: Object.freeze(['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '-']),
     envMatch: (env) => Object.keys(env || {}).some(k => k.startsWith('CODEX_')),
   },
   {
@@ -36,14 +38,14 @@ export const AI_CLI_SPECS = Object.freeze([
     id: 'opencode',
     label: 'OpenCode',
     bin: 'opencode',
-    args: Object.freeze(['run']),
+    args: Object.freeze(['run', '--archived']),
     envMatch: (env) => Object.keys(env || {}).some(k => k.startsWith('OPENCODE_')),
   },
   {
     id: 'pi',
     label: 'Pi',
     bin: 'pi',
-    args: Object.freeze(['-p']),
+    args: Object.freeze(['-p', '--no-tools', '--no-session', '--no-context-files', '--no-skills', '--no-extensions']),
     envMatch: (env) => Object.keys(env || {}).some(k => k.startsWith('PI_')),
   },
 ]);
@@ -174,13 +176,93 @@ function truncateStderr(raw) {
   return text.length > MAX_STDERR_SNIPPET ? `${text.slice(0, MAX_STDERR_SNIPPET)}…` : text;
 }
 
-function extractJsonCandidate(rawText) {
-  const trimmed = String(rawText ?? '').trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-    return trimmed;
+function matchesExpectedSchemaKeys(obj, schema) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  if (schema === 'conflict-merge') {
+    return typeof obj.summary === 'string' && typeof obj.mergedContent === 'string';
   }
-  const fencedMatches = [...trimmed.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```/giu)];
+  if (schema === 'secret-refactor') {
+    return typeof obj.summary === 'string' && typeof obj.refactoredContent === 'string' && Array.isArray(obj.envVars);
+  }
+  return true;
+}
+
+/**
+ * String-quote-aware balanced-brace scanner returning all top-level `{...}` JSON objects.
+ */
+function extractBalancedJsonObjects(text) {
+  const objects = [];
+  let inString = false;
+  let escape = false;
+  let depth = 0;
+  let start = -1;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escape) {
+        escape = false;
+      } else if (ch === '\\') {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      if (depth > 0) inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+      continue;
+    }
+    if (ch === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        objects.push(text.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+  return objects;
+}
+
+function extractJsonCandidate(rawText, schema = 'conflict-merge') {
+  const cleaned = stripAnsi(String(rawText ?? '')).trim();
+  if (!cleaned) return null;
+
+  // 1. Direct JSON object.
+  if (cleaned.startsWith('{') && cleaned.endsWith('}')) {
+    try {
+      JSON.parse(cleaned);
+      return cleaned;
+    } catch {
+      // fall through to balanced scan
+    }
+  }
+
+  // 2. Balanced-brace scan (handles ANSI, prose preamble/suffix, and nested ``` fences inside JSON strings).
+  const candidates = extractBalancedJsonObjects(cleaned);
+  let firstValidJson = null;
+  for (const cand of candidates) {
+    try {
+      const parsed = JSON.parse(cand);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if (matchesExpectedSchemaKeys(parsed, schema)) {
+          return cand;
+        }
+        if (firstValidJson === null) firstValidJson = cand;
+      }
+    } catch {
+      continue;
+    }
+  }
+  if (firstValidJson !== null) return firstValidJson;
+
+  // 3. Single fenced block fallback.
+  const fencedMatches = [...cleaned.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```/giu)];
   if (fencedMatches.length === 1) {
     return fencedMatches[0][1].trim();
   }
@@ -188,11 +270,11 @@ function extractJsonCandidate(rawText) {
 }
 
 /**
- * Strictly parse a JSON response from a local AI CLI (raw JSON or a single fenced ```json block).
+ * Strictly parse a JSON response from a local AI CLI (raw JSON, fenced block, or balanced object in prose).
  * Supported schemas: 'conflict-merge', 'secret-refactor'.
  */
 export function parseStructuredAiResponse(rawText, schema = 'conflict-merge') {
-  const candidate = extractJsonCandidate(rawText);
+  const candidate = extractJsonCandidate(rawText, schema);
   if (!candidate) {
     return {
       ok: false,
@@ -298,12 +380,64 @@ export function parseStructuredAiResponse(rawText, schema = 'conflict-merge') {
   };
 }
 
-function defaultSpawnRunner({ command, args, options = {}, stdin = '', timeoutMs = DEFAULT_AI_TIMEOUT_MS, env = process.env, cwd = undefined }) {
+function killProcessTree(child, platform = process.platform) {
+  if (!child?.pid) return;
+  if (platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        shell: false,
+        stdio: 'ignore',
+      });
+      return;
+    } catch {
+      // fall through to child.kill
+    }
+  }
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    // ignore
+  }
+}
+
+export function defaultSpawnRunner({
+  command,
+  args,
+  options = {},
+  stdin = '',
+  timeoutMs = DEFAULT_AI_TIMEOUT_MS,
+  env = process.env,
+  cwd = undefined,
+  platform = process.platform,
+}) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
     let settled = false;
     let timedOut = false;
+
+    const ownsCwd = !cwd;
+    const effectiveCwd = ownsCwd ? mkdtempSync(join(tmpdir(), 'agear-ai-cwd-')) : cwd;
+
+    const cleanupCwd = () => {
+      if (!ownsCwd) return;
+      try {
+        rmSync(effectiveCwd, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup error
+      }
+    };
+
+    let killTimer = null;
+    let timer = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      cleanupCwd();
+      resolve(result);
+    };
 
     let child;
     try {
@@ -311,36 +445,25 @@ function defaultSpawnRunner({ command, args, options = {}, stdin = '', timeoutMs
         ...options,
         shell: false,
         env,
-        ...(cwd ? { cwd } : {}),
+        cwd: effectiveCwd,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (err) {
-      resolve({ status: null, stdout: '', stderr: '', error: err, timedOut: false });
+      finish({ status: null, stdout: '', stderr: '', error: err, timedOut: false });
       return;
     }
 
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
-      resolve(result);
-    };
-
-    let killTimer = null;
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
+      killProcessTree(child, platform);
       killTimer = setTimeout(() => {
         try {
           child.kill('SIGKILL');
         } catch {
           // ignore
         }
+        // Guarantee resolution even if a grandchild keeps stdout/stderr pipes open.
+        finish({ status: null, stdout, stderr, error: null, timedOut: true });
       }, 2000);
       if (killTimer.unref) killTimer.unref();
     }, timeoutMs);
@@ -410,6 +533,7 @@ export async function invokeLocalAiCli(cliId, prompt, {
       timeoutMs,
       env,
       cwd,
+      platform,
     });
   } catch (err) {
     return {

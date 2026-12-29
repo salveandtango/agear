@@ -1569,9 +1569,10 @@ async function dispatchCli(argv, deps = {}) {
         if (!effectiveReadOnly) {
           const { collectConflicts } = await import('./core/conflicts.mjs');
           if (collectConflicts(cfg, loadApplied()).length > 0) {
-            const [{ createTuiIO }, { runConflictResolver }] = await Promise.all([
+            const [{ createTuiIO }, { runConflictResolver }, { buildAiConflictAction }] = await Promise.all([
               import('./tui/terminal.mjs'),
               import('./tui/conflict-flow.mjs'),
+              import('./tui/ai-assist.mjs'),
             ]);
             const io = deps.tuiIO ?? createTuiIO();
             const syncDeps = { ...(deps.syncDeps ?? {}) };
@@ -1580,6 +1581,10 @@ async function dispatchCli(argv, deps = {}) {
             }
             if (flags.message) syncDeps.message = flags.message;
             if (flags.host) syncDeps.host = flags.host;
+            const extraConflictActions = deps.extraConflictActions ?? buildAiConflictAction({
+              env: deps.env ?? process.env,
+              preferredCli: cfg?.aiAssist?.preferredCli ?? null,
+            });
             const flow = await runConflictResolver({
               io,
               envOpts: {
@@ -1588,6 +1593,7 @@ async function dispatchCli(argv, deps = {}) {
                 checkGhAuth: deps.checkGhAuth,
               },
               syncDeps,
+              extraConflictActions,
               backLabel: 'Exit',
             });
             if (flow.action === 'finished' || flow.action === 'aborted') {
