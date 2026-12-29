@@ -13,6 +13,11 @@ if (process.argv[2] === '__complete') {
     // Completion must never pollute stderr or return a non-zero exit code.
   }
   process.exitCode = 0;
+} else if (process.argv.length === 3 && (process.argv[2] === '--version' || process.argv[2] === '-v')) {
+  const { readFileSync } = await import('node:fs');
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  console.log(`agear ${pkg.version}`);
+  process.exitCode = 0;
 } else {
   const { detectJsonMode, runCliResult, VERSION } = await import('../src/cli.mjs');
   const { SCHEMA_VERSION } = await import('../src/core/errors.mjs');

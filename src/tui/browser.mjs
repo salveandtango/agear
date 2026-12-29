@@ -52,6 +52,8 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
   let statusBanner = '';
   let filterIdx = Math.max(0, FILTER_MODES.findIndex(m => m.id === initialFilter));
   let cursor = 0;
+  let needsReload = true;
+  let allItems = [];
   const marked = new Set();
 
   async function runBatchRemoveFlow(targets) {
@@ -99,7 +101,10 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
       for (const it of succeeded) {
         marked.delete(it.label);
       }
-      if (succeeded.length > 0 && onMutated) onMutated();
+      if (succeeded.length > 0) {
+        needsReload = true;
+        if (onMutated) onMutated();
+      }
       if (failed.length > 0) {
         const v = await outputViewer({
           title: `Removed ${succeeded.length}/${targets.length} item(s) (${failed.length} failed)`,
@@ -121,39 +126,42 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
 
   while (true) {
     const mode = FILTER_MODES[filterIdx];
-    const listed = runList([], {});
-    const allItems = [
-      ...(listed.skills ?? []).map(s => ({
-        kind: 'skill',
-        id: s.id,
-        label: `skill/${s.id}`,
-        status: s.status,
-        upstream: s.upstream ? stripControlChars(s.upstream) : null,
-        description: stripControlChars(s.description),
-        path: s.path,
-      })),
-      ...(listed.extensions ?? []).map(e => ({
-        kind: 'extension',
-        host: e.host,
-        id: e.id,
-        version: e.version,
-        label: `extension/${e.host}/${e.id}`,
-        status: e.status,
-        upstream: e.upstream ? stripControlChars(e.upstream) : null,
-        description: stripControlChars(e.description || ''),
-        path: e.path,
-      })),
-      ...(listed.projectSkills ?? []).map(ps => ({
-        kind: 'project-skill',
-        project: ps.project,
-        id: ps.id,
-        label: `project/${ps.project}/${ps.id}`,
-        status: ps.status,
-        upstream: ps.upstream ? stripControlChars(ps.upstream) : null,
-        description: stripControlChars(ps.description || ''),
-        path: ps.path,
-      })),
-    ];
+    if (needsReload) {
+      const listed = runList([], {});
+      allItems = [
+        ...(listed.skills ?? []).map(s => ({
+          kind: 'skill',
+          id: s.id,
+          label: `skill/${s.id}`,
+          status: s.status,
+          upstream: s.upstream ? stripControlChars(s.upstream) : null,
+          description: stripControlChars(s.description),
+          path: s.path,
+        })),
+        ...(listed.extensions ?? []).map(e => ({
+          kind: 'extension',
+          host: e.host,
+          id: e.id,
+          version: e.version,
+          label: `extension/${e.host}/${e.id}`,
+          status: e.status,
+          upstream: e.upstream ? stripControlChars(e.upstream) : null,
+          description: stripControlChars(e.description || ''),
+          path: e.path,
+        })),
+        ...(listed.projectSkills ?? []).map(ps => ({
+          kind: 'project-skill',
+          project: ps.project,
+          id: ps.id,
+          label: `project/${ps.project}/${ps.id}`,
+          status: ps.status,
+          upstream: ps.upstream ? stripControlChars(ps.upstream) : null,
+          description: stripControlChars(ps.description || ''),
+          path: ps.path,
+        })),
+      ];
+      needsReload = false;
+    }
 
     const validLabels = new Set(allItems.map(it => it.label));
     for (const key of [...marked]) {
@@ -495,6 +503,7 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
           if (okPull) {
             const pulled = await runUpdateSkills([updateTargetId], { columns: viewerCols, ...envOpts });
             const pullTone = pulled.errors?.length ? 'err' : (pulled.skippedModified?.length ? 'warn' : 'ok');
+            needsReload = true;
             if (onMutated) onMutated();
             const v = await outputViewer({
               title: pulled.updated?.length ? `Updated ${current.label}` : `Upstream Update Result: ${current.label}`,

@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { loadApplied, loadConfig, saveApplied } from '../core/config.mjs';
 import { collectConflicts } from '../core/conflicts.mjs';
 import { AgearError, EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
-import { isGitRepo } from '../core/git.mjs';
+import { isGitRepo, runWithGitCache } from '../core/git.mjs';
 import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
 import {
   aiPromptLine,
@@ -21,6 +21,10 @@ import { applyProjects, auditBoundProjects, discoverRepoProjectSkillEntries } fr
 import { applySkillsAsync, auditLocalSkills, discoverRepoSkillsAsync, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 
 export async function runApply(opts = {}) {
+  return runWithGitCache(() => runApplyInner(opts));
+}
+
+async function runApplyInner(opts = {}) {
   const cfg = loadConfig();
   if (!isGitRepo(cfg.repoPath)) {
     throw new AgearError(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`, {

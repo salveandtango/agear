@@ -1,33 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { runApply } from './commands/apply.mjs';
-import { runCompletion } from './commands/completion.mjs';
-import { formatConfigHelp, runConfig } from './commands/config.mjs';
-import { runDoctor } from './commands/doctor.mjs';
-import { runEject } from './commands/eject.mjs';
-import { runEnv } from './commands/env.mjs';
-import { runIgnore } from './commands/ignore.mjs';
-import { runImport } from './commands/import.mjs';
-import { runInit } from './commands/init.mjs';
-import { runDiff, runPath } from './commands/inspect.mjs';
-import { runList, runSearch } from './commands/list.mjs';
-import { runMcp } from './commands/mcp.mjs';
-import { runProject } from './commands/project.mjs';
-import { runRemove } from './commands/remove.mjs';
-import { runResolve } from './commands/resolve.mjs';
-import { runRun } from './commands/run.mjs';
-import { runSelfUpdate } from './commands/self-update.mjs';
-import { runStatus } from './commands/status.mjs';
-import { runSync } from './commands/sync.mjs';
-import { runAddSkill, runUpdateSkills, runUpstream } from './commands/update.mjs';
-import { loadApplied, loadConfig } from './core/config.mjs';
-import { collectConflicts } from './core/conflicts.mjs';
 import { AgearError, EXIT_CODES, jsonEnvelope } from './core/errors.mjs';
-import { checkGitInstalled } from './core/git.mjs';
+import { checkGitInstalled, runWithGitCache } from './core/git.mjs';
 import { callout, renderAsciiBrandLines, section, stripAnsi, style } from './core/ui.mjs';
-import { runConflictResolver } from './tui/conflict-flow.mjs';
-import { runTui } from './tui/index.mjs';
-import { runOnboardWizard } from './tui/onboard.mjs';
-import { createTuiIO } from './tui/terminal.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -907,9 +881,10 @@ export function validateCommandFlags(command, argv = []) {
   return true;
 }
 
-function resolveHelp(parts) {
+async function resolveHelp(parts) {
   if (!parts.length) return renderMainHelp();
   if (parts[0] === 'config') {
+    const { formatConfigHelp } = await import('./commands/config.mjs');
     return formatConfigHelp(parts[1] ?? null, parts[2] ?? null);
   }
   for (let len = Math.min(parts.length, 2); len >= 1; len--) {
@@ -1276,7 +1251,19 @@ function wrapGenericJson(res) {
   };
 }
 
+const GIT_REQUIRED_COMMANDS = new Set([
+  'init',
+  'add',
+  'update',
+  'upstream',
+  'resolve',
+]);
+
 export async function runCliResult(argv, deps = {}) {
+  return runWithGitCache(() => dispatchCli(argv, deps));
+}
+
+async function dispatchCli(argv, deps = {}) {
   const { positionals, preDashPositionals, flags, usedOptions } = parseFlags(argv);
   const [command, ...rest] = positionals;
 
@@ -1284,35 +1271,41 @@ export async function runCliResult(argv, deps = {}) {
     return { text: `agear ${VERSION}`, exitCode: EXIT_CODES.OK };
   }
   if (command === 'help' || (flags.help && !command)) {
-    return { text: resolveHelp(command === 'help' ? rest : []), exitCode: EXIT_CODES.OK };
+    return { text: await resolveHelp(command === 'help' ? rest : []), exitCode: EXIT_CODES.OK };
   }
   if (!command) {
     const isInteractive = isInteractiveTerminal(deps);
     if (isInteractive) {
+      const { runTui } = await import('./tui/index.mjs');
       const res = await runTui({ ...deps, noAgearSkill: flags.noAgearSkill, io: deps.tuiIO });
       return { text: res.text ?? '', exitCode: EXIT_CODES.OK };
     }
     return { text: renderMainHelp(), exitCode: EXIT_CODES.OK };
   }
   if (flags.help) {
-    return { text: resolveHelp(positionals), exitCode: EXIT_CODES.OK };
+    return { text: await resolveHelp(positionals), exitCode: EXIT_CODES.OK };
   }
   assertFlagsAllowed(command, usedOptions);
 
-  if (command !== 'doctor' && command !== 'self-update' && command !== 'tui' && command !== 'eject' && command !== 'unlink' && command !== 'run' && command !== 'completion' && !checkGitInstalled(deps.env)) {
+  if (GIT_REQUIRED_COMMANDS.has(command) && !checkGitInstalled(deps.env)) {
     throw new AgearError('git is required on PATH.');
   }
 
   let res;
   switch (command) {
-    case 'tui':
+    case 'tui': {
+      const { runTui } = await import('./tui/index.mjs');
       res = await runTui({ ...deps, noAgearSkill: flags.noAgearSkill, io: deps.tuiIO });
       return { text: res.text ?? '', exitCode: EXIT_CODES.OK };
+    }
     case 'onboard':
-    case 'setup':
+    case 'setup': {
+      const { runOnboardWizard } = await import('./tui/onboard.mjs');
       res = await runOnboardWizard({ ...deps, noAgearSkill: flags.noAgearSkill, io: deps.tuiIO });
       return { text: res?.text ?? '', exitCode: EXIT_CODES.OK };
-    case 'init':
+    }
+    case 'init': {
+      const { runInit } = await import('./commands/init.mjs');
       res = await runInit({
         remoteUrl: rest[0],
         path: flags.path,
@@ -1324,14 +1317,18 @@ export async function runCliResult(argv, deps = {}) {
         autoAuth: flags.json ? false : deps.autoAuth,
       });
       return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'import':
+    }
+    case 'import': {
+      const { runImport } = await import('./commands/import.mjs');
       res = runImport(rest, {
         overwrite: flags.overwrite,
         link: flags.link,
         project: flags.project,
       });
       return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'add':
+    }
+    case 'add': {
+      const { runAddSkill } = await import('./commands/update.mjs');
       res = await runAddSkill(rest, {
         subpath: flags.subpath,
         name: flags.name,
@@ -1345,7 +1342,9 @@ export async function runCliResult(argv, deps = {}) {
         ...deps,
       });
       return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'update':
+    }
+    case 'update': {
+      const { runUpdateSkills } = await import('./commands/update.mjs');
       res = await runUpdateSkills(rest, {
         check: flags.check,
         sync: flags.sync,
@@ -1355,15 +1354,21 @@ export async function runCliResult(argv, deps = {}) {
         ...deps,
       });
       return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'upstream':
+    }
+    case 'upstream': {
+      const { runUpstream } = await import('./commands/update.mjs');
       res = runUpstream(rest, { ...deps, project: flags.project });
       return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    }
     case 'ignore':
-    case 'unignore':
+    case 'unignore': {
+      const { runIgnore } = await import('./commands/ignore.mjs');
       res = runIgnore(rest, { remove: command === 'unignore', list: flags.list, json: flags.json });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    }
     case 'remove':
-    case 'rm':
+    case 'rm': {
+      const { runRemove } = await import('./commands/remove.mjs');
       res = runRemove(rest, {
         dryRun: flags.dryRun,
         keepLocal: flags.keepLocal,
@@ -1375,14 +1380,16 @@ export async function runCliResult(argv, deps = {}) {
         secretsFile: deps.secretsFile,
       });
       return flags.json ? wrapGenericJson(res) : { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    }
     case 'eject':
-    case 'unlink':
+    case 'unlink': {
       if (rest.length > 0) {
         throw new AgearError(
           `Unexpected argument "${rest[0]}" for \`agear ${command}\`. Run \`agear eject --help\` for usage.`,
           { exitCode: EXIT_CODES.ERROR, code: 'INVALID_ARGS' },
         );
       }
+      const { runEject } = await import('./commands/eject.mjs');
       res = runEject({
         restoreCopies: flags.restoreCopies,
         dryRun: flags.dryRun,
@@ -1393,15 +1400,21 @@ export async function runCliResult(argv, deps = {}) {
         secretsFile: deps.secretsFile,
       });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    }
     case 'list':
-    case 'ls':
+    case 'ls': {
+      const { runList } = await import('./commands/list.mjs');
       res = runList(rest, { host: flags.host, project: flags.project, json: flags.json, issues: flags.issues });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    }
     case 'search':
-    case 'find':
+    case 'find': {
+      const { runSearch } = await import('./commands/list.mjs');
       res = runSearch(rest, { host: flags.host, project: flags.project, json: flags.json, issues: flags.issues });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'project':
+    }
+    case 'project': {
+      const { runProject } = await import('./commands/project.mjs');
       res = await runProject(rest, {
         name: flags.name,
         skillDirs: flags.skillDirs,
@@ -1429,7 +1442,9 @@ export async function runCliResult(argv, deps = {}) {
         return wrapGenericJson(res);
       }
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'mcp':
+    }
+    case 'mcp': {
+      const { runMcp } = await import('./commands/mcp.mjs');
       res = runMcp(rest, {
         command: flags.command,
         args: flags.args,
@@ -1447,7 +1462,9 @@ export async function runCliResult(argv, deps = {}) {
         ...deps,
       });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'env':
+    }
+    case 'env': {
+      const { runEnv } = await import('./commands/env.mjs');
       res = await runEnv(rest, {
         json: flags.json,
         all: flags.all,
@@ -1460,7 +1477,9 @@ export async function runCliResult(argv, deps = {}) {
         ...deps,
       });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'status':
+    }
+    case 'status': {
+      const { runStatus } = await import('./commands/status.mjs');
       res = await runStatus({
         noFetch: flags.noFetch,
         host: flags.host,
@@ -1477,15 +1496,21 @@ export async function runCliResult(argv, deps = {}) {
         progressEnabled: deps.progressEnabled,
       });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'diff':
+    }
+    case 'diff': {
+      const { runDiff } = await import('./commands/inspect.mjs');
       res = runDiff(rest, { json: flags.json });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'path':
+    }
+    case 'path': {
+      const { runPath } = await import('./commands/inspect.mjs');
       res = runPath();
       return flags.json
         ? { text: JSON.stringify(jsonEnvelope({ path: res.path }), null, 2), exitCode: EXIT_CODES.OK, data: res }
         : { text: res.text, exitCode: EXIT_CODES.OK, data: res };
-    case 'apply':
+    }
+    case 'apply': {
+      const { runApply } = await import('./commands/apply.mjs');
       res = await runApply({
         dryRun: flags.dryRun,
         host: flags.host,
@@ -1499,7 +1524,9 @@ export async function runCliResult(argv, deps = {}) {
         ...deps,
       });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'sync':
+    }
+    case 'sync': {
+      const { runSync } = await import('./commands/sync.mjs');
       res = await runSync({
         message: flags.message,
         pullOnly: Boolean(flags.pullOnly),
@@ -1520,69 +1547,83 @@ export async function runCliResult(argv, deps = {}) {
         json: flags.json,
         ...deps,
       });
-      const effectiveReadOnly = res.syncMode === 'read-only'
-        || Boolean(flags.pullOnly)
-        || loadConfig().syncMode === 'read-only';
       if (
         res.status === 'conflicts'
         && !flags.json
         && !flags.dryRun
         && !flags.abort
-        && !effectiveReadOnly
         && isInteractiveTerminal(deps)
-        && collectConflicts(loadConfig(), loadApplied()).length > 0
       ) {
-        const io = deps.tuiIO ?? createTuiIO();
-        const syncDeps = { ...(deps.syncDeps ?? {}) };
-        for (const key of ['pullOnly', 'noPush', 'noApply', 'noPrune', 'noAdoptNew', 'adopt', 'noAdopt', 'migrateLegacy', 'noMigrateLegacy']) {
-          if (flags[key] !== undefined) syncDeps[key] = flags[key];
+        const { loadApplied, loadConfig } = await import('./core/config.mjs');
+        const cfg = loadConfig();
+        const effectiveReadOnly = res.syncMode === 'read-only'
+          || Boolean(flags.pullOnly)
+          || cfg.syncMode === 'read-only';
+        if (!effectiveReadOnly) {
+          const { collectConflicts } = await import('./core/conflicts.mjs');
+          if (collectConflicts(cfg, loadApplied()).length > 0) {
+            const [{ createTuiIO }, { runConflictResolver }] = await Promise.all([
+              import('./tui/terminal.mjs'),
+              import('./tui/conflict-flow.mjs'),
+            ]);
+            const io = deps.tuiIO ?? createTuiIO();
+            const syncDeps = { ...(deps.syncDeps ?? {}) };
+            for (const key of ['pullOnly', 'noPush', 'noApply', 'noPrune', 'noAdoptNew', 'adopt', 'noAdopt', 'migrateLegacy', 'noMigrateLegacy']) {
+              if (flags[key] !== undefined) syncDeps[key] = flags[key];
+            }
+            if (flags.message) syncDeps.message = flags.message;
+            if (flags.host) syncDeps.host = flags.host;
+            const flow = await runConflictResolver({
+              io,
+              envOpts: {
+                env: deps.env,
+                secretsFile: deps.secretsFile,
+                checkGhAuth: deps.checkGhAuth,
+              },
+              syncDeps,
+              backLabel: 'Exit',
+            });
+            if (flow.action === 'finished' || flow.action === 'aborted') {
+              return { text: flow.text ?? '', exitCode: flow.exitCode ?? EXIT_CODES.OK, data: flow };
+            }
+            if (flow.action === 'quit') {
+              return { text: flow.text ?? '', exitCode: flow.exitCode ?? res.exitCode ?? EXIT_CODES.ACTION_REQUIRED, data: flow };
+            }
+            return { text: flow.text ?? res.text, exitCode: flow.exitCode ?? res.exitCode ?? EXIT_CODES.ACTION_REQUIRED, data: res };
+          }
         }
-        if (flags.message) syncDeps.message = flags.message;
-        if (flags.host) syncDeps.host = flags.host;
-        const flow = await runConflictResolver({
-          io,
-          envOpts: {
-            env: deps.env,
-            secretsFile: deps.secretsFile,
-            checkGhAuth: deps.checkGhAuth,
-          },
-          syncDeps,
-          backLabel: 'Exit',
-        });
-        if (flow.action === 'finished' || flow.action === 'aborted') {
-          return { text: flow.text ?? '', exitCode: flow.exitCode ?? EXIT_CODES.OK, data: flow };
-        }
-        if (flow.action === 'quit') {
-          return { text: flow.text ?? '', exitCode: flow.exitCode ?? res.exitCode ?? EXIT_CODES.ACTION_REQUIRED, data: flow };
-        }
-        return { text: flow.text ?? res.text, exitCode: flow.exitCode ?? res.exitCode ?? EXIT_CODES.ACTION_REQUIRED, data: res };
       }
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'resolve':
-      {
-        const interactive = isInteractiveTerminal(deps)
-          && !flags.json
-          && !flags.dryRun
-          && !flags.abort;
-        res = await runResolve(rest, {
-          json: flags.json,
-          dryRun: flags.dryRun,
-          abort: flags.abort,
-          stdinText: deps.stdinText,
-          io: interactive ? (deps.tuiIO ?? createTuiIO()) : deps.tuiIO,
-          interactive,
-          env: deps.env,
-          secretsFile: deps.secretsFile,
-          checkGhAuth: deps.checkGhAuth,
-          syncDeps: deps.syncDeps,
-          backLabel: 'Exit',
-        });
-      }
+    }
+    case 'resolve': {
+      const { runResolve } = await import('./commands/resolve.mjs');
+      const interactive = isInteractiveTerminal(deps)
+        && !flags.json
+        && !flags.dryRun
+        && !flags.abort;
+      const io = interactive
+        ? (deps.tuiIO ?? (await import('./tui/terminal.mjs')).createTuiIO())
+        : deps.tuiIO;
+      res = await runResolve(rest, {
+        json: flags.json,
+        dryRun: flags.dryRun,
+        abort: flags.abort,
+        stdinText: deps.stdinText,
+        io,
+        interactive,
+        env: deps.env,
+        secretsFile: deps.secretsFile,
+        checkGhAuth: deps.checkGhAuth,
+        syncDeps: deps.syncDeps,
+        backLabel: 'Exit',
+      });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'run':
+    }
+    case 'run': {
       if (flags.json) {
         throw new AgearError('`agear run` streams child stdout transparently and does not accept `-j/--json`.');
       }
+      const { runRun } = await import('./commands/run.mjs');
       res = await runRun({
         profiles: flags.profiles,
         skill: flags.skill,
@@ -1592,27 +1633,36 @@ export async function runCliResult(argv, deps = {}) {
         ...deps,
       });
       return { text: res.text ?? '', exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'config':
+    }
+    case 'config': {
+      const { runConfig } = await import('./commands/config.mjs');
       res = await runConfig(rest, { ...deps, json: flags.json });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'doctor':
-      res = runDoctor({
+    }
+    case 'doctor': {
+      const { runDoctorAsync } = await import('./commands/doctor.mjs');
+      res = await runDoctorAsync({
         noFetch: flags.noFetch,
         json: flags.json,
         ...deps,
       });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    }
     case 'self-update':
-    case 'upgrade':
+    case 'upgrade': {
+      const { runSelfUpdate } = await import('./commands/self-update.mjs');
       res = await runSelfUpdate({
         check: flags.check,
         json: flags.json,
         ...deps,
       });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
-    case 'completion':
+    }
+    case 'completion': {
+      const { runCompletion } = await import('./commands/completion.mjs');
       res = runCompletion(rest, { json: flags.json });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    }
     default:
       throw new AgearError(`Unknown command "${command}". Run \`agear --help\` for usage.`);
   }

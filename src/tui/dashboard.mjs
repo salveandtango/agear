@@ -8,6 +8,7 @@ import {
   isGitRepo,
   mergeInProgress,
   redactGitCredentials,
+  runWithGitCache,
   stripUrlCredentials,
 } from '../core/git.mjs';
 import { planAdoption } from '../core/adopt.mjs';
@@ -26,6 +27,10 @@ import { t } from './theme.mjs';
  * Gather a fast, offline-first snapshot of workspace, projections, and onboarding health.
  */
 export function buildDashboardState(opts = {}) {
+  return runWithGitCache(() => buildDashboardStateInner(opts));
+}
+
+function buildDashboardStateInner(opts = {}) {
   const cfg = loadConfig();
   const initialized = isGitRepo(cfg.repoPath);
   const envOpts = { env: opts.env, secretsFile: opts.secretsFile, checkGhAuth: opts.checkGhAuth };
