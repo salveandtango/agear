@@ -33,6 +33,7 @@ import { formatInlineOrBulletList, icon } from '../core/ui.mjs';
 import { checkForStartupUpdate, getCachedUpdate, readUpdateCheckCache, shouldSkipUpdateCheck } from '../core/update-check.mjs';
 import { auditLocalSkills } from '../hosts/skills.mjs';
 import { runSkillBrowser } from './browser.mjs';
+import { buildAiConflictAction, buildAiSecretAction } from './ai-assist.mjs';
 import { runConflictResolver } from './conflict-flow.mjs';
 import {
   buildDashboardMenuItems,
@@ -340,11 +341,15 @@ export async function runTui(opts = {}) {
 
         if (action === 'conflicts') {
           cachedState = null;
+          const extraConflictActions = opts.extraConflictActions ?? buildAiConflictAction({
+            env: opts.env ?? process.env,
+            preferredCli: state.cfg?.aiAssist?.preferredCli ?? null,
+          });
           const flow = await runConflictResolver({
             io,
             envOpts,
             syncDeps: opts.syncDeps,
-            extraConflictActions: opts.extraConflictActions,
+            extraConflictActions,
             backLabel: 'Back to dashboard',
           });
           if (flow.action === 'quit') return { text: '' };
@@ -437,12 +442,16 @@ export async function runTui(opts = {}) {
                 const isSecretBlock = syncErr?.code === 'SECRET_DETECTED' || syncErr?.exitCode === 3;
                 const findings = Array.isArray(syncErr?.details?.findings) ? syncErr.details.findings : [];
                 if (isSecretBlock && findings.length > 0 && !isReadOnlySync) {
+                  const extraSecretActions = opts.extraSecretActions ?? buildAiSecretAction({
+                    env: opts.env ?? process.env,
+                    preferredCli: state.cfg?.aiAssist?.preferredCli ?? null,
+                  });
                   const rec = await runSecretRecoveryLoop({
                     io,
                     repoPath: loadConfig().repoPath,
                     findings,
                     envOpts,
-                    extraSecretActions: opts.extraSecretActions,
+                    extraSecretActions,
                   });
                   if (rec.quit) return { text: '' };
                   if (rec.resolved) continue;
@@ -454,11 +463,15 @@ export async function runTui(opts = {}) {
             }
             if (!res) continue;
             if (res.status === 'conflicts' && !isReadOnlySync && collectConflicts(loadConfig(), loadApplied()).length > 0) {
+              const extraConflictActions = opts.extraConflictActions ?? buildAiConflictAction({
+                env: opts.env ?? process.env,
+                preferredCli: state.cfg?.aiAssist?.preferredCli ?? null,
+              });
               const flow = await runConflictResolver({
                 io,
                 envOpts,
                 syncDeps: opts.syncDeps,
-                extraConflictActions: opts.extraConflictActions,
+                extraConflictActions,
                 backLabel: 'Back to dashboard',
               });
               if (flow.action === 'quit') return { text: '' };

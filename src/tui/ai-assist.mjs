@@ -1,0 +1,650 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, extname, join } from 'node:path';
+import {
+  buildConflictMergePrompt,
+  buildSecretRefactorPrompt,
+  detectLocalAiClis,
+  invokeLocalAiCli,
+} from '../core/ai-cli.mjs';
+import {
+  applySecretRefactor,
+  assertZeroSecretEgress,
+  redactSecretsToPlaceholders,
+  validateRefactoredSecretOutput,
+} from '../core/ai-secret-refactor.mjs';
+import { loadApplied, loadConfig } from '../core/config.mjs';
+import { hasConflictMarkers, resolveConflictById } from '../core/conflicts.mjs';
+import { formatUnifiedDiff } from '../core/diff.mjs';
+import { loadAllowSecretRules, scanBufferForSecrets } from '../core/safety.mjs';
+import { callout, icon, truncateVisible } from '../core/ui.mjs';
+import { editTextWithExternalEditor } from './external-edit.mjs';
+import { runTuiTask, selectMenu } from './terminal.mjs';
+import { t } from './theme.mjs';
+
+function isSkillMdPath(filePath) {
+  return basename(String(filePath ?? '')).toLowerCase() === 'skill.md';
+}
+
+function validateSkillMdFrontmatter(text) {
+  const normalized = String(text ?? '').replace(/^\uFEFF/u, '');
+  const fmMatch = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u.exec(normalized);
+  if (!fmMatch) {
+    return { ok: false, detail: 'Missing valid YAML frontmatter block (--- ... ---)' };
+  }
+  const hasKey = /^[A-Za-z0-9_.-]+[ \t]*:/mu.test(fmMatch[1]);
+  if (!hasKey) {
+    return { ok: false, detail: 'Frontmatter block has no valid key: value entries' };
+  }
+  return { ok: true, detail: 'Valid YAML frontmatter' };
+}
+
+function filterAllowedFindings(findings, relativePath, allowRules = []) {
+  return findings.filter(finding => !allowRules.some(entry =>
+    entry && entry.file === (finding.file || relativePath) && (!entry.rule || entry.rule === finding.rule),
+  ));
+}
+
+/**
+ * Three deterministic hard validation gates required before offering Apply for AI-merged text:
+ *   1. Zero residual conflict markers (<<<<<<<, =======, >>>>>>>)
+ *   2. Valid SKILL.md frontmatter (when target is SKILL.md and checkFrontmatter is true)
+ *   3. Zero secret findings via scanBufferForSecrets (respecting allowRules)
+ */
+export function validateAiMergedContent(text, targetRel, repoPath = null, { checkFrontmatter = null } = {}) {
+  const content = String(text ?? '');
+  const rel = String(targetRel ?? 'file.txt');
+  const shouldCheckFm = checkFrontmatter === null ? isSkillMdPath(rel) : Boolean(checkFrontmatter);
+  const allowRules = repoPath ? loadAllowSecretRules(repoPath) : [];
+
+  const gates = [];
+
+  const hasMarkers = hasConflictMarkers(content);
+  gates.push({
+    name: 'No conflict markers',
+    ok: !hasMarkers,
+    detail: hasMarkers ? 'Residual conflict markers found (<<<<<<< / ======= / >>>>>>>)' : '0 conflict markers',
+  });
+
+  if (shouldCheckFm) {
+    const fm = validateSkillMdFrontmatter(content);
+    gates.push({
+      name: 'Valid SKILL.md frontmatter',
+      ok: fm.ok,
+      detail: fm.detail,
+    });
+  } else {
+    gates.push({
+      name: 'Valid SKILL.md frontmatter',
+      ok: true,
+      detail: 'N/A (not a SKILL.md file)',
+    });
+  }
+
+  const secretFindings = filterAllowedFindings(
+    scanBufferForSecrets(rel, Buffer.from(content, 'utf8')),
+    rel,
+    allowRules,
+  );
+  gates.push({
+    name: 'Zero secret findings',
+    ok: secretFindings.length === 0,
+    detail: secretFindings.length === 0
+      ? '0 secret findings'
+      : `${secretFindings.length} finding(s) [${[...new Set(secretFindings.map(f => f.rule))].join(', ')}]`,
+  });
+
+  return {
+    ok: gates.every(g => g.ok),
+    gates,
+  };
+}
+
+function colorizeDiffLines(beforeText, afterText, { oldLabel = 'before', newLabel = 'after', maxLines = 18, maxWidth = 100 } = {}) {
+  const diff = formatUnifiedDiff(String(beforeText ?? ''), String(afterText ?? ''), {
+    oldLabel,
+    newLabel,
+    context: 2,
+  });
+  const rawLines = diff.split('\n');
+  const rendered = rawLines.slice(0, maxLines).map(raw => {
+    const clipped = truncateVisible(raw, maxWidth);
+    if (raw.startsWith('+++') || raw.startsWith('---') || raw.startsWith('@@')) {
+      return t.muted(clipped);
+    }
+    if (raw.startsWith('+')) return t.ok(clipped);
+    if (raw.startsWith('-')) return t.err(clipped);
+    return clipped;
+  });
+  if (rawLines.length > maxLines) {
+    rendered.push(t.muted(`... (${rawLines.length - maxLines} more diff line(s))`));
+  }
+  return rendered;
+}
+
+function renderGateLines(gates) {
+  return gates.map(g =>
+    g.ok
+      ? `  ${t.ok('✓')} ${t.ok(g.name)} ${t.muted(`— ${g.detail}`)}`
+      : `  ${icon.err()} ${t.err(g.name)} ${t.muted(`— ${g.detail}`)}`,
+  );
+}
+
+async function confirmAiConsent({
+  title,
+  willDo = [],
+  willNotTouch = [],
+  previewText = '',
+  confirmLabel = '[y] Yes, ask AI',
+  cancelLabel = '[n] No, return to manual options',
+  io,
+}) {
+  const headerLines = [
+    `  ${icon.info()} ${t.heading(title)}`,
+    '',
+    `  ${t.muted('What will happen')}`,
+    ...willDo.map(l => `    ${icon.bullet()} ${l}`),
+    '',
+    `  ${t.muted('Safety guarantees')}`,
+    ...willNotTouch.map(l => `    ${icon.ok()} ${l}`),
+    ...(previewText
+      ? ['', ...callout('Redacted Snippet (sent via stdin)', previewText.split(/\r?\n/u), 'info').split('\n').map(l => `  ${l}`)]
+      : []),
+  ];
+  const pick = await selectMenu({
+    headerLines,
+    items: [
+      { value: 'yes', label: confirmLabel, recommended: true },
+      { value: 'no', label: cancelLabel },
+    ],
+    footerHint: 'y Yes · n No · ↑/↓ Move · Enter Select · Esc Cancel',
+    hotkeys: { y: 'yes', n: 'no' },
+    io,
+  });
+  return pick.type === 'select' && pick.value === 'yes';
+}
+
+async function chooseAiCli(io, clis) {
+  if (!Array.isArray(clis) || !clis.length) return null;
+  if (clis.length === 1) return clis[0];
+  const pick = await selectMenu({
+    headerLines: [
+      `  ${icon.info()} ${t.heading('Choose Local AI CLI')}`,
+      `  ${t.muted('All calls run non-interactively via stdin with no disk-write access.')}`,
+    ],
+    items: clis.map(cli => ({
+      value: cli.id,
+      label: cli.label,
+      badge: cli.preferred ? 'preferred' : cli.active ? 'active host' : 'on PATH',
+      badgeTone: cli.preferred || cli.active ? 'ok' : 'muted',
+      recommended: cli.recommended,
+      description: `Invoke \`${cli.bin}\` read-only over stdin.`,
+    })),
+    footerHint: '↑/↓ Move · Enter Select · Esc Cancel',
+    io,
+  });
+  if (pick.type === 'quit') return { quit: true };
+  if (pick.type !== 'select') return null;
+  return clis.find(c => c.id === pick.value) ?? null;
+}
+
+function readTextIfExists(filePath) {
+  try {
+    if (filePath && existsSync(filePath)) return readFileSync(filePath, 'utf8');
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function getConflictTexts(actionCtx) {
+  const { scope, conflict, hunk, localFile } = actionCtx;
+  if (scope === 'git-hunk' && hunk) {
+    return {
+      targetRel: conflict.file || conflict.id,
+      localContent: hunk.local ?? '',
+      remoteContent: hunk.remote ?? '',
+      workingContent: `${hunk.local ?? ''}\n${hunk.remote ?? ''}`,
+      baseContent: null,
+      diffBefore: hunk.local ?? '',
+      checkFrontmatter: isSkillMdPath(conflict.file) && (/^---/mu.test(hunk.local ?? '') || /^---/mu.test(hunk.remote ?? '')),
+    };
+  }
+  if (scope === 'projection') {
+    const repoCandidate = conflict.entryKind === 'file'
+      ? conflict.repoPath
+      : join(conflict.repoPath, 'SKILL.md');
+    const localCandidate = localFile
+      || (conflict.entryKind === 'file'
+        ? conflict.localPaths?.[0]
+        : (conflict.localPaths?.[0] ? join(conflict.localPaths[0], 'SKILL.md') : null));
+    const repoContent = readTextIfExists(repoCandidate);
+    const localContent = readTextIfExists(localCandidate);
+    const targetRel = conflict.kind === 'skill-unmanaged'
+      ? `skills/${conflict.itemId}/SKILL.md`
+      : conflict.entryKind === 'dir'
+        ? `${conflict.repoRel || conflict.id}/SKILL.md`
+        : (conflict.repoRel || conflict.file || conflict.id);
+    return {
+      targetRel,
+      localContent,
+      remoteContent: repoContent,
+      workingContent: '',
+      baseContent: null,
+      diffBefore: localContent || repoContent,
+      checkFrontmatter: isSkillMdPath(targetRel),
+    };
+  }
+  // git-whole-file
+  const stages = conflict.stages ?? {};
+  return {
+    targetRel: conflict.file || conflict.id,
+    localContent: stages.ours ?? '',
+    remoteContent: stages.theirs ?? '',
+    workingContent: stages.working ?? '',
+    baseContent: stages.base ?? null,
+    diffBefore: stages.ours ?? stages.working ?? '',
+    checkFrontmatter: isSkillMdPath(conflict.file),
+  };
+}
+
+async function reviewAiCandidateLoop({
+  io,
+  title,
+  summary,
+  cliLabel,
+  beforeText,
+  initialText,
+  targetRel,
+  validateFn,
+  editFn,
+  extraMetaLines = [],
+  env = undefined,
+}) {
+  let candidate = initialText;
+  let statusBanner = '';
+
+  while (true) {
+    const validation = validateFn(candidate);
+    const diffLines = colorizeDiffLines(beforeText, candidate, {
+      oldLabel: `before/${targetRel}`,
+      newLabel: `ai/${targetRel}`,
+      maxLines: Math.max(6, Math.min(18, (Number(io?.rows) || 30) - 18)),
+      maxWidth: Math.max(30, (Number(io?.columns) || 80) - 8),
+    });
+
+    const headerLines = [
+      `  ${icon.info()} ${t.heading(title)}`,
+      `  ${t.muted(`Source: ${cliLabel}`)}`,
+      `  ${t.heading('Summary:')} ${summary}`,
+      ...extraMetaLines,
+      '',
+      ...renderGateLines(validation.gates),
+      '',
+      ...callout('Diff Preview', diffLines, validation.ok ? 'info' : 'warn').split('\n').map(l => `  ${l}`),
+    ];
+
+    const items = [
+      {
+        value: 'apply',
+        label: '[y] Confirm & apply',
+        disabled: !validation.ok,
+        recommended: validation.ok,
+        description: validation.ok
+          ? 'Apply this validated result and continue.'
+          : 'Blocked until all validation checks pass — tweak with [e] or discard.',
+      },
+      {
+        value: 'edit',
+        label: '[e] Tweak in external editor first',
+        description: 'Open AI result in your external editor and re-validate on save.',
+      },
+      {
+        value: 'discard',
+        label: '[n] Discard & return',
+        description: 'Leave files unchanged and return to the previous menu.',
+      },
+    ];
+
+    const pick = await selectMenu({
+      headerLines,
+      items,
+      statusBanner,
+      footerHint: 'y Apply · e Edit first · n Discard · Esc Cancel',
+      hotkeys: { y: 'apply', e: 'edit', n: 'discard' },
+      io,
+    });
+    statusBanner = '';
+
+    if (pick.type === 'quit') return { status: 'quit' };
+    if (pick.type === 'cancel' || pick.value === 'discard') return { status: 'discard' };
+
+    if (pick.value === 'edit') {
+      const editRes = await editFn(io, candidate, {
+        fileExtension: extname(targetRel),
+        env,
+      });
+      if (editRes?.quit) return { status: 'quit' };
+      if (!editRes?.ok) {
+        statusBanner = editRes?.kind === 'notice'
+          ? `${icon.warn()} ${t.warn(editRes.message)}`
+          : `${icon.err()} ${t.err(editRes?.message || 'Could not edit AI result.')}`;
+        continue;
+      }
+      candidate = editRes.text;
+      continue;
+    }
+
+    if (pick.value === 'apply' && validation.ok) {
+      return { status: 'apply', text: candidate };
+    }
+  }
+}
+
+/**
+ * Build the PR-1 `extraConflictActions` hook entry for local AI CLI conflict assistance.
+ * Returns `[]` when no local AI CLI is detected.
+ */
+export function buildAiConflictAction({
+  env = process.env,
+  platform = process.platform,
+  whichFn = null,
+  preferredCli = null,
+  invokeFn = invokeLocalAiCli,
+  editFn = editTextWithExternalEditor,
+} = {}) {
+  const clis = detectLocalAiClis({ env, platform, whichFn, preferredCli });
+  if (!clis.length) return [];
+  const lead = clis[0];
+
+  return [{
+    value: 'ai-assist',
+    hotkey: 'a',
+    label: `[a] Ask ${lead.label} to assist (preview before applying)`,
+    description: clis.length > 1
+      ? `Draft a merge using a local AI CLI (${clis.length} detected) with consent & diff preview.`
+      : `Draft a merge using local \`${lead.bin}\` over stdin with consent & diff preview.`,
+    safetyNote: 'Read-only stdin call; asks consent first and never writes without your confirmation.',
+    async onSelect(actionCtx) {
+      const { io, conflict, scope, envOpts } = actionCtx;
+      const cfg = loadConfig();
+      const readOnly = cfg?.syncMode === 'read-only';
+      if (readOnly && scope === 'projection') {
+        return {
+          status: 'error',
+          kind: 'error',
+          message: 'Read-only mode cannot write AI-merged projection resolutions back into the sync repo.',
+        };
+      }
+
+      const chosen = await chooseAiCli(io, clis);
+      if (chosen?.quit) return { status: 'quit' };
+      if (!chosen) return { status: 'stay' };
+
+      const texts = getConflictTexts(actionCtx);
+      const consent = await confirmAiConsent({
+        title: `Ask ${chosen.label} to Assist?`,
+        willDo: [
+          `Send ${texts.targetRel} (${scope}) to local \`${chosen.bin}\` via stdin`,
+          'Show summary, 3 validation checks, and diff preview before applying',
+        ],
+        willNotTouch: [
+          'Zero disk-write access for the AI CLI',
+          'No files are modified unless you confirm [y] Apply after review',
+        ],
+        confirmLabel: '[y] Yes, ask AI',
+        cancelLabel: '[n] No, return to manual options',
+        io,
+      });
+      if (!consent) return { status: 'stay' };
+
+      const prompt = buildConflictMergePrompt({
+        filePath: texts.targetRel,
+        conflictScope: scope,
+        localContent: texts.localContent,
+        remoteContent: texts.remoteContent,
+        workingContent: texts.workingContent,
+        baseContent: texts.baseContent,
+      });
+
+      const aiRes = await runTuiTask({
+        io,
+        title: `Asking ${chosen.label}`,
+        initialMessage: `Drafting merge for ${texts.targetRel}…`,
+        task: () => invokeFn(chosen.id, prompt, {
+          schema: 'conflict-merge',
+          env: envOpts?.env ?? env,
+          platform,
+          binPath: chosen.binPath,
+        }),
+      });
+
+      if (!aiRes?.ok) {
+        return {
+          status: 'error',
+          kind: 'error',
+          message: aiRes?.message || `${chosen.label} failed to produce a merge.`,
+        };
+      }
+
+      const review = await reviewAiCandidateLoop({
+        io,
+        title: `AI Merge Preview · ${texts.targetRel}`,
+        summary: aiRes.data.summary,
+        cliLabel: chosen.label,
+        beforeText: texts.diffBefore,
+        initialText: aiRes.data.mergedContent,
+        targetRel: texts.targetRel,
+        validateFn: (text) => validateAiMergedContent(text, texts.targetRel, cfg.repoPath, {
+          checkFrontmatter: texts.checkFrontmatter,
+        }),
+        editFn,
+        env: envOpts?.env ?? env,
+      });
+
+      if (review.status === 'quit') return { status: 'quit' };
+      if (review.status !== 'apply') return { status: 'stay' };
+
+      // CRITICAL: For projection conflicts, conflict-flow.mjs marks the entry resolved immediately
+      // when onSelect returns { status: 'resolved' }. Persist & reconcile atomically BEFORE returning.
+      if (scope === 'projection') {
+        try {
+          const freshCfg = loadConfig();
+          const freshLedger = loadApplied();
+          resolveConflictById(freshCfg, freshLedger, conflict.id, '-', {
+            snapshot: conflict,
+            stdinText: review.text,
+          });
+        } catch (err) {
+          return {
+            status: 'error',
+            kind: 'error',
+            message: err?.message || 'Failed to apply AI-merged projection conflict.',
+          };
+        }
+        return { status: 'resolved', summary: 'ai-merged' };
+      }
+
+      return { status: 'resolved', text: review.text, summary: 'ai-merged' };
+    },
+  }];
+}
+
+/**
+ * Build the PR-1 `extraSecretActions` hook entry for zero-egress local AI secret refactoring.
+ * Returns `[]` when no local AI CLI is detected.
+ */
+export function buildAiSecretAction({
+  env = process.env,
+  platform = process.platform,
+  whichFn = null,
+  preferredCli = null,
+  invokeFn = invokeLocalAiCli,
+  editFn = editTextWithExternalEditor,
+} = {}) {
+  const clis = detectLocalAiClis({ env, platform, whichFn, preferredCli });
+  if (!clis.length) return [];
+  const lead = clis[0];
+
+  return [{
+    value: 'ai-secret-refactor',
+    hotkey: 'a',
+    label: `[a] Ask ${lead.label} to refactor secrets (zero-egress)`,
+    description: 'Replace detected secrets locally with placeholders first; never sends real secret characters.',
+    safetyNote: 'Zero real secret chars leave Node.js; asks consent with redacted snippet first.',
+    async onSelect(actionCtx) {
+      const { io, findings = [], targetRel, targetAbs, repoPath, envOpts } = actionCtx;
+      const primaryFinding = findings[0];
+      if (primaryFinding?.rule === 'sensitive-filename') {
+        return {
+          status: 'error',
+          kind: 'error',
+          message: `Cannot refactor sensitive filename "${targetRel}" — rename or remove it manually.`,
+        };
+      }
+
+      const chosen = await chooseAiCli(io, clis);
+      if (chosen?.quit) return { status: 'quit' };
+      if (!chosen) return { status: 'stay' };
+
+      const allowRules = repoPath ? loadAllowSecretRules(repoPath) : [];
+      const originalText = readTextIfExists(targetAbs);
+      if (!originalText) {
+        return {
+          status: 'error',
+          kind: 'error',
+          message: `Could not read flagged file "${targetRel}".`,
+        };
+      }
+
+      const redacted = redactSecretsToPlaceholders(originalText, targetRel, { allowRules });
+      if (!redacted.ok) {
+        return {
+          status: 'error',
+          kind: 'error',
+          message: redacted.message,
+        };
+      }
+
+      const prompt = buildSecretRefactorPrompt({
+        filePath: targetRel,
+        redactedContent: redacted.redactedText,
+        placeholders: redacted.placeholders,
+      });
+
+      // Mandatory pre-send zero-egress safety guard before even asking consent.
+      const egressCheck = assertZeroSecretEgress(prompt, targetRel, {
+        allowRules,
+        knownSecretValues: redacted.knownSecretValues,
+      });
+      if (!egressCheck.ok) {
+        return {
+          status: 'error',
+          kind: 'error',
+          message: egressCheck.message,
+        };
+      }
+
+      const snippetLines = redacted.redactedText
+        .split(/\r?\n/u)
+        .filter(line => /<SECRET_PLACEHOLDER_\d+>/u.test(line))
+        .slice(0, 6)
+        .map(line => truncateVisible(line, Math.max(30, (Number(io?.columns) || 80) - 10)));
+
+      const consent = await confirmAiConsent({
+        title: `Ask ${chosen.label} to Refactor Redacted File?`,
+        willDo: [
+          `Send REDACTED ${targetRel} (${redacted.placeholders.length} placeholder(s)) to \`${chosen.bin}\` via stdin`,
+          'Preview refactored code and env var mapping before applying',
+        ],
+        willNotTouch: [
+          '0 characters of any real secret will be transmitted',
+          'Real secret values stay in memory and are saved to local 0600 secrets.env only after you confirm',
+        ],
+        previewText: snippetLines.join('\n') || '(redacted)',
+        confirmLabel: '[y] Yes, ask AI',
+        cancelLabel: '[n] No, return to manual options',
+        io,
+      });
+      if (!consent) return { status: 'stay' };
+
+      // Defense-in-depth: verify again right before spawning AI CLI.
+      const secondCheck = assertZeroSecretEgress(prompt, targetRel, {
+        allowRules,
+        knownSecretValues: redacted.knownSecretValues,
+      });
+      if (!secondCheck.ok) {
+        return {
+          status: 'error',
+          kind: 'error',
+          message: secondCheck.message,
+        };
+      }
+
+      const aiRes = await runTuiTask({
+        io,
+        title: `Asking ${chosen.label}`,
+        initialMessage: `Refactoring redacted ${targetRel}…`,
+        task: () => invokeFn(chosen.id, prompt, {
+          schema: 'secret-refactor',
+          env: envOpts?.env ?? env,
+          platform,
+          binPath: chosen.binPath,
+        }),
+      });
+
+      if (!aiRes?.ok) {
+        return {
+          status: 'error',
+          kind: 'error',
+          message: aiRes?.message || `${chosen.label} failed to refactor ${targetRel}.`,
+        };
+      }
+
+      const envMetaLines = aiRes.data.envVars.length
+        ? ['', ...aiRes.data.envVars.map(ev => `  ${t.accent(ev.name)} ${t.muted(`← ${ev.placeholder}${ev.description ? ` (${ev.description})` : ''}`)}`)]
+        : [];
+
+      const review = await reviewAiCandidateLoop({
+        io,
+        title: `AI Secret Refactor Preview · ${targetRel}`,
+        summary: aiRes.data.summary,
+        cliLabel: chosen.label,
+        beforeText: redacted.redactedText,
+        initialText: aiRes.data.refactoredContent,
+        targetRel,
+        extraMetaLines: envMetaLines,
+        validateFn: (text) => validateRefactoredSecretOutput(
+          { refactoredContent: text, envVars: aiRes.data.envVars },
+          targetRel,
+          redacted.placeholderMap,
+          { allowRules },
+        ),
+        editFn,
+        env: envOpts?.env ?? env,
+      });
+
+      if (review.status === 'quit') return { status: 'quit' };
+      if (review.status !== 'apply') return { status: 'stay' };
+
+      try {
+        applySecretRefactor({
+          targetAbs,
+          targetRel,
+          repoPath,
+          refactoredContent: review.text,
+          envVars: aiRes.data.envVars,
+          placeholderMap: redacted.placeholderMap,
+          secretsFile: envOpts?.secretsFile,
+        });
+      } catch (err) {
+        return {
+          status: 'error',
+          kind: 'error',
+          message: err?.message || 'Failed to apply refactored file.',
+        };
+      }
+
+      return { status: 'resolved', summary: 'ai-refactored' };
+    },
+  }];
+}

@@ -584,7 +584,27 @@ export function loadConfig() {
   const ignoredSkills = normalizeIgnoredSkillsList(stored.ignoredSkills);
   const syncMode = stored.syncMode === 'read-only' ? 'read-only' : 'read-write';
   const tools = Array.isArray(stored.tools) ? [...new Set(stored.tools.map(String).filter(Boolean))] : null;
-  return { ...merged, repoPath, syncMode, tools, skillTargets, projects, projectSkillTargets, ignoredSkills };
+  const aiAssist = normalizeAiAssist(stored.aiAssist);
+  return {
+    ...merged,
+    repoPath,
+    syncMode,
+    tools,
+    skillTargets,
+    projects,
+    projectSkillTargets,
+    ignoredSkills,
+    ...(aiAssist ? { aiAssist } : {}),
+  };
+}
+
+function normalizeAiAssist(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const preferredCli = typeof raw.preferredCli === 'string' && raw.preferredCli.trim()
+    ? raw.preferredCli.trim().toLowerCase()
+    : null;
+  if (!preferredCli) return null;
+  return { preferredCli };
 }
 
 function normalizeProjectSkillTargetMap(rawMap) {
@@ -623,6 +643,7 @@ export function saveConfig(next) {
   const tools = Array.isArray(next.tools) && next.tools.length
     ? [...new Set(next.tools.map(String).filter(Boolean))]
     : null;
+  const aiAssist = normalizeAiAssist(next.aiAssist);
   const normalized = {
     version: 2,
     repoPath: next.repoPath ? resolve(expandHome(next.repoPath)) : defaultRepoDir(),
@@ -637,6 +658,7 @@ export function saveConfig(next) {
     projects,
     ...(Object.keys(projectSkillTargets).length ? { projectSkillTargets } : {}),
     ...(ignoredSkills.length ? { ignoredSkills } : {}),
+    ...(aiAssist ? { aiAssist } : {}),
   };
   writeJsonAtomic(configFile(), normalized);
   return {
@@ -645,6 +667,7 @@ export function saveConfig(next) {
     tools,
     projectSkillTargets,
     ignoredSkills,
+    ...(aiAssist ? { aiAssist } : {}),
     skillTargets: normalized.skillTargets ?? [skillsTargetDir()],
   };
 }
