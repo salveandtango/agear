@@ -10,6 +10,7 @@ import { applyLocalDeletions, deletionLabel, planLocalDeletions } from '../core/
 import { AgearError, EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
 import {
   aheadBehind,
+  checkGitInstalled,
   commit,
   conflictFiles,
   createMemoizedGhAuthCheck,
@@ -32,6 +33,7 @@ import {
   remoteRefExists,
   runGit,
   runGitAsync,
+  runWithGitCache,
   stageAll,
   stageFiles,
   statusPorcelain,
@@ -510,8 +512,18 @@ function formatConflictPauseResult(cfg, conflicts, logLines, {
 }
 
 export async function runSync(opts = {}) {
+  return runWithGitCache(() => runSyncInner(opts));
+}
+
+async function runSyncInner(opts = {}) {
   const cfg = loadConfig();
-  if (!isGitRepo(cfg.repoPath)) {
+  if (!isGitRepo(cfg.repoPath, { env: opts.env })) {
+    if (!checkGitInstalled(opts.env)) {
+      throw new AgearError('git is required on PATH.', {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'GIT_NOT_INSTALLED',
+      });
+    }
     throw new AgearError(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`, {
       exitCode: EXIT_CODES.NOT_INITIALIZED,
       code: 'NOT_INITIALIZED',
@@ -519,7 +531,7 @@ export async function runSync(opts = {}) {
   }
 
   const repoDir = cfg.repoPath;
-  const branch = currentBranch(repoDir);
+  const branch = currentBranch(repoDir, { env: opts.env });
   const remoteName = cfg.remote || 'origin';
   const remoteUrl = getRemoteUrl(repoDir, remoteName, { env: opts.env });
   const isPullOnly = Boolean(opts.pullOnly);
@@ -614,7 +626,7 @@ export async function runSync(opts = {}) {
       if (remoteUrl) {
         progress.update(`Fetching from ${remoteName} (read-only)...`);
         try {
-          await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync });
+          await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync, targetUrl: remoteUrl });
         } catch (err) {
           throw classifyGitRemoteError(err, {
             operation: 'fetch',
@@ -625,12 +637,14 @@ export async function runSync(opts = {}) {
             pullOnly: isPullOnly,
           });
         }
-        if (remoteRefExists(repoDir, remoteName, branch)) {
-          if (!hasHead(repoDir)) {
+        if (!hasHead(repoDir)) {
+          if (remoteRefExists(repoDir, remoteName, branch)) {
             runGit(['checkout', '-B', branch, `${remoteName}/${branch}`], { cwd: repoDir, env: opts.env });
             pulledChanges = true;
-          } else {
-            const counts = aheadBehind(repoDir, remoteName, branch);
+          }
+        } else {
+          const counts = aheadBehind(repoDir, remoteName, branch);
+          if (counts.hasRemoteBranch) {
             if (counts.behind > 0 && counts.ahead > 0) {
               const warnings = [
                 'Read-only sync skipped: local commits diverged from remote; nothing was overwritten or reset.',
@@ -1065,7 +1079,7 @@ export async function runSync(opts = {}) {
       if (remoteUrl) {
         progress.update(`Fetching from ${remoteName}...`);
         try {
-          await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync });
+          await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync, targetUrl: remoteUrl });
         } catch (err) {
           throw classifyGitRemoteError(err, {
             operation: 'fetch',
@@ -1076,34 +1090,35 @@ export async function runSync(opts = {}) {
             pullOnly: isPullOnly,
           });
         }
-        if (remoteRefExists(repoDir, remoteName, branch)) {
-          const counts = aheadBehind(repoDir, remoteName, branch);
-          if (!hasHead(repoDir) || counts.behind > 0) {
-            progress.update(`Merging ${remoteName}/${branch}...`);
-            const merged = await mergeRefAsync(repoDir, `${remoteName}/${branch}`, { env: opts.env });
-            if (merged.ok) {
-              if (!merged.upToDate) {
-                logLines.push(merged.fastForward
-                  ? `${icon.ok()} ${style.green(`Fast-forwarded from ${remoteName}/${branch}.`)}`
-                  : `${icon.ok()} ${style.green(`Auto-merged ${remoteName}/${branch} without conflicts.`)}`);
-              }
-            } else {
-              logLines.push(...formatInlineOrBulletList(
-                `${icon.warn()} ${style.yellow(`Merge conflicts detected in ${merged.conflicts.length} file(s):`)}`,
-                merged.conflicts,
-                { width, limit: 8, inlineMax: 1, bullet: icon.err() },
-              ));
-              const conflicts = collectConflicts(cfg, loadApplied());
-              return formatConflictPauseResult(cfg, conflicts, logLines, {
-                json: Boolean(opts.json),
-                adoptResult,
-                syncMode: effectiveSyncMode,
-                pullOnly: isPullOnly,
-                duplicateWorkspaceSkills,
-                duplicateWarnings,
-                dupText,
-              });
+        const headExists = hasHead(repoDir, { env: opts.env });
+        const counts = headExists
+          ? aheadBehind(repoDir, remoteName, branch)
+          : { ahead: 0, behind: 0, hasRemoteBranch: remoteRefExists(repoDir, remoteName, branch) };
+        if (counts.hasRemoteBranch && (!headExists || counts.behind > 0)) {
+          progress.update(`Merging ${remoteName}/${branch}...`);
+          const merged = await mergeRefAsync(repoDir, `${remoteName}/${branch}`, { env: opts.env });
+          if (merged.ok) {
+            if (!merged.upToDate) {
+              logLines.push(merged.fastForward
+                ? `${icon.ok()} ${style.green(`Fast-forwarded from ${remoteName}/${branch}.`)}`
+                : `${icon.ok()} ${style.green(`Auto-merged ${remoteName}/${branch} without conflicts.`)}`);
             }
+          } else {
+            logLines.push(...formatInlineOrBulletList(
+              `${icon.warn()} ${style.yellow(`Merge conflicts detected in ${merged.conflicts.length} file(s):`)}`,
+              merged.conflicts,
+              { width, limit: 8, inlineMax: 1, bullet: icon.err() },
+            ));
+            const conflicts = collectConflicts(cfg, loadApplied());
+            return formatConflictPauseResult(cfg, conflicts, logLines, {
+              json: Boolean(opts.json),
+              adoptResult,
+              syncMode: effectiveSyncMode,
+              pullOnly: isPullOnly,
+              duplicateWorkspaceSkills,
+              duplicateWarnings,
+              dupText,
+            });
           }
         }
       }
@@ -1111,15 +1126,14 @@ export async function runSync(opts = {}) {
 
     // 3. Push if remote configured and ahead (or brand new remote branch)
     if (remoteUrl && !opts.noPush && hasHead(repoDir)) {
-      const hasRemote = remoteRefExists(repoDir, remoteName, branch);
-      const counts = hasRemote ? aheadBehind(repoDir, remoteName, branch) : { ahead: 1, behind: 0 };
-      if (!hasRemote || counts.ahead > 0) {
+      const counts = aheadBehind(repoDir, remoteName, branch);
+      if (!counts.hasRemoteBranch || counts.ahead > 0) {
         progress.update('Scanning outgoing commits for secrets...');
         await yieldEventLoop();
         assertGitBlobsHaveNoSecrets(repoDir, 'HEAD', listUnpushedPaths(repoDir, remoteName, branch, { env: opts.env }));
         progress.update(`Pushing ${branch} to ${remoteName}...`);
         try {
-          await pushBranchAsync(repoDir, remoteName, branch, { env: opts.env, checkGhAuth: checkGhAuthAsync });
+          await pushBranchAsync(repoDir, remoteName, branch, { env: opts.env, checkGhAuth: checkGhAuthAsync, targetUrl: remoteUrl });
         } catch (err) {
           throw classifyGitRemoteError(err, {
             operation: 'push',

@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 import { loadApplied, loadConfig } from '../core/config.mjs';
 import { formatDirectoryDiff, formatUnifiedDiff } from '../core/diff.mjs';
 import { AgearError, EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
-import { dirtyPaths, hasHead, isGitRepo, mergeInProgress, readGitBlob, statusPorcelain } from '../core/git.mjs';
+import { checkGitInstalled, dirtyPaths, hasHead, isGitRepo, mergeInProgress, readGitBlob, statusPorcelain } from '../core/git.mjs';
 import { isBinaryBuffer } from '../core/safety.mjs';
 import { callout, icon, matchesQuery, section, stripAnsi, style } from '../core/ui.mjs';
 import { safeLstat, safeRealpath } from '../hosts/common.mjs';
@@ -274,7 +274,13 @@ function buildDiffNextSteps({ repoEntries, projectEntries, merging }) {
  */
 export function runDiff(args = [], opts = {}) {
   const cfg = loadConfig();
-  if (!isGitRepo(cfg.repoPath)) {
+  if (!isGitRepo(cfg.repoPath, { env: opts.env })) {
+    if (!checkGitInstalled(opts.env)) {
+      throw new AgearError('git is required on PATH.', {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'GIT_NOT_INSTALLED',
+      });
+    }
     throw new AgearError(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`, {
       exitCode: EXIT_CODES.NOT_INITIALIZED,
       code: 'NOT_INITIALIZED',

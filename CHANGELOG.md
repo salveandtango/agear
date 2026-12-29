@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- **CLI & TUI latency, Git subprocess dedup & cache optimization**: added `--version`/`-v` fast path in `bin/agear.mjs`, lazy-loaded command/TUI modules in `src/cli.mjs`, removed unconditional upfront `git --version` checks, added memoized `getGitVersion` and `AsyncLocalStorage`-scoped `runWithGitCache` (auto-invalidated on mutating git commands), eliminated redundant `ls-remote` + `fetch` double round-trip in `doctor` and duplicate `remote get-url` / `remoteRefExists` calls across `status`/`doctor`/`sync`, shared `directoryHash` and repo discovery caches in `doctor`, overlapped `fetchRemoteAsync` concurrently with local scans in `status` and `runDoctorAsync`, and cached `runSkillBrowser` listings plus unmutated `runTui` dashboard state.
+
 
 ## [0.2.0] - 2026-12-26
 

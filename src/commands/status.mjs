@@ -4,10 +4,11 @@ import { loadApplied, loadConfig } from '../core/config.mjs';
 import { collectConflicts } from '../core/conflicts.mjs';
 import { deletionLabel, planLocalDeletions } from '../core/deletions.mjs';
 import { createSecretStore, inspectDanglingProfileSkills, loadAllEnvProfiles } from '../core/env.mjs';
-import { EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
+import { AgearError, EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
 import {
   aheadBehind,
   changedFilesBetween,
+  checkGitInstalled,
   conflictFiles,
   createMemoizedGhAuthCheck,
   currentBranch,
@@ -17,6 +18,7 @@ import {
   isGitRepo,
   mergeInProgress,
   redactGitCredentials,
+  runWithGitCache,
   statusPorcelain,
 } from '../core/git.mjs';
 import { formatDanglingProfileNotices, formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
@@ -169,10 +171,20 @@ export function inspectLocalChangeUnits(repoPath) {
     });
 }
 export async function runStatus(opts = {}) {
+  return runWithGitCache(() => runStatusInner(opts));
+}
+
+async function runStatusInner(opts = {}) {
   const cfg = loadConfig();
   const isReadOnly = cfg.syncMode === 'read-only';
   const width = getTerminalWidth({ columns: opts.columns });
-  if (!isGitRepo(cfg.repoPath)) {
+  if (!isGitRepo(cfg.repoPath, { env: opts.env })) {
+    if (!checkGitInstalled(opts.env)) {
+      throw new AgearError('git is required on PATH.', {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'GIT_NOT_INSTALLED',
+      });
+    }
     if (opts.json) {
       const payload = jsonEnvelope(
         {
@@ -251,13 +263,14 @@ export async function runStatus(opts = {}) {
   let mcpReport;
 
   try {
-    branch = currentBranch(cfg.repoPath);
+    branch = currentBranch(cfg.repoPath, { env: opts.env });
     remoteName = cfg.remote || 'origin';
     remoteUrl = getRemoteUrl(cfg.repoPath, remoteName, { env: opts.env });
     safeRemoteUrl = remoteUrl ? redactGitCredentials(remoteUrl) : null;
     const hashCache = new Map();
     const checkGhAuth = createMemoizedGhAuthCheck({ checkGhAuth: opts.checkGhAuth, env: opts.env });
 
+    let netPromise = Promise.resolve();
     if (opts.noFetch) {
       upstreamUpdates = getKnownUpstreamUpdates(cfg.repoPath, { hashCache });
     } else {
@@ -278,7 +291,7 @@ export async function runStatus(opts = {}) {
       progress.update(remoteUrl ? `Fetching ${remoteName} & checking upstream updates...` : 'Checking upstream updates...');
 
       const fetchTask = remoteUrl
-        ? fetchRemoteAsync(cfg.repoPath, remoteName, { env: opts.env, checkGhAuth })
+        ? fetchRemoteAsync(cfg.repoPath, remoteName, { env: opts.env, checkGhAuth, targetUrl: remoteUrl })
             .catch(error => {
               fetchError = error.message;
             })
@@ -300,21 +313,17 @@ export async function runStatus(opts = {}) {
         },
       });
 
-      const [, resolvedUpdates] = await Promise.all([fetchTask, upstreamTask]);
-      upstreamUpdates = resolvedUpdates;
+      netPromise = Promise.all([fetchTask, upstreamTask]).then(([, resolvedUpdates]) => {
+        upstreamUpdates = resolvedUpdates;
+      });
     }
 
-    progress.update('Scanning workspace & skills...');
+    // Overlap local Git status + filesystem scanning concurrently with network fetch & upstream checks.
+    progress.update(opts.noFetch ? 'Scanning workspace & skills...' : `Fetching ${remoteName} & scanning workspace...`);
     merging = mergeInProgress(cfg.repoPath);
     conflicts = merging ? conflictFiles(cfg.repoPath) : [];
     localDirty = dirtyPaths(cfg.repoPath);
     localUnits = groupPathsByUnit(localDirty);
-    syncCounts = remoteUrl ? aheadBehind(cfg.repoPath, remoteName, branch) : { ahead: 0, behind: 0, hasRemoteBranch: false };
-    const remoteDiffFiles = remoteUrl && syncCounts.hasRemoteBranch && syncCounts.behind > 0
-      ? changedFilesBetween(cfg.repoPath, 'HEAD', `${remoteName}/${branch}`).map(f => f.path)
-      : [];
-    remoteUnits = groupPathsByUnit(remoteDiffFiles);
-    divergedUnits = localUnits.filter(u => remoteUnits.includes(u));
 
     ledger = loadApplied();
     const repoSkills = await discoverRepoSkillsAsync(cfg.repoPath, {
@@ -403,6 +412,15 @@ export async function runStatus(opts = {}) {
     if (cfg.syncMode === 'read-only') {
       readOnlyModifiedFiles = detectReadOnlyManagedEdits(cfg.repoPath, cfg, ledger, { hashCache });
     }
+
+    await netPromise;
+
+    syncCounts = remoteUrl ? aheadBehind(cfg.repoPath, remoteName, branch) : { ahead: 0, behind: 0, hasRemoteBranch: false };
+    const remoteDiffFiles = remoteUrl && syncCounts.hasRemoteBranch && syncCounts.behind > 0
+      ? changedFilesBetween(cfg.repoPath, 'HEAD', `${remoteName}/${branch}`).map(f => f.path)
+      : [];
+    remoteUnits = groupPathsByUnit(remoteDiffFiles);
+    divergedUnits = localUnits.filter(u => remoteUnits.includes(u));
   } finally {
     if (ownsProgress) progress.stop();
   }

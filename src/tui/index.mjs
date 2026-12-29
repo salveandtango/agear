@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runApply } from '../commands/apply.mjs';
-import { runDoctor } from '../commands/doctor.mjs';
+import { runDoctorAsync } from '../commands/doctor.mjs';
 import { runEnv } from '../commands/env.mjs';
 import { runImport } from '../commands/import.mjs';
 import { runDiff } from '../commands/inspect.mjs';
@@ -76,6 +76,7 @@ export async function runTui(opts = {}) {
   let returnToSettings = false;
   let settingsCursor = 0;
   let attemptedAutoSetup = false;
+  let cachedState = null;
   const updateEnv = opts.env ?? process.env;
   const updateCurrentVersion = opts.updateCheck?.currentVersion ?? pkg.version;
   const startupUpdate = checkForStartupUpdate({
@@ -88,10 +89,12 @@ export async function runTui(opts = {}) {
   });
   try {
     while (true) {
-      const state = buildDashboardState(envOpts);
+      const state = cachedState ?? buildDashboardState(envOpts);
+      cachedState = state;
       if (!state.initialized && !pendingSubAction && !attemptedAutoSetup && opts.autoSetup !== false) {
         attemptedAutoSetup = true;
         const wiz = await runOnboardWizard({ ...opts, io, sharedIO: true });
+        cachedState = null;
         if (wiz.completed) continue;
       }
       let action;
@@ -128,6 +131,7 @@ export async function runTui(opts = {}) {
 
       try {
         if (action === 'onboard') {
+          cachedState = null;
           await runOnboardWizard({ ...opts, io, sharedIO: true });
           if (enteredFromSettings) pendingSubAction = 'settings';
           continue;
@@ -154,6 +158,7 @@ export async function runTui(opts = {}) {
         }
 
         if (action === 'conflicts') {
+          cachedState = null;
           const flow = await runConflictResolver({
             io,
             envOpts,
@@ -190,6 +195,8 @@ export async function runTui(opts = {}) {
               env: opts.env ?? null,
             }, setMessage),
           });
+          // Preview updates upstream-check.json even if the user cancels sync execution.
+          cachedState = null;
           const plan = buildSyncPreviewPlan(preview, {
             pendingApplyCount,
             merging: Boolean(state.merging),
@@ -222,6 +229,7 @@ export async function runTui(opts = {}) {
             io,
           });
           if (ok) {
+            cachedState = null;
             const isReadOnlySync = state.cfg?.syncMode === 'read-only' || Boolean(opts.syncDeps?.pullOnly);
             const syncOpts = {
               columns: viewerCols,
@@ -289,6 +297,7 @@ export async function runTui(opts = {}) {
             io,
           });
           if (ok) {
+            cachedState = null;
             const res = await runApply({ adopt: useAdopt, migrateLegacy: useAdopt, columns: viewerCols, ...envOpts });
             const v = await outputViewer({ title: 'Apply Result', content: res.text, tone: 'ok', io });
             if (v.action === 'quit') return { text: '' };
@@ -297,12 +306,17 @@ export async function runTui(opts = {}) {
         }
 
         if (action === 'browse') {
-          const res = await runSkillBrowser({ io, envOpts });
+          const res = await runSkillBrowser({
+            io,
+            envOpts,
+            onMutated: () => { cachedState = null; },
+          });
           if (res.quit) return { text: '' };
           continue;
         }
 
         if (action === 'update') {
+          cachedState = null;
           io.render(`  ${t.heading('Checking Upstream GitHub Skills')}\n\n  ${t.muted('Fetching latest commit hashes from tracked repositories...')}`);
           const checkRes = await runUpdateSkills([], { check: true, columns: viewerCols, ...envOpts });
           if (checkRes.available?.length > 0) {
@@ -349,6 +363,7 @@ export async function runTui(opts = {}) {
         }
 
         if (action === 'add') {
+          cachedState = null;
           const specPrompt = await textPrompt({
             title: 'Add Skill or Project',
             subtitle: 'Paste a GitHub repo/folder URL, `npx skills add ...`, a local skill or project path, or `agear`.',
@@ -387,6 +402,7 @@ export async function runTui(opts = {}) {
         }
 
         if (action === 'import-skills') {
+          cachedState = null;
           const sourceDir = skillsTargetDir();
           const audit = auditLocalSkills(state.cfg.repoPath, [sourceDir], { ignoredSkills: state.cfg.ignoredSkills });
           const previewLines = [
@@ -441,6 +457,7 @@ export async function runTui(opts = {}) {
         }
 
         if (action === 'remove') {
+          cachedState = null;
           let removeQuery = '';
           let markedValues = [];
           let statusBanner = '';
@@ -624,9 +641,10 @@ export async function runTui(opts = {}) {
           }
 
           if (modePick.value === 'online') {
+            cachedState = null;
             io.render(`  ${t.heading('Running Full Health Check')}\n\n  ${t.muted('Probing Git remote reachability and local environment...')}`);
           }
-          const doc = runDoctor({ noFetch: modePick.value === 'offline', noExitCode: true, columns: viewerCols, ...envOpts });
+          const doc = await runDoctorAsync({ noFetch: modePick.value === 'offline', noExitCode: true, columns: viewerCols, ...envOpts });
           const tone = doc.summary.fail > 0 ? 'err' : doc.summary.warn > 0 ? 'warn' : 'ok';
           const v = await outputViewer({
             title: 'agear doctor',
@@ -641,12 +659,14 @@ export async function runTui(opts = {}) {
         }
 
         if (action === 'projects') {
+          cachedState = null;
           const res = await runProjectsManager({ io, envOpts });
           if (res.quit) return { text: '' };
           continue;
         }
 
         if (action === 'env') {
+          cachedState = null;
           let envQuery = '';
           let markedValues = [];
           let statusBanner = '';
@@ -968,6 +988,7 @@ export async function runTui(opts = {}) {
         }
 
         if (action === 'settings') {
+          cachedState = null;
           while (true) {
             const freshState = buildDashboardState(envOpts);
             const activeTools = inferSelectedAiTools(freshState.cfg);
@@ -1118,6 +1139,7 @@ export async function runTui(opts = {}) {
         }
 
         if (action === 'self-update') {
+          cachedState = null;
           io.render(`  ${t.heading('Checking for agear CLI Updates')}\n\n  ${t.muted('Querying latest version...')}`);
           const chk = await runSelfUpdate({ check: true, ...opts.selfUpdateDeps, ...envOpts });
           if (chk.status === 'update-available' || chk.updateAvailable) {

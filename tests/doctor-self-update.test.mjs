@@ -341,7 +341,8 @@ test('agear doctor tests remote connectivity via gh fallback, skips network on -
   assert.equal(authedDoctor.ok, true);
   assert.equal(authedDoctor.checks.find(c => c.id === 'workspace.remote')?.status, 'pass');
   const authedCalls = readJsonLines(gitLog);
-  assert.ok(authedCalls.some(c => c.argv.includes('ls-remote') && c.argv.includes(httpsUrl)));
+  assert.equal(authedCalls.some(c => c.argv.includes('ls-remote')), false);
+  assert.ok(authedCalls.some(c => c.argv.includes('fetch') && c.argv.some(a => a.includes('credential.helper='))));
 
   // --no-fetch skips ls-remote and fetch completely
   writeFileSync(gitLog, '');

@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { loadApplied, loadConfig, saveApplied } from '../core/config.mjs';
 import { collectConflicts } from '../core/conflicts.mjs';
 import { AgearError, EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
-import { isGitRepo } from '../core/git.mjs';
+import { checkGitInstalled, isGitRepo, runWithGitCache } from '../core/git.mjs';
 import { formatOnboardingNotices, inspectOnboarding } from '../core/onboarding.mjs';
 import {
   aiPromptLine,
@@ -21,8 +21,18 @@ import { applyProjects, auditBoundProjects, discoverRepoProjectSkillEntries } fr
 import { applySkillsAsync, auditLocalSkills, discoverRepoSkillsAsync, uniqueUntrackedSkills } from '../hosts/skills.mjs';
 
 export async function runApply(opts = {}) {
+  return runWithGitCache(() => runApplyInner(opts));
+}
+
+async function runApplyInner(opts = {}) {
   const cfg = loadConfig();
-  if (!isGitRepo(cfg.repoPath)) {
+  if (!isGitRepo(cfg.repoPath, { env: opts.env })) {
+    if (!checkGitInstalled(opts.env)) {
+      throw new AgearError('git is required on PATH.', {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'GIT_NOT_INSTALLED',
+      });
+    }
     throw new AgearError(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`, {
       exitCode: EXIT_CODES.NOT_INITIALIZED,
       code: 'NOT_INITIALIZED',

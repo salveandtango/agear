@@ -1,7 +1,55 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { AgearError, EXIT_CODES } from './errors.mjs';
 import { prepareCommandSpawn } from './exec.mjs';
+
+const gitCacheStorage = new AsyncLocalStorage();
+const gitVersionCache = new Map();
+
+const GIT_MUTATING_SUBCOMMANDS = new Set([
+  'init', 'clone', 'fetch', 'pull', 'push', 'merge', 'rebase', 'commit',
+  'checkout', 'switch', 'restore', 'reset', 'clean', 'add', 'rm', 'mv',
+  'stash', 'branch', 'tag', 'remote', 'config', 'symbolic-ref', 'update-ref',
+  'cherry-pick', 'revert', 'am', 'apply',
+]);
+
+function getActiveGitCache() {
+  return gitCacheStorage.getStore() ?? null;
+}
+
+function cacheDirKey(dir, env) {
+  const gitBin = env?.AGEAR_GIT_BIN || process.env.AGEAR_GIT_BIN || 'git';
+  return `${resolve(dir)}\0${gitBin}`;
+}
+
+/** Run `fn` inside a per-command Git read-only metadata cache scope. Mutating git calls auto-invalidate. */
+export function runWithGitCache(fn, { fresh = false } = {}) {
+  if (!fresh && gitCacheStorage.getStore()) return fn();
+  const store = {
+    isGitRepo: new Map(),
+    remoteUrl: new Map(),
+    currentBranch: new Map(),
+    hasHead: new Map(),
+  };
+  return gitCacheStorage.run(store, fn);
+}
+
+/** Clear all cached Git metadata inside the active scope so aliases, symlinks, and parent-dir ops never stay stale. */
+export function invalidateGitCache() {
+  const store = getActiveGitCache();
+  if (!store) return;
+  store.isGitRepo.clear();
+  store.remoteUrl.clear();
+  store.currentBranch.clear();
+  store.hasHead.clear();
+}
+
+/** Reset the memoized `git --version` cache (mainly for tests). */
+export function resetGitVersionCache() {
+  gitVersionCache.clear();
+}
 
 const REMOTE_URL_PATTERNS = [
   /^https?:\/\/[^\s/$.?#].[^\s]*$/iu,
@@ -511,6 +559,12 @@ function formatGitProcessError(error, args, timeout) {
       { code: 'ETIMEDOUT' }
     );
   }
+  if (error?.code === 'ENOENT') {
+    return new AgearError(
+      `git failed to start (git is required on PATH): ${redactGitCredentials(error?.message ?? String(error))}`,
+      { exitCode: EXIT_CODES.ERROR, code: 'GIT_NOT_INSTALLED' },
+    );
+  }
   return new Error(`git failed to start: ${redactGitCredentials(error?.message ?? String(error))}`);
 }
 
@@ -536,11 +590,14 @@ function finalizeGitResult({ args, status, stdout, stderr, allowFailure, isNetwo
   };
 }
 
-export function runGit(args, { cwd, allowFailure = false, input, timeout = 60_000, env, checkGhAuth } = {}) {
+export function runGit(args, { cwd, allowFailure = false, input, timeout = 60_000, env, checkGhAuth, targetUrl: providedTargetUrl } = {}) {
   const { childEnv, gitBin, ghBin, network } = prepareGitContext(args, { cwd, env });
-  const targetUrl = network.remoteLookup
-    ? getRemoteUrl(network.remoteLookup.dir, network.remoteLookup.remote, { env: childEnv })
-    : network.targetUrl;
+  const { subcommand, cwdOverride } = parseGitCommand(args);
+  const targetUrl = providedTargetUrl !== undefined
+    ? providedTargetUrl
+    : (network.remoteLookup
+      ? getRemoteUrl(network.remoteLookup.dir, network.remoteLookup.remote, { env: childEnv })
+      : network.targetUrl);
 
   const authed = needsGhCredentialHelper(network, targetUrl)
     ? (typeof checkGhAuth === 'function'
@@ -559,6 +616,9 @@ export function runGit(args, { cwd, allowFailure = false, input, timeout = 60_00
     env: childEnv,
     ...spec.options,
   });
+  if (subcommand && GIT_MUTATING_SUBCOMMANDS.has(subcommand)) {
+    invalidateGitCache(cwdOverride || cwd || null);
+  }
   if (result.error) {
     throw formatGitProcessError(result.error, args, timeout);
   }
@@ -574,11 +634,14 @@ export function runGit(args, { cwd, allowFailure = false, input, timeout = 60_00
 }
 
 /** Run git asynchronously via `spawn` without blocking the Node event loop. */
-export async function runGitAsync(args, { cwd, allowFailure = false, input, timeout = 60_000, env, checkGhAuth } = {}) {
+export async function runGitAsync(args, { cwd, allowFailure = false, input, timeout = 60_000, env, checkGhAuth, targetUrl: providedTargetUrl } = {}) {
   const { childEnv, gitBin, ghBin, network } = prepareGitContext(args, { cwd, env });
-  const targetUrl = network.remoteLookup
-    ? await getRemoteUrlAsync(network.remoteLookup.dir, network.remoteLookup.remote, { env: childEnv })
-    : network.targetUrl;
+  const { subcommand, cwdOverride } = parseGitCommand(args);
+  const targetUrl = providedTargetUrl !== undefined
+    ? providedTargetUrl
+    : (network.remoteLookup
+      ? await getRemoteUrlAsync(network.remoteLookup.dir, network.remoteLookup.remote, { env: childEnv })
+      : network.targetUrl);
 
   const authed = needsGhCredentialHelper(network, targetUrl)
     ? (typeof checkGhAuth === 'function'
@@ -587,7 +650,7 @@ export async function runGitAsync(args, { cwd, allowFailure = false, input, time
     : false;
   const effectiveArgs = applyGhCredentialArgs(args, { network, targetUrl, ghBin, authed });
 
-  return await new Promise((resolve, reject) => {
+  return await new Promise((resolvePromise, reject) => {
     let settled = false;
     let timedOut = false;
     let timeoutTimer = null;
@@ -633,6 +696,9 @@ export async function runGitAsync(args, { cwd, allowFailure = false, input, time
       if (settled) return;
       settled = true;
       cleanupTimers();
+      if (subcommand && GIT_MUTATING_SUBCOMMANDS.has(subcommand)) {
+        invalidateGitCache(cwdOverride || cwd || null);
+      }
       reject(formatGitProcessError(error, args, timeout));
     });
 
@@ -642,6 +708,9 @@ export async function runGitAsync(args, { cwd, allowFailure = false, input, time
       cleanupTimers();
       child.stdout?.destroy();
       child.stderr?.destroy();
+      if (subcommand && GIT_MUTATING_SUBCOMMANDS.has(subcommand)) {
+        invalidateGitCache(cwdOverride || cwd || null);
+      }
       reject(formatGitProcessError({ code: 'ETIMEDOUT' }, args, timeout));
     });
 
@@ -649,6 +718,9 @@ export async function runGitAsync(args, { cwd, allowFailure = false, input, time
       if (settled) return;
       settled = true;
       cleanupTimers();
+      if (subcommand && GIT_MUTATING_SUBCOMMANDS.has(subcommand)) {
+        invalidateGitCache(cwdOverride || cwd || null);
+      }
       if (timedOut) {
         reject(formatGitProcessError({ code: 'ETIMEDOUT' }, args, timeout));
         return;
@@ -656,7 +728,7 @@ export async function runGitAsync(args, { cwd, allowFailure = false, input, time
       const stdout = Buffer.concat(stdoutChunks).toString('utf8');
       const stderr = Buffer.concat(stderrChunks).toString('utf8');
       try {
-        resolve(finalizeGitResult({
+        resolvePromise(finalizeGitResult({
           args,
           status,
           stdout,
@@ -672,25 +744,49 @@ export async function runGitAsync(args, { cwd, allowFailure = false, input, time
   });
 }
 
-export function checkGitInstalled(env = process.env) {
+/** Return the installed `git --version` string (memoized per executable + PATH), or null if unavailable. */
+export function getGitVersion(env = process.env) {
+  const childEnv = buildGitChildEnv(env);
+  const gitBin = resolveGitBin(childEnv);
+  const pathKey = childEnv.PATH ?? childEnv.Path ?? childEnv.path ?? '';
+  const key = `${gitBin}\0${pathKey}`;
+  if (gitVersionCache.has(key)) {
+    return gitVersionCache.get(key);
+  }
+  let version = null;
   try {
-    const childEnv = buildGitChildEnv(env);
-    const spec = prepareCommandSpawn(resolveGitBin(childEnv), ['--version'], { env: childEnv });
+    const spec = prepareCommandSpawn(gitBin, ['--version'], { env: childEnv });
     const res = spawnSync(spec.command, spec.args, {
-      stdio: 'ignore',
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
       env: childEnv,
       ...spec.options,
     });
-    return !res.error && res.status === 0;
+    if (!res.error && res.status === 0) {
+      version = (res.stdout || '').trim() || 'installed on PATH';
+    }
   } catch {
-    return false;
+    version = null;
   }
+  gitVersionCache.set(key, version);
+  return version;
 }
 
-export function isGitRepo(dir) {
+export function checkGitInstalled(env = process.env) {
+  return getGitVersion(env) !== null;
+}
+
+export function isGitRepo(dir, { env } = {}) {
   if (!existsSync(dir)) return false;
-  const res = runGit(['rev-parse', '--is-inside-work-tree'], { cwd: dir, allowFailure: true });
-  return res.status === 0 && res.stdout.trim() === 'true';
+  const store = getActiveGitCache();
+  const key = store ? cacheDirKey(dir, env) : null;
+  if (store && store.isGitRepo.has(key)) {
+    return store.isGitRepo.get(key);
+  }
+  const res = runGit(['rev-parse', '--is-inside-work-tree'], { cwd: dir, allowFailure: true, env });
+  const ok = res.status === 0 && res.stdout.trim() === 'true';
+  if (store) store.isGitRepo.set(key, ok);
+  return ok;
 }
 
 export function initRepo(dir, branch = 'main') {
@@ -722,14 +818,28 @@ export function cloneRepo(url, dir, opts = {}) {
 
 export function getRemoteUrl(dir, remote = 'origin', { env } = {}) {
   const validRemote = validateGitRemoteName(remote);
+  const store = getActiveGitCache();
+  const key = store ? `${cacheDirKey(dir, env)}\0${validRemote}` : null;
+  if (store && store.remoteUrl.has(key)) {
+    return store.remoteUrl.get(key);
+  }
   const res = runGit(['remote', 'get-url', '--', validRemote], { cwd: dir, allowFailure: true, env });
-  return res.status === 0 ? res.stdout.trim() : null;
+  const url = res.status === 0 ? res.stdout.trim() : null;
+  if (store) store.remoteUrl.set(key, url);
+  return url;
 }
 
 export async function getRemoteUrlAsync(dir, remote = 'origin', { env } = {}) {
   const validRemote = validateGitRemoteName(remote);
+  const store = getActiveGitCache();
+  const key = store ? `${cacheDirKey(dir, env)}\0${validRemote}` : null;
+  if (store && store.remoteUrl.has(key)) {
+    return store.remoteUrl.get(key);
+  }
   const res = await runGitAsync(['remote', 'get-url', '--', validRemote], { cwd: dir, allowFailure: true, env });
-  return res.status === 0 ? res.stdout.trim() : null;
+  const url = res.status === 0 ? res.stdout.trim() : null;
+  if (store) store.remoteUrl.set(key, url);
+  return url;
 }
 
 export function setRemoteUrl(dir, remote, url) {
@@ -749,15 +859,33 @@ export function ensureGitIdentity(dir) {
   if (!email) runGit(['config', 'user.email', 'agear@local'], { cwd: dir });
 }
 
-export function currentBranch(dir) {
-  const res = runGit(['symbolic-ref', '--short', 'HEAD'], { cwd: dir, allowFailure: true });
-  if (res.status === 0 && res.stdout.trim()) return res.stdout.trim();
-  const rev = runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir, allowFailure: true });
-  return rev.status === 0 ? rev.stdout.trim() : 'main';
+export function currentBranch(dir, { env } = {}) {
+  const store = getActiveGitCache();
+  const key = store ? cacheDirKey(dir, env) : null;
+  if (store && store.currentBranch.has(key)) {
+    return store.currentBranch.get(key);
+  }
+  const res = runGit(['symbolic-ref', '--short', 'HEAD'], { cwd: dir, allowFailure: true, env });
+  let branch;
+  if (res.status === 0 && res.stdout.trim()) {
+    branch = res.stdout.trim();
+  } else {
+    const rev = runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir, allowFailure: true, env });
+    branch = rev.status === 0 ? rev.stdout.trim() : 'main';
+  }
+  if (store) store.currentBranch.set(key, branch);
+  return branch;
 }
 
-export function hasHead(dir) {
-  return runGit(['rev-parse', '--verify', 'HEAD'], { cwd: dir, allowFailure: true }).status === 0;
+export function hasHead(dir, { env } = {}) {
+  const store = getActiveGitCache();
+  const key = store ? cacheDirKey(dir, env) : null;
+  if (store && store.hasHead.has(key)) {
+    return store.hasHead.get(key);
+  }
+  const ok = runGit(['rev-parse', '--verify', 'HEAD'], { cwd: dir, allowFailure: true, env }).status === 0;
+  if (store) store.hasHead.set(key, ok);
+  return ok;
 }
 
 /** Return `{ sha, subject }` for HEAD, or null if HEAD does not exist. */

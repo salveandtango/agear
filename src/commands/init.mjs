@@ -23,6 +23,7 @@ import {
   getRemoteUrl,
   hasHead,
   initRepo,
+  invalidateGitCache,
   isGhAuthenticated,
   isGhInstalled,
   isGitAuthError,
@@ -97,7 +98,7 @@ export async function runInit(opts = {}) {
   const remoteUrl = opts.remoteUrl ? validateGitRemoteUrl(opts.remoteUrl) : null;
   let action;
 
-  if (remoteUrl && existsSync(repoPath) && !isGitRepo(repoPath)) {
+  if (remoteUrl && existsSync(repoPath) && !isGitRepo(repoPath, { env: opts.env })) {
     const leftovers = readdirSync(repoPath);
     if (leftovers.length > 0) {
       throw new AgearError(
@@ -127,12 +128,13 @@ export async function runInit(opts = {}) {
         throw err;
       }
     }
+    invalidateGitCache();
     if (!effectiveReadOnly) {
       scaffoldWorkspace(repoPath);
     }
     ensureGitIdentity(repoPath);
-    action = hasHead(repoPath) ? 'cloned' : 'cloned-empty';
-  } else if (isGitRepo(repoPath)) {
+    action = hasHead(repoPath, { env: opts.env }) ? 'cloned' : 'cloned-empty';
+  } else if (isGitRepo(repoPath, { env: opts.env })) {
     if (!effectiveReadOnly) {
       scaffoldWorkspace(repoPath);
     }
@@ -143,6 +145,7 @@ export async function runInit(opts = {}) {
   } else {
     mkdirSync(repoPath, { recursive: true });
     initRepo(repoPath, branch);
+    invalidateGitCache();
     scaffoldWorkspace(repoPath);
     ensureGitIdentity(repoPath);
     if (remoteUrl) {

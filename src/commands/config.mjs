@@ -14,7 +14,7 @@ import {
   SYNC_MODES,
 } from '../core/config.mjs';
 import { AgearError, SCHEMA_VERSION } from '../core/errors.mjs';
-import { getRemoteUrl, isGitRepo, redactGitCredentials, setRemoteUrl, validateGitRefName, validateGitRemoteUrl } from '../core/git.mjs';
+import { checkGitInstalled, getRemoteUrl, isGitRepo, redactGitCredentials, setRemoteUrl, validateGitRefName, validateGitRemoteUrl } from '../core/git.mjs';
 import { callout, icon, kv, section, style } from '../core/ui.mjs';
 import { HOST_PROJECTORS } from '../hosts/index.mjs';
 import { dedupeSkillTargets } from '../hosts/skills.mjs';
@@ -263,7 +263,7 @@ export function formatKeyGuide(key, cfg = loadConfig()) {
   }
 
   if (key === 'remote') {
-    const rawCur = isGitRepo(cfg.repoPath) ? getRemoteUrl(cfg.repoPath, cfg.remote) : null;
+    const rawCur = checkGitInstalled() && isGitRepo(cfg.repoPath) ? getRemoteUrl(cfg.repoPath, cfg.remote) : null;
     const cur = rawCur ? redactGitCredentials(rawCur) : null;
     return [
       kv(`Current remote (${cfg.remote}):`, cur ? style.white(cur) : style.yellow('(not set)')),
@@ -373,7 +373,9 @@ export async function runConfig(args, opts = {}) {
   const [sub = 'list', key, ...rest] = args;
 
   if (sub === 'list') {
-    const rawRemoteUrl = isGitRepo(cfg.repoPath) ? getRemoteUrl(cfg.repoPath, cfg.remote) : null;
+    const rawRemoteUrl = checkGitInstalled(opts.env) && isGitRepo(cfg.repoPath, { env: opts.env })
+      ? getRemoteUrl(cfg.repoPath, cfg.remote, { env: opts.env })
+      : null;
     const remoteUrl = rawRemoteUrl ? redactGitCredentials(rawRemoteUrl) : null;
     if (opts.json) {
       const payload = {
@@ -409,7 +411,9 @@ export async function runConfig(args, opts = {}) {
     const map = {
       tools: Array.isArray(cfg.tools) && cfg.tools.length ? cfg.tools.join(',') : (inferSelectedAiTools(cfg).join(',') || 'auto'),
       repo: cfg.repoPath,
-      remote: isGitRepo(cfg.repoPath) ? redactGitCredentials(getRemoteUrl(cfg.repoPath, cfg.remote) ?? '') : '',
+      remote: checkGitInstalled(opts.env) && isGitRepo(cfg.repoPath, { env: opts.env })
+        ? redactGitCredentials(getRemoteUrl(cfg.repoPath, cfg.remote, { env: opts.env }) ?? '')
+        : '',
       branch: cfg.branch,
       syncMode: cfg.syncMode || 'read-write',
       hosts: Array.isArray(cfg.hosts) ? cfg.hosts.join(',') : cfg.hosts,

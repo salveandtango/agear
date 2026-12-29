@@ -5,11 +5,12 @@ import { buildEnvLookup, evaluateProfile, loadAllEnvProfiles } from '../core/env
 import { SCHEMA_VERSION } from '../core/errors.mjs';
 import {
   aheadBehind,
-  checkGitInstalled,
   conflictFiles,
   currentBranch,
   dirtyPaths,
   fetchRemote,
+  fetchRemoteAsync,
+  getGitVersion,
   getRemoteUrl,
   hasHead,
   isGitAuthError,
@@ -18,7 +19,7 @@ import {
   mergeInProgress,
   redactGitCredentials,
   remoteRefExists,
-  runGit,
+  runWithGitCache,
   validateGitRemoteUrl,
 } from '../core/git.mjs';
 import { inspectOnboarding } from '../core/onboarding.mjs';
@@ -35,10 +36,10 @@ import {
 import { safeLstat, safeRealpath } from '../hosts/common.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { inspectMcp } from '../hosts/mcp.mjs';
-import { auditBoundProjects, inspectProjects } from '../hosts/projects.mjs';
+import { auditBoundProjects, discoverRepoProjects, inspectProjects } from '../hosts/projects.mjs';
 import {
   auditLocalSkills,
-  discoverRepoSkillEntries,
+  discoverRepoSkills,
   findUnenabledSkillTargets,
   inspectSkills,
   normalizeSkillLedger,
@@ -132,10 +133,9 @@ function formatSkillsMetadataLines(estimate) {
   return lines;
 }
 
-function collectSkillInventory(cfg, repoInitialized, { platform = process.platform, repoSkills = null, recordedSkills = null } = {}) {
+function collectSkillInventory(cfg, repoInitialized, { platform = process.platform, repoSkills = null, recordedSkills = null, hashCache = new Map() } = {}) {
   const configuredTargets = Array.isArray(cfg?.skillTargets) ? cfg.skillTargets.filter(Boolean) : [];
   const recordedByTarget = recordedSkills ? normalizeSkillLedger(recordedSkills, configuredTargets[0]) : {};
-  const hashCache = new Map();
   const known = knownSkillTargets();
   const configuredKeys = new Set(configuredTargets.map(t => skillTargetPhysicalKey(t, { platform })));
 
@@ -316,7 +316,7 @@ function collectSkillInventory(cfg, repoInitialized, { platform = process.platfo
   };
 }
 
-function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger = null, opts = {}, inventory = null) {
+function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger = null, opts = {}, inventory = null, { repoSkillIds = null, hashCache = null } = {}) {
   const configuredTargets = cfg?.skillTargets ?? [];
   const unenabled = findUnenabledSkillTargets(configuredTargets, knownSkillTargets(), { platform: opts?.platform });
   if (unenabled.length > 0) {
@@ -343,6 +343,8 @@ function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger =
   const audit = auditLocalSkills(repoLookup, scanTargets, {
     ignoredSkills: cfg.ignoredSkills,
     recordedSkills: ledger?.skills ?? null,
+    repoSkillIds,
+    hashCache,
   });
   const uniqueUntracked = uniqueUntrackedSkills(audit.untrackedSkills);
   if (uniqueUntracked.length > 0 || audit.invalidEntries.length > 0) {
@@ -441,8 +443,8 @@ function addHostChecks(addCheck, cfg, ledger, repoInitialized) {
   }
 }
 
-function addSkillProjectionCheck(addCheck, cfg, ledger) {
-  const inspected = inspectSkills(cfg.repoPath, ledger, cfg.skillTargets)
+function addSkillProjectionCheck(addCheck, cfg, ledger, { repoSkills = null, hashCache = null } = {}) {
+  const inspected = inspectSkills(cfg.repoPath, ledger, cfg.skillTargets, { repoSkills, hashCache })
     .filter(s => s.status !== 'ledger-orphan');
   const conflicts = inspected.filter(s => s.status === 'unmanaged-conflict');
   const pending = inspected.filter(s => ['needs-link', 'needs-copy-update', 'updated', 'stale-removed'].includes(s.status));
@@ -507,9 +509,9 @@ function addSkillProjectionCheck(addCheck, cfg, ledger) {
   }
 }
 
-function addProjectChecks(addCheck, cfg, ledger, onboarding) {
-  const projectReports = inspectProjects(cfg.repoPath, cfg, ledger);
-  const projectAudit = auditBoundProjects(cfg.repoPath, cfg);
+function addProjectChecks(addCheck, cfg, ledger, onboarding, { repoProjects = null, repoProjectSkills = null, hashCache = null } = {}) {
+  const projectReports = inspectProjects(cfg.repoPath, cfg, ledger, { repoProjects, hashCache });
+  const projectAudit = auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache });
   const missingLocal = projectReports.filter(pr => pr.missingLocalDir);
   const missingRepo = projectReports.filter(pr => pr.missingInRepo);
   const collectItems = statuses => projectReports.flatMap(pr =>
@@ -778,10 +780,9 @@ function addRuntimeChecks(addCheck, opts) {
     });
   }
 
-  const gitInstalled = checkGitInstalled(opts.env);
+  const gitVer = getGitVersion(opts.env);
+  const gitInstalled = gitVer !== null;
   if (gitInstalled) {
-    const verRes = runGit(['--version'], { env: opts.env, allowFailure: true });
-    const gitVer = verRes.status === 0 && verRes.stdout.trim() ? verRes.stdout.trim() : 'installed on PATH';
     addCheck({
       id: 'runtime.git',
       title: 'Git CLI',
@@ -811,8 +812,8 @@ function remoteAuthFix(remoteUrl) {
   return 'Configure Git credentials for this HTTPS host or switch to an SSH remote (`agear config set remote <git-url>`)';
 }
 
-function addWorkspaceAndRemoteChecks(addCheck, cfg, opts) {
-  const branch = currentBranch(cfg.repoPath);
+function addWorkspaceAndRemoteChecks(addCheck, cfg, opts, precomputedRemote = null) {
+  const branch = precomputedRemote?.branch ?? currentBranch(cfg.repoPath, { env: opts.env });
   addCheck({
     id: 'workspace.init',
     title: 'Sync workspace',
@@ -832,10 +833,11 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts) {
     });
   }
 
-  const remoteName = cfg.remote || 'origin';
-  const remoteUrl = getRemoteUrl(cfg.repoPath, remoteName, { env: opts.env });
+  const remoteName = precomputedRemote?.remoteName ?? (cfg.remote || 'origin');
+  const remoteUrl = precomputedRemote !== null
+    ? precomputedRemote.remoteUrl
+    : getRemoteUrl(cfg.repoPath, remoteName, { env: opts.env });
   const safeRemoteUrl = remoteUrl ? redactGitCredentials(remoteUrl) : null;
-  let remoteReachable = false;
   if (!remoteUrl) {
     addCheck({
       id: 'workspace.remote',
@@ -845,7 +847,6 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts) {
       fix: 'agear config set remote <git-url>',
     });
   } else if (opts.noFetch) {
-    remoteReachable = true;
     addCheck({
       id: 'workspace.remote',
       title: 'Git remote',
@@ -853,24 +854,30 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts) {
       detail: `${remoteName} → ${safeRemoteUrl} (offline check, --no-fetch)`,
     });
   } else {
-    try {
-      const validRemoteUrl = validateGitRemoteUrl(remoteUrl);
-      runGit(['ls-remote', '--heads', '--', validRemoteUrl], {
-        cwd: cfg.repoPath,
-        timeout: 30_000,
-        env: opts.env,
-        checkGhAuth: opts.checkGhAuth,
-      });
-      remoteReachable = true;
+    let fetchErr = precomputedRemote?.fetchError ?? null;
+    if (!precomputedRemote?.fetchDone) {
+      try {
+        validateGitRemoteUrl(remoteUrl);
+        fetchRemote(cfg.repoPath, remoteName, {
+          timeout: 30_000,
+          env: opts.env,
+          checkGhAuth: opts.checkGhAuth,
+          targetUrl: remoteUrl,
+        });
+      } catch (error) {
+        fetchErr = error;
+      }
+    }
+    if (!fetchErr) {
       addCheck({
         id: 'workspace.remote',
         title: 'Git remote',
         status: 'pass',
         detail: `${remoteName} → ${safeRemoteUrl} (reachable)`,
       });
-    } catch (error) {
-      const authErr = isGitAuthError(error.message, remoteUrl);
-      const safeErrLine = redactGitCredentials(error.message.split('\n')[0]);
+    } else {
+      const authErr = isGitAuthError(fetchErr.message, remoteUrl);
+      const safeErrLine = redactGitCredentials(fetchErr.message.split('\n')[0]);
       addCheck({
         id: 'workspace.remote',
         title: 'Git remote',
@@ -883,17 +890,12 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts) {
 
   if (merging) return;
 
-  if (remoteUrl && remoteReachable && !opts.noFetch) {
-    try {
-      fetchRemote(cfg.repoPath, remoteName, { env: opts.env, checkGhAuth: opts.checkGhAuth });
-    } catch {
-      // ls-remote already checked connectivity; keep local refs if fetch fails
-    }
-  }
-
   const dirty = dirtyPaths(cfg.repoPath);
-  const counts = remoteUrl ? aheadBehind(cfg.repoPath, remoteName, branch) : { ahead: 0, behind: 0, hasRemoteBranch: false };
-  const unpushedBranch = Boolean(remoteUrl && hasHead(cfg.repoPath) && !remoteRefExists(cfg.repoPath, remoteName, branch));
+  const headExists = hasHead(cfg.repoPath, { env: opts.env });
+  const counts = (remoteUrl && headExists)
+    ? aheadBehind(cfg.repoPath, remoteName, branch)
+    : { ahead: 0, behind: 0, hasRemoteBranch: remoteUrl ? remoteRefExists(cfg.repoPath, remoteName, branch) : false };
+  const unpushedBranch = Boolean(remoteUrl && headExists && !counts.hasRemoteBranch);
   if (dirty.length > 0 || counts.ahead > 0 || counts.behind > 0 || unpushedBranch) {
     const parts = [];
     if (dirty.length > 0) parts.push(`${dirty.length} uncommitted file(s)`);
@@ -917,97 +919,14 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts) {
   }
 }
 
-/**
- * Run one-shot environment, workspace, remote, host, skill, project, and credential diagnostics.
- */
-export function runDoctor(opts = {}) {
-  const checks = [];
-  const addCheck = check => {
-    checks.push({
-      id: check.id,
-      title: check.title,
-      status: check.status,
-      detail: stripControlChars(check.detail),
-      ...(check.fix ? { fix: stripControlChars(check.fix) } : {}),
-    });
-  };
-
-  const gitInstalled = addRuntimeChecks(addCheck, opts);
-
-  let cfg = null;
-  let configError = null;
-  let mcpSummary = null;
-  let repoInitialized = false;
-  let repoSkills = [];
-  let skillInventory = null;
-  let skillsTokenEstimate = null;
-  let shadowedGlobalSkills = [];
-  try {
-    cfg = loadConfig();
-  } catch (error) {
-    configError = error;
-  }
-
-  if (configError) {
-    addCheck({
-      id: 'workspace.config',
-      title: 'agear config',
-      status: 'fail',
-      detail: configError.message,
-      fix: 'Fix or reset your agear v2-config.json file',
-    });
-  } else if (!gitInstalled || !isGitRepo(cfg.repoPath)) {
-    const invRes = collectSkillInventory(cfg, false, { platform: opts.platform });
-    skillInventory = invRes.inventory;
-    skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
-    addCheck({
-      id: 'workspace.init',
-      title: 'Sync workspace',
-      status: 'fail',
-      detail: !gitInstalled
-        ? `Cannot inspect ${cfg.repoPath} while git is missing`
-        : `Not initialized at ${cfg.repoPath}`,
-      fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
-    });
-    addHostChecks(addCheck, cfg, null, false);
-    addSkillTargetAndHygieneChecks(addCheck, cfg, false, null, opts, skillInventory);
-  } else {
-    repoInitialized = true;
-    const ledger = loadApplied();
-    repoSkills = discoverRepoSkillEntries(cfg.repoPath);
-    const invRes = collectSkillInventory(cfg, true, {
-      platform: opts.platform,
-      repoSkills,
-      recordedSkills: ledger.skills,
-    });
-    skillInventory = invRes.inventory;
-    skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
-    shadowedGlobalSkills = detectShadowedGlobalSkills(cfg.repoPath, cfg, { repoSkills });
-
-    addWorkspaceAndRemoteChecks(addCheck, cfg, opts);
-
-    const onboardingOpts = {
-      env: opts.env,
-      secretsFile: opts.secretsFile,
-      stderr: opts.stderr,
-      platform: opts.platform,
-      checkGhAuth: opts.checkGhAuth,
-    };
-    let onboarding;
-    try {
-      onboarding = inspectOnboarding(cfg, cfg.repoPath, onboardingOpts);
-    } catch {
-      onboarding = inspectOnboarding(cfg, null, onboardingOpts);
-    }
-
-    addHostChecks(addCheck, cfg, ledger, true);
-    addSkillTargetAndHygieneChecks(addCheck, cfg, true, ledger, opts, skillInventory);
-    addSkillProjectionCheck(addCheck, cfg, ledger);
-    addProjectChecks(addCheck, cfg, ledger, onboarding);
-    addEnvChecks(addCheck, cfg, opts);
-    mcpSummary = addMcpChecks(addCheck, cfg, ledger, opts);
-  }
-
+function finalizeDoctorResult(checks, cfg, repoInitialized, {
+  mcpSummary,
+  skillInventory,
+  skillsTokenEstimate,
+  shadowedGlobalSkills,
+  repoSkills,
+  opts,
+}) {
   const summary = summarizeChecks(checks);
   const ok = summary.fail === 0;
   const exitCode = ok ? 0 : 1;
@@ -1053,4 +972,265 @@ export function runDoctor(opts = {}) {
     ...payload,
     exitCode,
   };
+}
+
+function createCheckCollector() {
+  const checks = [];
+  const addCheck = check => {
+    checks.push({
+      id: check.id,
+      title: check.title,
+      status: check.status,
+      detail: stripControlChars(check.detail),
+      ...(check.fix ? { fix: stripControlChars(check.fix) } : {}),
+    });
+  };
+  return { checks, addCheck };
+}
+
+/**
+ * Run one-shot environment, workspace, remote, host, skill, project, and credential diagnostics.
+ */
+export function runDoctor(opts = {}) {
+  return runWithGitCache(() => {
+    const { checks, addCheck } = createCheckCollector();
+    const gitInstalled = addRuntimeChecks(addCheck, opts);
+    const hashCache = new Map();
+
+    let cfg = null;
+    let configError = null;
+    let mcpSummary = null;
+    let repoInitialized = false;
+    let repoSkills = [];
+    let skillInventory = null;
+    let skillsTokenEstimate = null;
+    let shadowedGlobalSkills = [];
+    try {
+      cfg = loadConfig();
+    } catch (error) {
+      configError = error;
+    }
+
+    if (configError) {
+      addCheck({
+        id: 'workspace.config',
+        title: 'agear config',
+        status: 'fail',
+        detail: configError.message,
+        fix: 'Fix or reset your agear v2-config.json file',
+      });
+    } else if (!gitInstalled || !isGitRepo(cfg.repoPath, { env: opts.env })) {
+      const invRes = collectSkillInventory(cfg, false, { platform: opts.platform, hashCache });
+      skillInventory = invRes.inventory;
+      skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
+      addCheck({
+        id: 'workspace.init',
+        title: 'Sync workspace',
+        status: 'fail',
+        detail: !gitInstalled
+          ? `Cannot inspect ${cfg.repoPath} while git is missing`
+          : `Not initialized at ${cfg.repoPath}`,
+        fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
+      });
+      addHostChecks(addCheck, cfg, null, false);
+      addSkillTargetAndHygieneChecks(addCheck, cfg, false, null, opts, skillInventory, { hashCache });
+    } else {
+      repoInitialized = true;
+      const ledger = loadApplied();
+      repoSkills = discoverRepoSkills(cfg.repoPath, { hashCache });
+      const repoSkillIds = new Set(repoSkills.map(s => s.id));
+      const repoProjects = discoverRepoProjects(cfg.repoPath, { hashCache });
+      const repoProjectSkills = new Map(repoProjects.map(p => [p.name, p.skills]));
+      const invRes = collectSkillInventory(cfg, true, {
+        platform: opts.platform,
+        repoSkills,
+        recordedSkills: ledger.skills,
+        hashCache,
+      });
+      skillInventory = invRes.inventory;
+      skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
+      shadowedGlobalSkills = detectShadowedGlobalSkills(cfg.repoPath, cfg, { repoSkills, repoProjects, hashCache });
+
+      addWorkspaceAndRemoteChecks(addCheck, cfg, opts);
+
+      const onboardingOpts = {
+        env: opts.env,
+        secretsFile: opts.secretsFile,
+        stderr: opts.stderr,
+        platform: opts.platform,
+        checkGhAuth: opts.checkGhAuth,
+      };
+      let onboarding;
+      try {
+        onboarding = inspectOnboarding(cfg, cfg.repoPath, onboardingOpts);
+      } catch {
+        onboarding = inspectOnboarding(cfg, null, onboardingOpts);
+      }
+
+      addHostChecks(addCheck, cfg, ledger, true);
+      addSkillTargetAndHygieneChecks(addCheck, cfg, true, ledger, opts, skillInventory, { repoSkillIds, hashCache });
+      addSkillProjectionCheck(addCheck, cfg, ledger, { repoSkills, hashCache });
+      addProjectChecks(addCheck, cfg, ledger, onboarding, { repoProjects, repoProjectSkills, hashCache });
+      addEnvChecks(addCheck, cfg, opts);
+      mcpSummary = addMcpChecks(addCheck, cfg, ledger, opts);
+    }
+
+    return finalizeDoctorResult(checks, cfg, repoInitialized, {
+      mcpSummary,
+      skillInventory,
+      skillsTokenEstimate,
+      shadowedGlobalSkills,
+      repoSkills,
+      opts,
+    });
+  });
+}
+
+/**
+ * Async variant of `runDoctor` that runs remote `git fetch` concurrently with local disk scans
+ * while preserving the exact same check ordering and JSON schema as `runDoctor`.
+ */
+export async function runDoctorAsync(opts = {}) {
+  return runWithGitCache(async () => {
+    const { checks, addCheck } = createCheckCollector();
+    const gitInstalled = addRuntimeChecks(addCheck, opts);
+    const hashCache = new Map();
+
+    let cfg = null;
+    let configError = null;
+    try {
+      cfg = loadConfig();
+    } catch (error) {
+      configError = error;
+    }
+
+    if (configError) {
+      addCheck({
+        id: 'workspace.config',
+        title: 'agear config',
+        status: 'fail',
+        detail: configError.message,
+        fix: 'Fix or reset your agear v2-config.json file',
+      });
+      return finalizeDoctorResult(checks, cfg, false, {
+        mcpSummary: null,
+        skillInventory: null,
+        skillsTokenEstimate: null,
+        shadowedGlobalSkills: [],
+        repoSkills: [],
+        opts,
+      });
+    }
+
+    if (!gitInstalled || !isGitRepo(cfg.repoPath, { env: opts.env })) {
+      const invRes = collectSkillInventory(cfg, false, { platform: opts.platform, hashCache });
+      const skillInventory = invRes.inventory;
+      const skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
+      addCheck({
+        id: 'workspace.init',
+        title: 'Sync workspace',
+        status: 'fail',
+        detail: !gitInstalled
+          ? `Cannot inspect ${cfg.repoPath} while git is missing`
+          : `Not initialized at ${cfg.repoPath}`,
+        fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
+      });
+      addHostChecks(addCheck, cfg, null, false);
+      addSkillTargetAndHygieneChecks(addCheck, cfg, false, null, opts, skillInventory, { hashCache });
+      return finalizeDoctorResult(checks, cfg, false, {
+        mcpSummary: null,
+        skillInventory,
+        skillsTokenEstimate,
+        shadowedGlobalSkills: [],
+        repoSkills: [],
+        opts,
+      });
+    }
+
+    const branch = currentBranch(cfg.repoPath, { env: opts.env });
+    const remoteName = cfg.remote || 'origin';
+    const remoteUrl = getRemoteUrl(cfg.repoPath, remoteName, { env: opts.env });
+    let fetchError = null;
+    let fetchPromise = Promise.resolve();
+    if (remoteUrl && !opts.noFetch) {
+      let validRemote = true;
+      try {
+        validateGitRemoteUrl(remoteUrl);
+      } catch (err) {
+        validRemote = false;
+        fetchError = err;
+      }
+      if (validRemote) {
+        // Spawn `git fetch` synchronously before heavy local scans so network I/O truly overlaps disk I/O.
+        fetchPromise = fetchRemoteAsync(cfg.repoPath, remoteName, {
+          timeout: 30_000,
+          env: opts.env,
+          checkGhAuth: opts.checkGhAuth,
+          targetUrl: remoteUrl,
+        }).catch(err => {
+          fetchError = err;
+        });
+        await new Promise(resolveTick => setImmediate(resolveTick));
+      }
+    }
+
+    // Run local scans concurrently while remote fetch completes over the network.
+    const ledger = loadApplied();
+    const repoSkills = discoverRepoSkills(cfg.repoPath, { hashCache });
+    const repoSkillIds = new Set(repoSkills.map(s => s.id));
+    const repoProjects = discoverRepoProjects(cfg.repoPath, { hashCache });
+    const repoProjectSkills = new Map(repoProjects.map(p => [p.name, p.skills]));
+    const invRes = collectSkillInventory(cfg, true, {
+      platform: opts.platform,
+      repoSkills,
+      recordedSkills: ledger.skills,
+      hashCache,
+    });
+    const skillInventory = invRes.inventory;
+    const skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
+    const shadowedGlobalSkills = detectShadowedGlobalSkills(cfg.repoPath, cfg, { repoSkills, repoProjects, hashCache });
+
+    const onboardingOpts = {
+      env: opts.env,
+      secretsFile: opts.secretsFile,
+      stderr: opts.stderr,
+      platform: opts.platform,
+      checkGhAuth: opts.checkGhAuth,
+    };
+    let onboarding;
+    try {
+      onboarding = inspectOnboarding(cfg, cfg.repoPath, onboardingOpts);
+    } catch {
+      onboarding = inspectOnboarding(cfg, null, onboardingOpts);
+    }
+
+    // Collect post-fetch checks into a temporary array so final ordering matches runDoctor() identically.
+    const localCollector = createCheckCollector();
+    addHostChecks(localCollector.addCheck, cfg, ledger, true);
+    addSkillTargetAndHygieneChecks(localCollector.addCheck, cfg, true, ledger, opts, skillInventory, { repoSkillIds, hashCache });
+    addSkillProjectionCheck(localCollector.addCheck, cfg, ledger, { repoSkills, hashCache });
+    addProjectChecks(localCollector.addCheck, cfg, ledger, onboarding, { repoProjects, repoProjectSkills, hashCache });
+    addEnvChecks(localCollector.addCheck, cfg, opts);
+    const mcpSummary = addMcpChecks(localCollector.addCheck, cfg, ledger, opts);
+
+    await fetchPromise;
+
+    addWorkspaceAndRemoteChecks(addCheck, cfg, opts, {
+      branch,
+      remoteName,
+      remoteUrl,
+      fetchDone: true,
+      fetchError,
+    });
+    checks.push(...localCollector.checks);
+
+    return finalizeDoctorResult(checks, cfg, true, {
+      mcpSummary,
+      skillInventory,
+      skillsTokenEstimate,
+      shadowedGlobalSkills,
+      repoSkills,
+      opts,
+    });
+  });
 }
