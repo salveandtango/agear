@@ -1,6 +1,4 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, statSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { runApply } from '../commands/apply.mjs';
 import { runDiff } from '../commands/inspect.mjs';
@@ -17,9 +15,47 @@ import {
   parseConflictHunks,
   summarizeChoices,
 } from './conflict-hunks.mjs';
+import {
+  editFileInExternalEditor,
+  editTextWithExternalEditor,
+  openFileInDefaultAppAndWait,
+  openTextInDefaultAppAndWait,
+  quoteCmdArgument,
+  resolveEditorInvocation,
+  splitCommandLine,
+} from './external-edit.mjs';
 import { executeSyncWithProgress } from './sync-worker-client.mjs';
 import { confirmAction, outputViewer, runTuiTask, selectMenu } from './terminal.mjs';
 import { t } from './theme.mjs';
+
+export { splitCommandLine, quoteCmdArgument, resolveEditorInvocation };
+
+/**
+ * Modular action list builder for conflict prompts.
+ * PR-2 can pass `extraActions` (e.g. `[A] Ask local AI CLI to assist`) cleanly without refactoring.
+ */
+export function buildConflictActionItems(baseItems, { extraActions = [] } = {}) {
+  const extras = Array.isArray(extraActions) ? extraActions.filter(Boolean) : [];
+  return [...baseItems, ...extras];
+}
+
+function findEditableLocalFile(conflict) {
+  const candidates = Array.isArray(conflict?.localPaths) ? conflict.localPaths : [];
+  for (const p of candidates) {
+    if (!p || !existsSync(p)) continue;
+    try {
+      const st = statSync(p);
+      if (st.isFile()) return p;
+      if (st.isDirectory()) {
+        const skillMd = join(p, 'SKILL.md');
+        if (existsSync(skillMd)) return skillMd;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
 
 function displayPath(conflict) {
   return conflict.file || conflict.id;
@@ -88,274 +124,17 @@ function formatResolutionError(err) {
   return `${code}${parts.slice(0, 3).join(' | ')}`;
 }
 
-export function splitCommandLine(input, { platform = process.platform } = {}) {
-  const windows = platform === 'win32';
-  const parts = [];
-  let current = '';
-  let quote = null;
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    if (quote) {
-      if (ch === quote) {
-        quote = null;
-      } else if (ch === '\\' && quote === '"' && input[i + 1] === '"') {
-        i += 1;
-        current += '"';
-      } else if (!windows && ch === '\\' && quote === '"' && i + 1 < input.length) {
-        i += 1;
-        current += input[i];
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-    if (ch === '"' || (!windows && ch === "'")) {
-      quote = ch;
-      continue;
-    }
-    if (/\s/u.test(ch)) {
-      if (current) {
-        parts.push(current);
-        current = '';
-      }
-      continue;
-    }
-    if (!windows && ch === '\\' && i + 1 < input.length) {
-      i += 1;
-      current += input[i];
-      continue;
-    }
-    current += ch;
-  }
-  if (current) parts.push(current);
-  return parts;
-}
-
-function assertNoCmdControlChars(value) {
-  if (/[\r\n\0]/u.test(String(value ?? ''))) {
-    throw new TypeError('Editor command cannot contain control characters (CR, LF, or NUL).');
-  }
-}
-
-export function quoteCmdArgument(token) {
-  const value = String(token ?? '');
-  if (!value) return '""';
-  if (!/[\s"&()<>^|;,=%!]/u.test(value)) return value;
-  // Quote for cmd.exe with doubled embedded quotes (MS C runtime backslash rules),
-  // then neutralize %VAR% expansion using an empty %cd% substring.
-  let quoted = '"';
-  let backslashes = 0;
-  for (const char of value) {
-    if (char === '\\') {
-      backslashes += 1;
-      continue;
-    }
-    if (char === '"') {
-      quoted += `${'\\'.repeat(backslashes * 2)}""`;
-    } else {
-      quoted += `${'\\'.repeat(backslashes)}${char}`;
-    }
-    backslashes = 0;
-  }
-  quoted += `${'\\'.repeat(backslashes * 2)}"`;
-  return quoted.replace(/%/gu, '%%cd:~,%');
-}
-
-function buildCmdInvocation(commandParts, filePath, env) {
-  const comspec = env.ComSpec || env.COMSPEC || env.comspec || 'cmd.exe';
-  const tokens = [...commandParts, filePath];
-  for (const token of tokens) assertNoCmdControlChars(token);
-  const line = tokens.map(quoteCmdArgument).join(' ');
-  return {
-    command: comspec,
-    args: ['/d', '/v:off', '/s', '/c', `"${line}"`],
-    windowsVerbatimArguments: true,
-  };
-}
-
-function windowsJoin(dir, name) {
-  if (!dir) return name;
-  return /[\\/]$/u.test(dir) ? `${dir}${name}` : `${dir}\\${name}`;
-}
-
-/**
- * Resolve the executable/args used to launch an external editor. On Windows,
- * `.cmd` / `.bat` scripts (or PATHEXT-resolved scripts) are launched through
- * `cmd.exe`; `.exe` and POSIX commands stay direct argv spawns.
- */
-export function resolveEditorInvocation(editorRaw, filePath, {
-  platform = process.platform,
-  env = process.env,
-  exists = existsSync,
-} = {}) {
-  const rawEditor = String(editorRaw ?? '');
-  const envVars = env ?? {};
-  const pathext = String(envVars.PATHEXT || envVars.Pathext || '.COM;.EXE;.BAT;.CMD')
-    .split(';')
-    .map(entry => entry.trim())
-    .filter(Boolean);
-  let parts;
-  if (platform === 'win32') {
-    assertNoCmdControlChars(rawEditor);
-    const trimmed = rawEditor.trim();
-    let matchedWholePath = false;
-    if (trimmed && !trimmed.includes('"') && /\s/u.test(trimmed)) {
-      if (exists(trimmed)) {
-        matchedWholePath = true;
-      } else if (/[\\/]/u.test(trimmed)) {
-        const base = trimmed.split(/[\\/]/u).pop() || trimmed;
-        if (base.lastIndexOf('.') <= 0) {
-          matchedWholePath = pathext.some(
-            ext => exists(`${trimmed}${ext.toLowerCase()}`) || exists(`${trimmed}${ext}`),
-          );
-        }
-      }
-    }
-    parts = matchedWholePath ? [trimmed] : splitCommandLine(rawEditor, { platform });
-  } else {
-    parts = splitCommandLine(rawEditor, { platform });
-  }
-  if (!parts.length) return { command: '', args: [], windowsVerbatimArguments: false };
-  if (platform === 'win32') {
-    for (const part of parts) assertNoCmdControlChars(part);
-  }
-  if (platform !== 'win32') {
-    return { command: parts[0], args: [...parts.slice(1), filePath], windowsVerbatimArguments: false };
-  }
-  const baseName = parts[0].split(/[\\/]/u).pop() || parts[0];
-  const dotIndex = baseName.lastIndexOf('.');
-  const directExt = dotIndex > 0 ? baseName.slice(dotIndex).toLowerCase() : '';
-  const isCmdScript = ext => ext === '.cmd' || ext === '.bat';
-  let resolvedCommand = parts[0];
-  let resolvedExt = directExt;
-
-  if (!directExt) {
-    const pathVar = envVars.PATH || envVars.Path || envVars.path || '';
-    const dirs = String(pathVar).split(';').filter(Boolean);
-    const hasPathSeparator = /[\\/]/u.test(parts[0]);
-    let found = null;
-    if (hasPathSeparator) {
-      for (const ext of pathext) {
-        const candidates = [`${parts[0]}${ext.toLowerCase()}`, `${parts[0]}${ext}`];
-        for (const candidate of candidates) {
-          if (exists(candidate)) {
-            found = { path: candidate, ext: ext.toLowerCase() };
-            break;
-          }
-        }
-        if (found) break;
-      }
-    } else {
-      for (const dir of dirs) {
-        for (const ext of pathext) {
-          const candidates = [
-            windowsJoin(dir, `${parts[0]}${ext.toLowerCase()}`),
-            windowsJoin(dir, `${parts[0]}${ext}`),
-          ];
-          for (const candidate of candidates) {
-            if (exists(candidate)) {
-              found = { path: candidate, ext: ext.toLowerCase() };
-              break;
-            }
-          }
-          if (found) break;
-        }
-        if (found) break;
-      }
-    }
-    if (found) {
-      resolvedCommand = found.path;
-      resolvedExt = found.ext;
-    } else {
-      const pathextHasCmd = pathext.some(ext => isCmdScript(ext.toLowerCase()));
-      if (pathextHasCmd) {
-        return buildCmdInvocation([resolvedCommand, ...parts.slice(1)], filePath, envVars);
-      }
-    }
-  }
-
-  if (isCmdScript(resolvedExt)) {
-    return buildCmdInvocation([resolvedCommand, ...parts.slice(1)], filePath, envVars);
-  }
-  return { command: resolvedCommand, args: [...parts.slice(1), filePath], windowsVerbatimArguments: false };
-}
-
 async function editWithExternalEditor(io, initialText, {
   validate,
   fileExtension = '',
   env = undefined,
 }) {
-  const effectiveEnv = { ...process.env, ...(env ?? {}) };
-  const rawEditor = String(effectiveEnv.VISUAL || effectiveEnv.EDITOR || '').trim();
-  if (!rawEditor) {
-    return {
-      ok: false,
-      kind: 'notice',
-      message: 'No $VISUAL or $EDITOR configured. Set one (for example: export EDITOR=vim) to edit manually.',
-    };
-  }
-  const extension = fileExtension && fileExtension.startsWith('.') ? fileExtension : (fileExtension ? `.${fileExtension}` : '.txt');
-  const tmpDir = mkdtempSync(join(tmpdir(), 'agear-conflict-edit-'));
-  const editFile = join(tmpDir, `merge${extension || '.txt'}`);
-  const resolvedInvocation = resolveEditorInvocation(rawEditor, editFile, {
-    platform: process.platform,
-    env: effectiveEnv,
+  return editTextWithExternalEditor(io, initialText, {
+    validate,
+    formatError: formatResolutionError,
+    fileExtension,
+    env,
   });
-  if (!resolvedInvocation.command) {
-    rmSync(tmpDir, { recursive: true, force: true });
-    return { ok: false, kind: 'notice', message: 'Configured $VISUAL / $EDITOR is empty.' };
-  }
-  let result;
-  let exitedRaw = false;
-  let fileText = null;
-  let thrown = null;
-  try {
-    writeFileSync(editFile, initialText ?? '', 'utf8');
-    io.exitRaw();
-    exitedRaw = true;
-    result = spawnSync(resolvedInvocation.command, resolvedInvocation.args, {
-      stdio: 'inherit',
-      env: effectiveEnv,
-      windowsVerbatimArguments: Boolean(resolvedInvocation.windowsVerbatimArguments),
-    });
-    if (!result?.error && result?.status === 0) {
-      fileText = readFileSync(editFile, 'utf8');
-      if (validate) validate(fileText);
-    }
-  } catch (err) {
-    thrown = err;
-  } finally {
-    if (exitedRaw) {
-      try {
-        io.enterRaw();
-      } catch {
-        // restoring raw mode must never crash the resolver
-      }
-    }
-    rmSync(tmpDir, { recursive: true, force: true });
-  }
-
-  if (thrown) {
-    if (result && !result.error && result.status === 0) {
-      return { ok: false, kind: 'error', message: formatResolutionError(thrown) };
-    }
-    const detail = thrown.code === 'ENOENT' ? 'command not found' : (thrown.message || String(thrown));
-    return { ok: false, kind: 'error', message: `Could not launch editor "${resolvedInvocation.command}": ${detail}.` };
-  }
-  if (result?.error) {
-    const detail = result.error.code === 'ENOENT'
-      ? 'command not found'
-      : (result.error.message || String(result.error));
-    return { ok: false, kind: 'error', message: `Could not launch editor "${resolvedInvocation.command}": ${detail}.` };
-  }
-  if (result?.status !== 0) {
-    return {
-      ok: false,
-      kind: 'notice',
-      message: `Editor exited with status ${result?.status ?? 'unknown'}; changes were not applied.`,
-    };
-  }
-  return { ok: true, text: fileText ?? '' };
 }
 
 function isReadOnlyMode(ctx, cfg = loadConfig()) {
@@ -486,7 +265,7 @@ async function resolveGitContentEntry(ctx, entry) {
     }
 
     const hunk = parsed.hunks[hunkIndex];
-    const items = [
+    const items = buildConflictActionItems([
       {
         value: 'local',
         label: '[1] Keep local',
@@ -508,18 +287,24 @@ async function resolveGitContentEntry(ctx, entry) {
       {
         value: 'edit',
         label: '[e] Edit manually (this hunk only)',
-        description: 'Open $VISUAL / $EDITOR with only this conflict hunk (not the full file).',
+        description: 'Open smart editor with only this conflict hunk (not the full file).',
         safetyNote: 'Surrounding file lines stay untouched; markers and secrets are blocked before staging.',
       },
-    ];
+      {
+        value: 'open',
+        label: '[o] Open in default app (wait & re-check)',
+        description: 'Open this hunk in your OS default app, wait for save, and validate on Enter.',
+        safetyNote: 'Markers and secrets are checked before staging.',
+      },
+    ], { extraActions: ctx.extraConflictActions });
 
     const headerLines = buildHunkHeaderLines(conflict, hunk, hunkIndex, total, ctx.io);
     const pick = await selectMenu({
       headerLines,
       items,
       statusBanner,
-      footerHint: '↑/↓ Move · Enter Select · 1/2/3/e Shortcut · Esc Back to conflicts',
-      hotkeys: { 1: 'local', 2: 'remote', 3: 'both', e: 'edit', l: 'local', r: 'remote', b: 'both' },
+      footerHint: '↑/↓ Move · Enter Select · 1/2/3/e/o Shortcut · Esc Back to conflicts',
+      hotkeys: { 1: 'local', 2: 'remote', 3: 'both', e: 'edit', o: 'open', l: 'local', r: 'remote', b: 'both' },
       io: ctx.io,
     });
     statusBanner = '';
@@ -559,13 +344,22 @@ async function resolveGitContentEntry(ctx, entry) {
       continue;
     }
 
-    if (pick.value === 'edit') {
+    if (pick.value === 'edit' || pick.value === 'open') {
       const seed = getHunkBothText(parsed, hunk);
-      const editRes = await editWithExternalEditor(ctx.io, seed, {
-        validate: text => validateTextResolution(text, conflict.file, loadConfig().repoPath),
-        fileExtension: extname(conflict.file),
-        env: ctx.envOpts?.env,
-      });
+      const editRes = pick.value === 'open'
+        ? await openTextInDefaultAppAndWait(ctx.io, seed, {
+            title: `Merge Conflict · ${displayPath(conflict)} (hunk ${hunkIndex + 1}/${total})`,
+            validate: text => validateTextResolution(text, conflict.file, loadConfig().repoPath),
+            formatError: formatResolutionError,
+            fileExtension: extname(conflict.file),
+            env: ctx.envOpts?.env,
+          })
+        : await editWithExternalEditor(ctx.io, seed, {
+            validate: text => validateTextResolution(text, conflict.file, loadConfig().repoPath),
+            fileExtension: extname(conflict.file),
+            env: ctx.envOpts?.env,
+          });
+      if (editRes.quit) return { status: 'quit' };
       if (!editRes.ok) {
         statusBanner = editRes.kind === 'notice'
           ? `${icon.warn()} ${t.warn(editRes.message)}`
@@ -597,7 +391,7 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
     '',
     ...conflictDiffBlock(conflict, hunkCalloutLimit(ctx.io, 10)).map(line => `  ${line}`),
   ];
-  const items = [
+  const items = buildConflictActionItems([
     {
       value: 'local',
       label: '[1] Keep local',
@@ -610,19 +404,27 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
       description: 'Use the remote version of the whole file.',
       safetyNote: 'Rewrites the file and stages it.',
     },
-    ...(parsed.binary ? [] : [{
-      value: 'edit',
-      label: '[e] Edit manually (full file)',
-      description: 'Open $VISUAL / $EDITOR to edit the full file content.',
-      safetyNote: 'Validated for conflict markers and secrets before staging.',
-    }]),
-  ];
+    ...(parsed.binary ? [] : [
+      {
+        value: 'edit',
+        label: '[e] Edit manually (full file)',
+        description: 'Open smart external editor to edit the full file content.',
+        safetyNote: 'Validated for conflict markers and secrets before staging.',
+      },
+      {
+        value: 'open',
+        label: '[o] Open in default app (wait & re-check)',
+        description: 'Open in your OS default app, wait for save, and validate on Enter.',
+        safetyNote: 'Validated for conflict markers and secrets before staging.',
+      },
+    ]),
+  ], { extraActions: ctx.extraConflictActions });
   const hotkeys = parsed.binary
     ? { 1: 'local', 2: 'remote', l: 'local', r: 'remote' }
-    : { 1: 'local', 2: 'remote', e: 'edit', l: 'local', r: 'remote' };
+    : { 1: 'local', 2: 'remote', e: 'edit', o: 'open', l: 'local', r: 'remote' };
   const footerHint = parsed.binary
     ? '↑/↓ Move · Enter Select · 1/2 Shortcut · Esc Back to conflicts'
-    : '↑/↓ Move · Enter Select · 1/2/e Shortcut · Esc Back to conflicts';
+    : '↑/↓ Move · Enter Select · 1/2/e/o Shortcut · Esc Back to conflicts';
 
   while (true) {
     const pick = await selectMenu({
@@ -650,13 +452,22 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
       }
     }
 
-    if (pick.value === 'edit') {
+    if (pick.value === 'edit' || pick.value === 'open') {
       const seed = conflict.stages?.working ?? conflict.stages?.ours ?? conflict.stages?.theirs ?? '';
-      const editRes = await editWithExternalEditor(ctx.io, seed, {
-        validate: text => validateTextResolution(text, conflict.file, loadConfig().repoPath),
-        fileExtension: extname(conflict.file),
-        env: ctx.envOpts?.env,
-      });
+      const editRes = pick.value === 'open'
+        ? await openTextInDefaultAppAndWait(ctx.io, seed, {
+            title: `Merge Conflict · ${displayPath(conflict)}`,
+            validate: text => validateTextResolution(text, conflict.file, loadConfig().repoPath),
+            formatError: formatResolutionError,
+            fileExtension: extname(conflict.file),
+            env: ctx.envOpts?.env,
+          })
+        : await editWithExternalEditor(ctx.io, seed, {
+            validate: text => validateTextResolution(text, conflict.file, loadConfig().repoPath),
+            fileExtension: extname(conflict.file),
+            env: ctx.envOpts?.env,
+          });
+      if (editRes.quit) return { status: 'quit' };
       if (!editRes.ok) {
         statusBanner = editRes.kind === 'notice'
           ? `${icon.warn()} ${t.warn(editRes.message)}`
@@ -787,7 +598,8 @@ async function resolveProjectionEntry(ctx, entry) {
     '',
     ...conflictDiffBlock(conflict, hunkCalloutLimit(ctx.io, 10)).map(line => `  ${line}`),
   ];
-  const items = [
+  const editableLocalFile = findEditableLocalFile(conflict);
+  const items = buildConflictActionItems([
     readOnly
       ? {
           value: 'local',
@@ -808,13 +620,28 @@ async function resolveProjectionEntry(ctx, entry) {
       description: 'Replace the local copy with the version from the sync repo.',
       safetyNote: 'Removes the differing local copy and re-projects it.',
     },
-  ];
-  const hotkeys = readOnly
-    ? { 2: 'repo', r: 'repo' }
-    : { 1: 'local', 2: 'repo', l: 'local', r: 'repo' };
+    ...(editableLocalFile ? [
+      {
+        value: 'edit',
+        label: '[e] Edit local file (external editor)',
+        description: `Inspect and edit ${shortenHomePath(editableLocalFile)} before deciding.`,
+        safetyNote: 'Re-checks conflict status after saving.',
+      },
+      {
+        value: 'open',
+        label: '[o] Open local file (default app)',
+        description: `Open ${shortenHomePath(editableLocalFile)} in your OS default app and wait for save.`,
+        safetyNote: 'Re-checks after you press Enter.',
+      },
+    ] : []),
+  ], { extraActions: ctx.extraConflictActions });
+  const hotkeys = {
+    ...(readOnly ? { 2: 'repo', r: 'repo' } : { 1: 'local', 2: 'repo', l: 'local', r: 'repo' }),
+    ...(editableLocalFile ? { e: 'edit', o: 'open' } : {}),
+  };
   const footerHint = readOnly
-    ? 'read-only: repo only · ↑/↓ Move · Enter Select · 2 Shortcut · Esc Back to conflicts'
-    : '↑/↓ Move · Enter Select · 1/2 Shortcut · Esc Back to conflicts';
+    ? `read-only: repo only · ↑/↓ Move · Enter Select · 2${editableLocalFile ? '/e/o' : ''} Shortcut · Esc Back to conflicts`
+    : `↑/↓ Move · Enter Select · 1/2${editableLocalFile ? '/e/o' : ''} Shortcut · Esc Back to conflicts`;
 
   while (true) {
     const pick = await selectMenu({
@@ -830,6 +657,27 @@ async function resolveProjectionEntry(ctx, entry) {
     if (pick.type === 'cancel' || pick.type !== 'select') return { status: 'cancelled' };
     if (readOnly && pick.value === 'local') {
       statusBanner = `${icon.warn()} ${t.warn('Read-only mode cannot write local changes back into the sync repo.')}`;
+      continue;
+    }
+    if ((pick.value === 'edit' || pick.value === 'open') && editableLocalFile) {
+      const editRes = pick.value === 'open'
+        ? await openFileInDefaultAppAndWait(ctx.io, editableLocalFile, {
+            title: `Projection Conflict · ${shortenHomePath(editableLocalFile)}`,
+            env: ctx.envOpts?.env,
+          })
+        : await editFileInExternalEditor(ctx.io, editableLocalFile, {
+            env: ctx.envOpts?.env,
+          });
+      if (editRes.quit) return { status: 'quit' };
+      if (!editRes.ok) {
+        statusBanner = editRes.kind === 'notice'
+          ? `${icon.warn()} ${t.warn(editRes.message)}`
+          : `${icon.err()} ${t.err(editRes.message)}`;
+      } else if (editRes.changed) {
+        statusBanner = `${icon.ok()} ${t.ok(`Saved ${shortenHomePath(editableLocalFile)} — choose [1] Keep local or [2] Use repo.`)}`;
+      } else {
+        statusBanner = `${t.muted('No changes made to local file.')}`;
+      }
       continue;
     }
 
@@ -1036,6 +884,7 @@ export async function runConflictResolver({
   syncDeps = {},
   backLabel = 'Back',
   entries: providedConflicts = null,
+  extraConflictActions = [],
 } = {}) {
   if (!io || !io.interactive) {
     return { action: 'back', exitCode: 2, text: '' };
@@ -1048,7 +897,7 @@ export async function runConflictResolver({
     summary: '',
     choices: null,
   }));
-  const ctx = { io, envOpts, syncDeps, backLabel, entries };
+  const ctx = { io, envOpts, syncDeps, backLabel, entries, extraConflictActions };
   let statusBanner = '';
   let preferredValue = null;
   const pendingExitCode = () => {

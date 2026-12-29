@@ -133,7 +133,7 @@ function formatSkillsMetadataLines(estimate) {
   return lines;
 }
 
-function collectSkillInventory(cfg, repoInitialized, { platform = process.platform, repoSkills = null, recordedSkills = null, hashCache = new Map() } = {}) {
+export function collectSkillInventory(cfg, repoInitialized, { platform = process.platform, repoSkills = null, recordedSkills = null, hashCache = new Map() } = {}) {
   const configuredTargets = Array.isArray(cfg?.skillTargets) ? cfg.skillTargets.filter(Boolean) : [];
   const recordedByTarget = recordedSkills ? normalizeSkillLedger(recordedSkills, configuredTargets[0]) : {};
   const known = knownSkillTargets();

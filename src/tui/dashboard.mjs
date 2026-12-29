@@ -16,11 +16,14 @@ import { planAdoption } from '../core/adopt.mjs';
 import { planLocalDeletions } from '../core/deletions.mjs';
 import { inspectDanglingProfileSkills, loadAllEnvProfiles } from '../core/env.mjs';
 import { inspectOnboarding } from '../core/onboarding.mjs';
+import { summarizeSkillsTokenFootprint } from '../core/skill-meta.mjs';
 import { icon, renderAsciiBrandLines, style, SYMBOLS } from '../core/ui.mjs';
 import { getKnownUpstreamUpdates } from '../core/upstream.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
+import { inspectMcp } from '../hosts/mcp.mjs';
 import { auditBoundProjects, discoverRepoProjects, inspectProjects } from '../hosts/projects.mjs';
 import { auditLocalSkills, discoverRepoSkills, inspectSkills } from '../hosts/skills.mjs';
+import { collectSkillInventory } from '../commands/doctor.mjs';
 import { groupPathsByUnit } from '../commands/status.mjs';
 import { t } from './theme.mjs';
 
@@ -40,15 +43,23 @@ function buildDashboardStateInner(opts = {}) {
   const onboarding = inspectOnboarding(cfg, cfg.repoPath, { ...envOpts, envProfiles, repoExists: initialized });
 
   if (!initialized) {
+    // Strictly zero-write local discovery reusing doctor's inventory & token estimation.
+    const invRes = collectSkillInventory(cfg, false, { platform: opts.platform, hashCache });
+    const tokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
+    const detectedHostsCount = invRes.inventory.scanned_targets.filter(target => target.detected).length;
+    const duplicateSetsCount = invRes.inventory.duplicate_skill_ids.length;
     return {
       cfg,
       initialized: false,
       onboarding,
+      inventory: invRes.inventory,
+      tokenEstimate,
       audit: { untrackedSkills: [], invalidEntries: [], ignored: [] },
       projectAudit: { byProject: {}, untrackedSkills: [], invalidEntries: [] },
       adoptPlan: { global: [], projects: [], conflicts: [], skipped: [], ignored: [] },
       deletionPlan: { global: [], projects: [] },
       upstreamUpdates: [],
+      mcpSummary: { total: 0, missingEnv: 0, conflicts: 0, pending: 0 },
       merging: false,
       conflicts: [],
       localDirty: [],
@@ -62,6 +73,10 @@ function buildDashboardStateInner(opts = {}) {
         legacySkills: 0,
         skillConflicts: 0,
         hostCount: activeHosts(cfg).length,
+        detectedHostsCount,
+        scatteredLocalSkills: invRes.inventory.unique_skills,
+        duplicateSets: duplicateSetsCount,
+        estimatedTokens: tokenEstimate.estimated_metadata_tokens,
         hostPending: 0,
         hostConflicts: 0,
         boundProjects: 0,
@@ -72,6 +87,9 @@ function buildDashboardStateInner(opts = {}) {
         projectConflicts: 0,
         projectUntrackedSkills: 0,
         projectInvalidEntries: 0,
+        mcpServers: 0,
+        mcpMissingEnv: 0,
+        mcpConflicts: 0,
         adoptNew: 0,
         locallyDeleted: 0,
         upstreamUpdates: 0,
@@ -161,6 +179,22 @@ function buildDashboardStateInner(opts = {}) {
 
   const danglingEnvList = inspectDanglingProfileSkills(cfg.repoPath, envProfiles);
   const danglingEnvProfiles = new Set(danglingEnvList.map(d => `${d.scope}:${d.profile}`)).size;
+  const tokenEstimate = summarizeSkillsTokenFootprint(
+    repoSkills.map(s => ({ id: s.id, skillDir: s.path })),
+    { scope: 'global-unique' },
+  );
+  let mcpSummary = { total: 0, missingEnv: 0, conflicts: 0, pending: 0 };
+  try {
+    const mcpReport = inspectMcp(cfg.repoPath, cfg, ledger, { env: opts.env, secretsFile: opts.secretsFile });
+    mcpSummary = {
+      total: mcpReport.servers?.length ?? 0,
+      missingEnv: mcpReport.missingEnv?.length ?? 0,
+      conflicts: mcpReport.hasConflicts ? 1 : 0,
+      pending: mcpReport.hasPending ? 1 : 0,
+    };
+  } catch {
+    // Keep dashboard resilient if an MCP template is temporarily malformed.
+  }
   const counts = {
     totalSkills: skillsById.size,
     syncedSkills,
@@ -179,6 +213,10 @@ function buildDashboardStateInner(opts = {}) {
     projectConflicts,
     projectUntrackedSkills: projectAudit.untrackedSkills.length,
     projectInvalidEntries: projectAudit.invalidEntries.length,
+    mcpServers: mcpSummary.total,
+    mcpMissingEnv: mcpSummary.missingEnv,
+    mcpConflicts: mcpSummary.conflicts,
+    estimatedTokens: tokenEstimate.estimated_metadata_tokens,
     adoptNew: adoptPlan.global.length + adoptPlan.projects.length,
     locallyDeleted: deletionPlan.global.length + deletionPlan.projects.length,
     upstreamUpdates: upstreamUpdates.length,
@@ -211,6 +249,8 @@ function buildDashboardStateInner(opts = {}) {
     deletionPlan,
     upstreamUpdates,
     danglingEnvProfiles: danglingEnvList,
+    tokenEstimate,
+    mcpSummary,
     onboarding,
     counts,
     hasPendingSync,
@@ -274,12 +314,12 @@ export function computeRecommendation(state) {
   }
   if (state.totalConflicts > 0) {
     return {
-      action: 'inspect-conflicts',
-      label: `Inspect ${state.totalConflicts} unmanaged conflict(s)`,
-      description: 'View exact diffs for protected local files and inspect `agear resolve` options.',
-      safetyNote: 'Read-only preview — will NOT overwrite your local files.',
-      mode: 'read-only',
-      tone: 'warn',
+      action: 'conflicts',
+      label: `Resolve ${state.totalConflicts} unmanaged conflict(s)`,
+      description: 'Open the interactive conflict resolver to inspect, edit, or choose local vs repo.',
+      safetyNote: 'Asks before writing or overwriting any local file.',
+      mode: 'confirm',
+      tone: 'err',
       headline: `${state.totalConflicts} local conflict(s) are protected and need review.`,
     };
   }
@@ -467,10 +507,21 @@ export function renderDashboardHeader(state, version, opts = {}) {
     : null;
 
   if (!state.initialized) {
+    const hostsCount = state.counts.detectedHostsCount ?? 0;
+    const localSkills = state.counts.scatteredLocalSkills ?? 0;
+    const dupSets = state.counts.duplicateSets ?? 0;
+    const tokens = state.counts.estimatedTokens ?? 0;
+    const discoverySummary = [
+      `${hostsCount} AI ${plural(hostsCount, 'host')} detected`,
+      `${localSkills} local ${plural(localSkills, 'skill')}`,
+      `${dupSets} duplicate ${plural(dupSets, 'set')}`,
+      `~${tokens} tokens`,
+    ].join(dot);
     return [
       ...brandLines,
       '',
-      `  ${t.warn('!')} Status: Not Initialized${dot}${t.muted('Run the Setup Wizard below')}`,
+      `  ${t.warn('!')} Status: Not Initialized${dot}${t.muted('Nothing has been modified or uploaded.')}`,
+      row('Found', discoverySummary),
       row('Repo', t.muted(shortenHome(state.cfg.repoPath))),
       ...(updateLine ? [updateLine] : []),
     ];
@@ -488,11 +539,13 @@ export function renderDashboardHeader(state, version, opts = {}) {
   const projCountLabel = state.counts.totalProjectSkills > 0
     ? `${state.counts.boundProjects} (${state.counts.totalProjectSkills} ${plural(state.counts.totalProjectSkills, 'skill')})`
     : String(state.counts.boundProjects);
-  const hostLabel = `${state.counts.hostCount} ${plural(state.counts.hostCount, 'host')}`;
+  const mcpCount = state.counts.mcpServers ?? 0;
+  const estTokens = state.counts.estimatedTokens ?? 0;
   const overview = [
-    `Skills ${state.counts.syncedSkills}/${state.counts.totalSkills} synced`,
-    hostLabel,
+    `Global ${state.counts.syncedSkills}/${state.counts.totalSkills}`,
     `Projects ${projCountLabel}`,
+    `MCP ${mcpCount}`,
+    `~${estTokens} tokens`,
   ].join(dot);
 
   const issues = [];
@@ -586,40 +639,33 @@ export function buildDashboardMenuItems(state) {
     if (!n) return {};
     return { badge: text, badgeTone: tone };
   };
-  const recItem = {
-    value: rec.action,
-    label: rec.label,
-    recommended: true,
-    mode: rec.mode,
-    description: rec.description,
-    safetyNote: rec.safetyNote,
-    ...(rec.badge ? { badge: rec.badge, badgeTone: rec.badgeTone } : {}),
-  };
 
   if (!state.initialized) {
     return [
-      { separator: 'Recommended' },
-      recItem,
-      { separator: 'Diagnostics' },
+      { separator: 'First-Run Home' },
       {
         value: 'doctor',
-        label: 'Health check (doctor)',
+        label: 'View read-only diagnostics',
         mode: 'read-only',
-        description: 'Check Node.js version, git, detected AI hosts, and local skills directories.',
-        safetyNote: 'Read-only — makes no changes.',
+        safetyBadge: '[Read-only · no files modified]',
+        description: 'Inspect detected AI hosts, scattered skills, duplicates, and estimated context tokens inside the TUI.',
+        safetyNote: 'Zero files are created, modified, or uploaded.',
       },
       {
-        value: 'self-update',
-        label: 'Check CLI update',
-        mode: 'read-only',
-        description: 'Check whether a newer version of agear is available and optionally upgrade.',
-        safetyNote: 'Checks first; asks confirmation before installing.',
+        value: 'onboard',
+        label: 'Start guided setup',
+        recommended: true,
+        mode: 'wizard',
+        safetyBadge: '[Preview first · confirms before writing]',
+        description: 'Launch the 2-step setup wizard to connect a Git repo and choose AI hosts. Cancelable at any step.',
+        safetyNote: 'No files are written until you finish setup.',
       },
       {
         value: 'quit',
         label: 'Exit',
         mode: 'read-only',
-        description: 'Leave the interactive interface and return to your shell.',
+        safetyBadge: '[Read-only · no files modified]',
+        description: 'Leave the interactive interface without modifying anything.',
       },
     ];
   }
@@ -637,43 +683,87 @@ export function buildDashboardMenuItems(state) {
     ...(state.onboarding.missingEnvProfiles ?? []).map(p => `${p.scope}:${p.profile}`),
     ...(state.danglingEnvProfiles ?? []).map(d => `${d.scope}:${d.profile}`),
   ]);
-  const settingsIssues = state.onboarding.unenabledTargets.length
-    + envAttentionIds.size
-    + state.totalConflicts;
+  const missingEnvCount = state.onboarding.missingEnvProfiles.length;
+  const staleEnvCount = state.counts.danglingEnvProfiles ?? 0;
+  const envBadgeParts = [
+    ...(missingEnvCount ? [`${missingEnvCount} missing`] : []),
+    ...(staleEnvCount ? [`${staleEnvCount} removed`] : []),
+  ];
+  const unenabledCount = state.onboarding.unenabledTargets.length;
+  const mcpMissingCount = state.counts.mcpMissingEnv ?? 0;
+  const mcpConflicts = state.counts.mcpConflicts ?? 0;
 
-  return [
-    { separator: 'Recommended' },
-    recItem,
-    { separator: 'Main' },
+  const hasAttention = Boolean(
+    state.merging
+    || state.totalConflicts > 0
+    || state.hasPendingSync
+    || state.hasPendingApply
+    || state.hasAdoptOrLegacy
+    || state.counts.adoptNew > 0
+    || state.counts.upstreamUpdates > 0
+    || (isReadOnly && (state.counts.behind ?? 0) > 0)
+    || unenabledCount > 0
+    || state.onboarding.unboundProjects.length > 0
+    || envAttentionIds.size > 0,
+  );
+
+  const items = [];
+  if (hasAttention) {
+    items.push(
+      { separator: 'Attention' },
+      {
+        value: rec.action,
+        label: rec.label,
+        recommended: true,
+        mode: rec.mode,
+        description: rec.description,
+        safetyNote: rec.safetyNote,
+        ...(rec.badge ? { badge: rec.badge, badgeTone: rec.badgeTone } : {}),
+      },
+    );
+  }
+
+  items.push(
+    { separator: 'Sync & Updates' },
     {
       value: 'sync',
       label: 'Sync',
       ...(syncBadgeCount ? badgeIf(syncBadgeCount, syncBadgeText, 'warn') : {}),
       mode: 'confirm',
-      description: state.cfg?.syncMode === 'read-only'
+      description: isReadOnly
         ? 'read-only: fetch remote changes and apply projections only; never adopt, commit, or push.'
-        : 'Preview the code diff plus adoptions, deletions, and upstream updates, then confirm once to commit, push, and apply.',
-      safetyNote: state.cfg?.syncMode === 'read-only'
+        : 'Preview pending diffs, adoptions, deletions, and upstream updates, then confirm once to sync.',
+      safetyNote: isReadOnly
         ? 'read-only: pull + apply only. Refuses to overwrite local edits.'
-        : 'Shows one complete preview and asks once before modifying or pushing.',
+        : 'Shows one preview and asks once before committing, pushing, or applying.',
     },
+    {
+      value: 'update',
+      label: 'Update',
+      ...badgeIf(state.counts.upstreamUpdates, `${state.counts.upstreamUpdates} ${plural(state.counts.upstreamUpdates, 'update')}`, 'warn'),
+      mode: 'read-only',
+      description: 'Check tracked upstream GitHub skills for newer commits and pull updates.',
+      safetyNote: 'Checks read-only first; asks confirmation before pulling.',
+    },
+    {
+      value: 'diff',
+      label: 'Diff',
+      mode: 'read-only',
+      description: 'Inspect pending uncommitted workspace and bound-project changes.',
+      safetyNote: 'Read-only preview — makes no changes.',
+    },
+
+    { separator: 'Gear & Projects' },
     {
       value: 'browse',
-      label: 'Browse',
+      label: 'Skills',
       badge: state.counts.totalProjectSkills
-        ? `${state.counts.totalSkills} ${plural(state.counts.totalSkills, 'skill')} · ${state.counts.totalProjectSkills} proj`
-        : `${state.counts.totalSkills} ${plural(state.counts.totalSkills, 'skill')}`,
+        ? `${state.counts.totalSkills} global · ${state.counts.totalProjectSkills} proj`
+        : `${state.counts.totalSkills} global`,
       badgeTone: 'muted',
       mode: 'read-only',
-      description: 'Search skills & extensions, inspect diffs, check updates, or remove items.',
-      safetyNote: 'Read-only browsing; destructive actions preview and ask confirmation.',
-    },
-    {
-      value: 'add',
-      label: 'Add',
-      mode: 'confirm',
-      description: 'Paste a GitHub URL, `npx skills add ...`, local skill folder, project path, or `agear`.',
-      safetyNote: 'Auto-detects source and asks confirmation before adding.',
+      description: 'Browse, search, edit (e/o), move between global and project (m), or remove skills.',
+      safetyNote: 'Read-only browsing; edit, move, and delete confirm or validate before applying.',
     },
     {
       value: 'projects',
@@ -682,16 +772,77 @@ export function buildDashboardMenuItems(state) {
         ? badgeIf(state.counts.projectUntrackedSkills, `${state.counts.projectUntrackedSkills} untracked`, 'warn')
         : badgeIf(state.onboarding.unboundProjects.length, `${state.onboarding.unboundProjects.length} unbound`, 'warn')),
       mode: 'confirm',
-      description: 'Declare projects with one folder path and manage project-level skills.',
-      safetyNote: 'Shows one-screen preview before adding or updating a project.',
+      description: 'Manage bound project folders and project-level skill isolation.',
+      safetyNote: 'Previews changes before binding or updating any project directory.',
     },
     {
-      value: 'settings',
-      label: 'Settings',
-      ...badgeIf(settingsIssues, `${settingsIssues} attention`, state.totalConflicts ? 'err' : 'warn'),
+      value: 'mcp',
+      label: 'MCP',
+      ...(mcpConflicts
+        ? { badge: 'conflict', badgeTone: 'err' }
+        : mcpMissingCount
+          ? badgeIf(mcpMissingCount, `${mcpMissingCount} missing env`, 'warn')
+          : state.counts.mcpServers > 0
+            ? { badge: `${state.counts.mcpServers} server${state.counts.mcpServers === 1 ? '' : 's'}`, badgeTone: 'muted' }
+            : {}),
       mode: 'read-only',
-      description: 'AI tools, local secrets, batch remove, upstream updates, diffs, health check, setup wizard & CLI updates.',
-      safetyNote: 'Configure your machine and run maintenance tools.',
+      description: 'Inspect managed MCP server templates, host projection status, and missing env vars.',
+      safetyNote: 'Read-only listing; apply/import actions preview and confirm.',
+    },
+
+    { separator: 'Diagnostics & Secrets' },
+    {
+      value: 'doctor',
+      label: 'Doctor',
+      ...(state.totalConflicts
+        ? badgeIf(state.totalConflicts, `${state.totalConflicts} ${plural(state.totalConflicts, 'conflict')}`, 'err')
+        : {}),
+      mode: 'read-only',
+      description: 'Run health checks, host/target diagnostics, duplicate detection, and context token analysis.',
+      safetyNote: 'Read-only diagnostics — makes no file changes.',
+    },
+    {
+      value: 'env',
+      label: 'Secrets / Env',
+      ...(envBadgeParts.length
+        ? { badge: envBadgeParts.join(' · '), badgeTone: 'warn' }
+        : {}),
+      mode: 'confirm',
+      description: 'Configure local-only private credentials (mode 0600, never committed to Git) or clean stale profiles.',
+      safetyNote: 'Uses masked terminal input; secrets never enter Git.',
+    },
+
+    { separator: 'Settings' },
+    {
+      value: 'ai-tools',
+      label: 'AI tools',
+      ...(unenabledCount
+        ? badgeIf(unenabledCount, `${unenabledCount} unenabled`, 'warn')
+        : { badge: `${state.counts.hostCount} ${plural(state.counts.hostCount, 'host')}`, badgeTone: 'muted' }),
+      mode: 'confirm',
+      description: 'Toggle which AI hosts agear projects skills and extensions to.',
+      safetyNote: 'Shows derived targets and confirms before saving.',
+    },
+    {
+      value: 'onboard',
+      label: 'Repo setup',
+      mode: 'wizard',
+      description: 'Re-run the 2-step wizard to update your Git repository connection or AI tools.',
+      safetyNote: 'Cancelable at any step; confirms before writing.',
+    },
+    {
+      value: 'completion',
+      label: 'Shell completion',
+      mode: 'confirm',
+      description: 'Check or install fast Tab completion for zsh, bash, fish, or PowerShell.',
+      safetyNote: 'Shows the install command and asks before editing your shell rc.',
+    },
+    {
+      value: 'self-update',
+      label: 'CLI upgrade',
+      mode: 'read-only',
+      description: 'Check whether a newer agear CLI release is available and optionally upgrade.',
+      safetyNote: 'Checks read-only first; confirms before installing.',
     },
     {
       value: 'quit',
@@ -699,5 +850,7 @@ export function buildDashboardMenuItems(state) {
       mode: 'read-only',
       description: 'Exit the interactive dashboard cleanly.',
     },
-  ];
+  );
+
+  return items;
 }

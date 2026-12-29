@@ -426,6 +426,7 @@ export async function selectMenu({
   submitCurrentLabel = 'Enter Delete current',
   searchPlaceholder = 'press / to search',
   hotkeys = {},
+  helpLines = null,
   io,
 }) {
   let query = searchable ? String(initialQuery ?? '') : '';
@@ -461,7 +462,7 @@ export async function selectMenu({
       if (selectedMarked) {
         detailLines.push(`${t.muted(selected.label)}  ${t.muted(`${markedHint} (press Space to unmark)`)}`);
       } else {
-        const mode = modeLabel(selected.mode);
+        const mode = selected.safetyBadge || modeLabel(selected.mode);
         const heading = mode
           ? `${t.heading(selected.label)}  ${t.muted(mode)}`
           : t.heading(selected.label);
@@ -702,6 +703,20 @@ export async function selectMenu({
     }
     if (multiMark && marked.size > 0 && key.name === 'char' && key.char === 'u') {
       marked.clear();
+      continue;
+    }
+    if (helpLines && !searching && key.name === 'char' && key.char === '?') {
+      const helpScreen = [
+        `  ${t.heading('Keyboard Shortcuts')}`,
+        '',
+        ...helpLines.map(line => `  ${line}`),
+        '',
+        `  ${divider(Math.max(4, maxWidth - 2))}`,
+        `  ${t.muted('Press any key to return')}`,
+      ].join('\n');
+      io.render(helpScreen);
+      const hk = await io.readKey();
+      if (hk.name === 'ctrl-c') return { type: 'quit', query, markedValues: [...marked] };
       continue;
     }
     if (hotkeys && key.name === 'char' && key.char) {
