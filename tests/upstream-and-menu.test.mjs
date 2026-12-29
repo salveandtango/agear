@@ -64,9 +64,15 @@ test('update -h documents -j/--json, main help groups core vs advanced, and TUI 
   await runCli(['init']);
   const state = buildDashboardState();
   const menu = buildDashboardMenuItems(state);
-  const mainStart = menu.findIndex(i => i.separator === 'Main');
-  const mainValues = menu.slice(mainStart + 1).filter(i => !i.separator && i.value !== 'quit').map(i => i.value);
-  assert.deepEqual(mainValues, ['sync', 'browse', 'add', 'projects', 'settings']);
+  const separators = menu.filter(i => i.separator).map(i => i.separator);
+  assert.ok(separators.includes('Sync & Updates'));
+  assert.ok(separators.includes('Gear & Projects'));
+  assert.ok(separators.includes('Diagnostics & Secrets'));
+  assert.ok(separators.includes('Settings'));
+  const menuValues = menu.filter(i => !i.separator && i.value !== 'quit').map(i => i.value);
+  for (const required of ['sync', 'update', 'diff', 'browse', 'projects', 'mcp', 'doctor', 'env', 'ai-tools', 'onboard', 'completion', 'self-update']) {
+    assert.ok(menuValues.includes(required), `missing dashboard item: ${required}`);
+  }
 });
 
 test('upstream updates surface in status, TUI dashboard, and pull cleanly via agear sync --with-updates', async t => {
@@ -177,12 +183,12 @@ test('skill named "prototype" updates and syncs cleanly end-to-end while dashboa
   await runCli(['add', upBare, '--subpath', 'skills/engineering/prototype']);
   await runCli(['sync']);
 
-  // Single skill uses singular Browse badge ("1 skill").
+  // Single skill uses global scope badge ("1 global").
   const oneSkillDash = buildDashboardState();
   assert.equal(oneSkillDash.counts.totalSkills, 1);
   assert.equal(oneSkillDash.counts.syncedSkills, 1);
   const oneSkillMenu = buildDashboardMenuItems(oneSkillDash);
-  assert.equal(oneSkillMenu.find(i => i.value === 'browse')?.badge, '1 skill');
+  assert.equal(oneSkillMenu.find(i => i.value === 'browse')?.badge, '1 global');
 
   // Add second upstream skill (separate repo so updating prototype yields exactly 1 update) and built-in agear skill.
   await runCli(['add', upOtherBare, '--subpath', 'skills/engineering/other-skill']);
@@ -221,7 +227,7 @@ test('skill named "prototype" updates and syncs cleanly end-to-end while dashboa
   const oneMenu = buildDashboardMenuItems(oneUpdateDash);
   assert.equal(oneRec.badge, '1 update');
   assert.equal(oneMenu.find(i => i.value === 'sync')?.badge, '1 update');
-  assert.equal(oneMenu.find(i => i.value === 'browse')?.badge, '3 skills');
+  assert.equal(oneMenu.find(i => i.value === 'browse')?.badge, '3 global');
   assert.doesNotMatch(JSON.stringify(oneMenu), /1 updates/);
 
   // Push v2 for other-skill too -> dashboard shows plural "2 updates".

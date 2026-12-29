@@ -400,12 +400,25 @@ test('manual edit is blocked for conflict markers and plaintext secrets without 
   const conflictedFile = join(repoB, 'skills', 'edit-me', 'SKILL.md');
   assert.match(readFileSync(conflictedFile, 'utf8'), /<<<<<<< /);
 
-  // 1. No $VISUAL / $EDITOR configured: friendly notice, no crash.
-  process.env.VISUAL = '';
-  process.env.EDITOR = '';
-  const noticeIO = createScriptedTuiIO(['enter', 'E', 'escape', 'escape']);
-  await runCliResult(['resolve'], { tuiIO: noticeIO });
-  assertFrameText(noticeIO.frames, /No \$VISUAL or \$EDITOR configured/, 'missing editor should show a friendly notice');
+  // 1. On POSIX, no $VISUAL / $EDITOR and empty PATH: friendly notice, no crash.
+  //    (On Windows, smart editor resolution intentionally falls back to notepad.exe.)
+  if (process.platform !== 'win32') {
+    process.env.VISUAL = '';
+    process.env.EDITOR = '';
+    const prevPath = process.env.PATH;
+    const prevWinPath = process.env.Path;
+    process.env.PATH = '';
+    delete process.env.Path;
+    const noticeIO = createScriptedTuiIO(['enter', 'E', 'escape', 'escape']);
+    try {
+      await runCliResult(['resolve'], { tuiIO: noticeIO });
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      if (prevWinPath !== undefined) process.env.Path = prevWinPath;
+    }
+    assertFrameText(noticeIO.frames, /No editor found on PATH|Editor exited with status/, 'missing editor should show a friendly notice');
+  }
 
   // 2. Editor writes leftover conflict markers: blocked in-page, nothing staged.
   // Also move down to [e] first to confirm hunk-only hint and verify seed file has no comment header.

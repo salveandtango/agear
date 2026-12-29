@@ -42,9 +42,9 @@ export const t = {
 };
 
 export function modeLabel(mode) {
-  if (mode === 'confirm') return 'preview + confirm';
-  if (mode === 'read-only') return 'read-only';
-  if (mode === 'wizard') return 'guided wizard';
+  if (mode === 'confirm') return '[Preview first · confirms before writing]';
+  if (mode === 'read-only') return '[Read-only · no file changes]';
+  if (mode === 'wizard') return '[Preview first · confirms before writing]';
   return '';
 }
 

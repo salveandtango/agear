@@ -1,7 +1,13 @@
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { runDiff } from '../commands/inspect.mjs';
 import { runList } from '../commands/list.mjs';
+import { runProjectMove } from '../commands/project-move.mjs';
 import { runRemove } from '../commands/remove.mjs';
 import { runUpdateSkills } from '../commands/update.mjs';
+import { loadConfig } from '../core/config.mjs';
+import { loadAllowSecretRules, scanBufferForSecrets } from '../core/safety.mjs';
+import { estimateSkillMetadataTokens, parseSkillFrontmatterMeta } from '../core/skill-meta.mjs';
 import {
   icon,
   matchesQuery,
@@ -10,6 +16,8 @@ import {
   truncateVisible as clipVisible,
   visibleLength,
 } from '../core/ui.mjs';
+import { discoverRepoProjects } from '../hosts/projects.mjs';
+import { editTextWithExternalEditor, openTextInDefaultAppAndWait } from './external-edit.mjs';
 import {
   confirmAction,
   divider,
@@ -45,7 +53,15 @@ function itemRemoveArgs(item) {
  * Supports live `/` search, `←/→/Tab` category tabs, `Space`/`a`/`u` multi-mark removal,
  * detail actions, upstream checks, diffs, and unified confirmation.
  */
-export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, initialFilter = 'all', initialQuery = '' }) {
+export async function runSkillBrowser({
+  io,
+  envOpts = {},
+  onMutated = null,
+  initialFilter = 'all',
+  initialQuery = '',
+  editTextFn = editTextWithExternalEditor,
+  openTextFn = openTextInDefaultAppAndWait,
+}) {
   let query = String(initialQuery ?? '');
   let searching = false;
   let searchEnteredFromTop = false;
@@ -124,24 +140,237 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
     return { quit: false };
   }
 
+  function atomicWriteFile(filePath, content) {
+    const tmpPath = join(dirname(filePath), `.agear-tmp-${process.pid}-${Date.now()}`);
+    try {
+      writeFileSync(tmpPath, content, 'utf8');
+      renameSync(tmpPath, filePath);
+    } catch (err) {
+      try { unlinkSync(tmpPath); } catch {}
+      throw err;
+    }
+  }
+
+  function isMoveOk(res) {
+    const dataOk = res?.ok !== undefined
+      ? Boolean(res.ok)
+      : (res?.data?.ok !== undefined ? Boolean(res.data.ok) : true);
+    return dataOk && (res?.exitCode ?? 0) === 0;
+  }
+
+  async function executeMoveWithChecks({ args, moveOpts, confirmTitle, willDo, confirmLabel, successTitle, successBanner }) {
+    const dry = await runProjectMove(args, loadConfig(), { ...moveOpts, dryRun: true, ...envOpts });
+    if (!isMoveOk(dry)) {
+      statusBanner = `${icon.warn()} ${t.warn(`Move blocked (exit ${dry.exitCode ?? 1}) — see details.`)}`;
+      const v = await outputViewer({
+        title: `Cannot ${confirmTitle}`,
+        content: dry.text || 'Move preview reported a conflict or error.',
+        tone: 'warn',
+        backLabel: 'Back to skills',
+        io,
+      });
+      return { quit: v.action === 'quit' };
+    }
+    const ok = await confirmAction({
+      title: confirmTitle,
+      willDo,
+      willNotTouch: ['Remote Git repository until you run `agear sync`'],
+      previewText: dry.text,
+      confirmLabel,
+      cancelLabel: 'Cancel (stay in list)',
+      io,
+    });
+    if (!ok) return { quit: false };
+    const res = await runProjectMove(args, loadConfig(), { ...moveOpts, yes: true, ...envOpts });
+    if (!isMoveOk(res)) {
+      statusBanner = `${icon.warn()} ${t.warn(`Move failed (exit ${res.exitCode ?? 1}) — see details.`)}`;
+      const v = await outputViewer({
+        title: `Move Failed (exit ${res.exitCode ?? 1})`,
+        content: res.text || 'Move did not complete cleanly.',
+        tone: 'warn',
+        backLabel: 'Back to skills',
+        io,
+      });
+      return { quit: v.action === 'quit' };
+    }
+    needsReload = true;
+    if (onMutated) onMutated();
+    statusBanner = `${icon.ok()} ${t.ok(successBanner)}`;
+    const v = await outputViewer({
+      title: successTitle,
+      content: res.text,
+      tone: 'ok',
+      backLabel: 'Back to skills',
+      io,
+    });
+    return { quit: v.action === 'quit' };
+  }
+
+  async function runEditSkillFlow(item, mode = 'editor') {
+    if (!item || (item.kind !== 'skill' && item.kind !== 'project-skill')) {
+      statusBanner = `${icon.warn()} ${t.warn('Direct SKILL.md editing is available for skills and project skills.')}`;
+      return { quit: false };
+    }
+    const cfg = loadConfig();
+    if (cfg.syncMode === 'read-only') {
+      statusBanner = `${icon.warn()} ${t.warn('Cannot edit SKILL.md in read-only mode.')}`;
+      return { quit: false };
+    }
+    const skillMdPath = join(item.path, 'SKILL.md');
+    let originalText = '';
+    try {
+      originalText = readFileSync(skillMdPath, 'utf8');
+    } catch (err) {
+      statusBanner = `${icon.err()} ${t.err(`Cannot read ${item.label}/SKILL.md: ${err.message}`)}`;
+      return { quit: false };
+    }
+    const repoRelPath = item.kind === 'project-skill'
+      ? `projects/${item.project}/skills/${item.id}/SKILL.md`
+      : `skills/${item.id}/SKILL.md`;
+    const allowRules = loadAllowSecretRules(cfg.repoPath);
+    const isAllowed = finding => allowRules.some(entry => (
+      entry && entry.file === finding.file && (!entry.rule || entry.rule === finding.rule)
+    ));
+    const validateSkillMd = (text) => {
+      const rawFindings = scanBufferForSecrets(repoRelPath, Buffer.from(text, 'utf8'));
+      const findings = rawFindings.filter(f => !isAllowed(f));
+      if (findings.length > 0) {
+        const rules = [...new Set(findings.map(f => f.rule).filter(Boolean))].join(', ');
+        throw new Error(`SECRET_DETECTED: ${findings.length} potential secret(s) [${rules || 'secret'}] in ${repoRelPath}.`);
+      }
+      const trimmed = String(text ?? '').replace(/^\uFEFF/u, '');
+      if (trimmed.startsWith('---')) {
+        const hasClose = /^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/u.test(trimmed);
+        if (!hasClose) {
+          throw new Error('Invalid YAML frontmatter: missing closing `---` delimiter.');
+        }
+      }
+    };
+    const editRes = mode === 'open'
+      ? await openTextFn(io, originalText, {
+          title: `Edit ${item.label}/SKILL.md`,
+          validate: validateSkillMd,
+          fileExtension: '.md',
+          env: envOpts.env,
+        })
+      : await editTextFn(io, originalText, {
+          validate: validateSkillMd,
+          fileExtension: '.md',
+          env: envOpts.env,
+        });
+    if (editRes.quit) return { quit: true };
+    if (!editRes.ok) {
+      statusBanner = editRes.kind === 'notice'
+        ? `${icon.warn()} ${t.warn(editRes.message)}`
+        : `${icon.err()} ${t.err(editRes.message)}`;
+      return { quit: false };
+    }
+    if (typeof editRes.text === 'string' && editRes.text !== originalText) {
+      atomicWriteFile(skillMdPath, editRes.text);
+      needsReload = true;
+      if (onMutated) onMutated();
+      const meta = parseSkillFrontmatterMeta(skillMdPath);
+      const nextTokens = estimateSkillMetadataTokens({ id: item.id, name: meta.name, description: meta.description });
+      statusBanner = `${icon.ok()} ${t.ok(`Saved ${item.label}/SKILL.md (~${nextTokens} tokens)`)}`;
+    } else {
+      statusBanner = `${t.muted(`No changes in ${item.label}/SKILL.md.`)}`;
+    }
+    return { quit: false };
+  }
+
+  async function runMoveSkillFlow(item) {
+    if (!item || (item.kind !== 'skill' && item.kind !== 'project-skill')) {
+      statusBanner = `${icon.warn()} ${t.warn('Move is available for global skills and project skills.')}`;
+      return { quit: false };
+    }
+    const cfg = loadConfig();
+    if (cfg.syncMode === 'read-only') {
+      statusBanner = `${icon.warn()} ${t.warn('Cannot move skills in read-only mode.')}`;
+      return { quit: false };
+    }
+    if (item.kind === 'project-skill') {
+      return executeMoveWithChecks({
+        args: [item.project, item.id],
+        moveOpts: { toGlobal: true },
+        confirmTitle: `Move ${item.label} → global`,
+        willDo: [
+          `Move skill/${item.id} from project/${item.project} to global skills/`,
+          'Migrate upstreams.json, env-profiles.json, and local projections',
+        ],
+        confirmLabel: 'Move to global',
+        successTitle: `Moved ${item.id} → global`,
+        successBanner: `Moved ${item.id} → global`,
+      });
+    }
+
+    const projects = [...new Set([
+      ...discoverRepoProjects(cfg.repoPath).map(p => p.name),
+      ...Object.keys(cfg.projects ?? {}),
+    ])].sort();
+    if (!projects.length) {
+      statusBanner = `${icon.warn()} ${t.warn('No projects configured yet. Add a project under Projects first.')}`;
+      return { quit: false };
+    }
+    const projPick = await selectMenu({
+      headerLines: [
+        `  ${t.heading(`Move ${item.label} to Project`)}`,
+        `  ${t.muted('Select the target project folder (previews before moving).')}`,
+      ],
+      items: [
+        ...projects.map(p => ({
+          value: p,
+          label: p,
+          mode: 'confirm',
+          description: `Move skill/${item.id} into projects/${p}/skills/${item.id}.`,
+        })),
+        { value: '__back__', label: 'Cancel', mode: 'read-only', pinned: true },
+      ],
+      footerHint: '↑/↓ Move · Enter Preview · Esc Cancel',
+      io,
+    });
+    if (projPick.type === 'quit') return { quit: true };
+    if (projPick.type !== 'select' || projPick.value === '__back__') return { quit: false };
+
+    const targetProject = projPick.value;
+    return executeMoveWithChecks({
+      args: [targetProject, item.id],
+      moveOpts: {},
+      confirmTitle: `Move ${item.label} → project/${targetProject}`,
+      willDo: [
+        `Move skill/${item.id} from global skills/ into projects/${targetProject}/skills/${item.id}`,
+        'Migrate upstreams.json, env-profiles.json, and local projections',
+      ],
+      confirmLabel: `Move to ${targetProject}`,
+      successTitle: `Moved ${item.id} → project/${targetProject}`,
+      successBanner: `Moved ${item.id} → project/${targetProject}`,
+    });
+  }
+
   while (true) {
     const mode = FILTER_MODES[filterIdx];
     if (needsReload) {
       const listed = runList([], {});
       allItems = [
-        ...(listed.skills ?? []).map(s => ({
-          kind: 'skill',
-          id: s.id,
-          label: `skill/${s.id}`,
-          status: s.status,
-          upstream: s.upstream ? stripControlChars(s.upstream) : null,
-          description: stripControlChars(s.description),
-          path: s.path,
-        })),
+        ...(listed.skills ?? []).map(s => {
+          const meta = parseSkillFrontmatterMeta(join(s.path, 'SKILL.md'));
+          return {
+            kind: 'skill',
+            id: s.id,
+            scope: 'global',
+            tokens: estimateSkillMetadataTokens({ id: s.id, name: meta.name, description: meta.description }),
+            label: `skill/${s.id}`,
+            status: s.status,
+            upstream: s.upstream ? stripControlChars(s.upstream) : null,
+            description: stripControlChars(s.description),
+            path: s.path,
+          };
+        }),
         ...(listed.extensions ?? []).map(e => ({
           kind: 'extension',
           host: e.host,
           id: e.id,
+          scope: `ext:${e.host}`,
+          tokens: null,
           version: e.version,
           label: `extension/${e.host}/${e.id}`,
           status: e.status,
@@ -149,16 +378,21 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
           description: stripControlChars(e.description || ''),
           path: e.path,
         })),
-        ...(listed.projectSkills ?? []).map(ps => ({
-          kind: 'project-skill',
-          project: ps.project,
-          id: ps.id,
-          label: `project/${ps.project}/${ps.id}`,
-          status: ps.status,
-          upstream: ps.upstream ? stripControlChars(ps.upstream) : null,
-          description: stripControlChars(ps.description || ''),
-          path: ps.path,
-        })),
+        ...(listed.projectSkills ?? []).map(ps => {
+          const meta = parseSkillFrontmatterMeta(join(ps.path, 'SKILL.md'));
+          return {
+            kind: 'project-skill',
+            project: ps.project,
+            id: ps.id,
+            scope: ps.project,
+            tokens: estimateSkillMetadataTokens({ id: ps.id, name: meta.name, description: meta.description }),
+            label: `project/${ps.project}/${ps.id}`,
+            status: ps.status,
+            upstream: ps.upstream ? stripControlChars(ps.upstream) : null,
+            description: stripControlChars(ps.description || ''),
+            path: ps.path,
+          };
+        }),
       ];
       needsReload = false;
     }
@@ -221,7 +455,10 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
             ? t.focus(padVisible(fittedName, nameWidth))
             : padVisible(fittedName, nameWidth);
         const statusStyled = padVisible(isMarked ? t.muted('marked') : statusBadge(it.status), statusWidth);
-        const source = t.muted(it.upstream || 'local');
+        const metaSummary = it.tokens !== null
+          ? `${it.scope} · ~${it.tokens}t`
+          : it.scope;
+        const source = t.muted(`${metaSummary} · ${it.upstream || 'local'}`);
         let row = `  ${pointer} ${markPrefix}${nameStyled}   ${statusStyled}   ${source}`;
         if (visibleLength(row) > maxWidth) row = clipVisible(row, maxWidth);
         rows.push(row);
@@ -234,7 +471,7 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
       ? [
           marked.has(current.label)
             ? `${t.muted(current.label)}  ${t.muted('marked for removal (press Space to unmark)')}`
-            : `${t.heading(current.label)}  ${statusBadge(current.status)}`,
+            : `${t.heading(current.label)}  ${statusBadge(current.status)}${current.tokens !== null ? `  ${t.muted(`(${current.scope} · ~${current.tokens} tokens)`)}` : `  ${t.muted(`(${current.scope})`)}`}`,
           ...(current.description ? [t.muted(current.description)] : []),
           `${t.muted('Source')} ${current.upstream || 'local'}  ${t.muted('·')}  ${t.muted('Path')} ${t.muted(current.path)}`,
         ]
@@ -259,16 +496,24 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
 
     const footerHint = searching
       ? 'Type to filter · ↓/Enter Focus list · Tab Category · Backspace Delete · Esc Leave search'
-      : [
-          '↑/↓ Move',
-          '←/→/Tab Category',
-          'Space Mark',
-          'a All',
-          ...(marked.size > 0 ? ['u Unmark'] : []),
-          marked.size > 0 ? `Enter Delete ${marked.size} marked` : 'Enter Actions',
-          '/ Search',
-          'Esc Back',
-        ].join(' · ');
+      : marked.size > 0
+        ? [
+            '↑/↓ Move',
+            'Space Mark',
+            'a All',
+            'u Unmark',
+            `Enter Delete ${marked.size} marked`,
+            'Esc Back',
+          ].join(' · ')
+        : [
+            '↑/↓ Move',
+            'e Edit',
+            'o Open',
+            'm Move',
+            'Enter Actions',
+            '/ Search',
+            'Esc Back',
+          ].join(' · ');
 
     const clippedDetails = (io.rows <= 15 ? detailLines.slice(0, 2) : detailLines)
       .map(l => `  ${visibleLength(l) > maxWidth ? clipVisible(l, maxWidth) : l}`);
@@ -408,6 +653,21 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
       marked.clear();
       continue;
     }
+    if (key.name === 'char' && key.char === 'e' && current) {
+      const res = await runEditSkillFlow(current, 'editor');
+      if (res.quit) return { quit: true };
+      continue;
+    }
+    if (key.name === 'char' && key.char === 'o' && current) {
+      const res = await runEditSkillFlow(current, 'open');
+      if (res.quit) return { quit: true };
+      continue;
+    }
+    if (key.name === 'char' && key.char === 'm' && current) {
+      const res = await runMoveSkillFlow(current);
+      if (res.quit) return { quit: true };
+      continue;
+    }
     if (key.name === 'enter') {
       if (marked.size > 0) {
         statusBanner = '';
@@ -424,6 +684,28 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
     if (openCurrentActions && current) {
       statusBanner = '';
       const actions = [
+        ...(current.kind === 'skill' || current.kind === 'project-skill' ? [
+          {
+            value: 'edit',
+            label: '[e] Edit SKILL.md (external editor)',
+            mode: 'confirm',
+            description: 'Open SKILL.md in $VISUAL/$EDITOR or smart fallback; validates frontmatter & secrets on return.',
+          },
+          {
+            value: 'open',
+            label: '[o] Open SKILL.md (default app)',
+            mode: 'confirm',
+            description: 'Open SKILL.md in your OS default app, wait for save, and re-validate on Enter.',
+          },
+          {
+            value: 'move',
+            label: current.kind === 'skill'
+              ? '[m] Move to project scope'
+              : `[m] Move to global scope (from ${current.project})`,
+            mode: 'confirm',
+            description: 'Preview and move this skill between global and project scope (migrates metadata & links).',
+          },
+        ] : []),
         {
           value: 'diff',
           label: 'View diff for this item',
@@ -470,7 +752,16 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
       if (pick.type === 'quit') return { quit: true };
       if (pick.type !== 'select' || pick.value === 'back') continue;
 
-      if (pick.value === 'diff') {
+      if (pick.value === 'edit') {
+        const res = await runEditSkillFlow(current, 'editor');
+        if (res.quit) return { quit: true };
+      } else if (pick.value === 'open') {
+        const res = await runEditSkillFlow(current, 'open');
+        if (res.quit) return { quit: true };
+      } else if (pick.value === 'move') {
+        const res = await runMoveSkillFlow(current);
+        if (res.quit) return { quit: true };
+      } else if (pick.value === 'diff') {
         const diffFilter = current.kind === 'project-skill'
           ? `${current.project}/${current.id}`
           : current.id;
