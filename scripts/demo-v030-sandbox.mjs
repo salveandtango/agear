@@ -27,7 +27,7 @@ function git(args, cwd, env) {
     encoding: 'utf8',
   });
   if (res.status !== 0) {
-    throw new Error(`git ${args.join(' ')} failed: ${res.stderr || res.stdout}`);
+    throw new Error(`git ${args.join(' ')} failed: ${res.error?.message || res.stderr || res.stdout || `exit ${res.status}`}`);
   }
   return res.stdout.trim();
 }
@@ -70,7 +70,11 @@ function makeSandboxEnv(root, { withMockAi = false } = {}) {
     }
     const mockBinDir = join(root, 'mock-bin');
     installMockAiCli(mockBinDir);
-    env.PATH = `${mockBinDir}${delimiter}${env.PATH || ''}`;
+    const existingPath = env.PATH ?? env.Path ?? Object.entries(env).find(([k]) => k.toLowerCase() === 'path')?.[1] ?? '';
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === 'path') delete env[key];
+    }
+    env.PATH = `${mockBinDir}${delimiter}${existingPath}`;
     env.CLAUDECODE = '1';
   }
 
