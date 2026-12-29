@@ -30,14 +30,14 @@ test('package.json and LICENSE satisfy public MIT npmjs release metadata', () =>
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.engines?.node, '>=20.0.0');
-  assert.equal(pkg.repository?.url, 'https://github.com/salveandtango/agear.git');
+  assert.equal(pkg.repository?.url, 'git+https://github.com/salveandtango/agear.git');
   assert.equal(pkg.homepage, 'https://agear.cc');
   assert.equal(pkg.bugs?.url, 'https://github.com/salveandtango/agear/issues');
   assert.equal(typeof pkg.description, 'string');
   assert.ok(pkg.description.length > 10);
   assert.match(pkg.description, /Agent Skills/i);
   assert.deepEqual(pkg.bin, {
-    agear: './bin/agear.mjs',
+    agear: 'bin/agear.mjs',
   });
   assert.ok(Array.isArray(pkg.keywords));
   for (const kw of ['ai', 'agent', 'skills', 'sync', 'dotfiles', 'claude-code', 'codex', 'opencode', 'omp', 'cli']) {

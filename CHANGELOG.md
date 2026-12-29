@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+## [0.2.1] - 2026-12-29
+
 ### Performance
 
-- **CLI & TUI latency, Git subprocess dedup & cache optimization**: added `--version`/`-v` fast path in `bin/agear.mjs`, lazy-loaded command/TUI modules in `src/cli.mjs`, removed unconditional upfront `git --version` checks, added memoized `getGitVersion` and `AsyncLocalStorage`-scoped `runWithGitCache` (auto-invalidated on mutating git commands), eliminated redundant `ls-remote` + `fetch` double round-trip in `doctor` and duplicate `remote get-url` / `remoteRefExists` calls across `status`/`doctor`/`sync`, shared `directoryHash` and repo discovery caches in `doctor`, overlapped `fetchRemoteAsync` concurrently with local scans in `status` and `runDoctorAsync`, and cached `runSkillBrowser` listings plus unmutated `runTui` dashboard state.
+- **CLI & TUI latency, Git subprocess dedup & cache optimization** (#46):
+  - Fast-path `--version`/`-v` in `bin/agear.mjs` and on-demand dynamic `import()` for CLI commands & TUI modules in `src/cli.mjs`;
+  - Gate upfront `git --version` spawn to Git-requiring cold paths with memoized `getGitVersion` (including Windows `Path` case handling);
+  - Per-command `AsyncLocalStorage` `runWithGitCache` with safe full invalidation on Git mutations and fresh-scope isolation for TUI refreshes;
+  - Shared `directoryHash` & discovery caching plus true overlapping async `fetch` in `doctor` and `status` (eliminating duplicate `ls-remote` + `fetch`);
+  - Cached TUI skill browser & dashboard state across read-only navigation (14.3× faster TUI browser navigation, 40–56% faster `doctor`, 36–66% faster CLI commands).
 
 
 ## [0.2.0] - 2026-12-26

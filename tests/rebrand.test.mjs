@@ -58,7 +58,7 @@ test('package.json and bin/agear.mjs expose only agear CLI without legacy alias'
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.name, '@salveandtango/agear');
   assert.deepEqual(pkg.bin, {
-    agear: './bin/agear.mjs',
+    agear: 'bin/agear.mjs',
   });
 
   const binPath = join(ROOT, 'bin', 'agear.mjs');
