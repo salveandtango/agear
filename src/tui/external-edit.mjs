@@ -297,7 +297,9 @@ export function buildDefaultAppOpenInvocation(filePath, {
     throw new TypeError('File path is required to open in default app.');
   }
   assertNoCmdControlChars(target, 'File path');
-  const absPath = platform === 'win32' ? target : resolve(target);
+  const absPath = platform === 'win32'
+    ? target
+    : (target.startsWith('/') ? target : resolve(target));
   if (platform === 'darwin') {
     return { command: 'open', args: [absPath], options: { shell: false } };
   }

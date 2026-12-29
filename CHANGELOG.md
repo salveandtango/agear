@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **TUI v0.3.0 PR-1: First-Run Home, 4-group dashboard, Browse/MCP upgrades & smart external editor** (#47):
+  - Zero-write uninitialized First-Run Home reusing `doctor`'s local skill inventory, duplicate detection, and token estimation with explicit reassurance and two primary actions (read-only diagnostics and guided setup);
+  - Categorized 4-group dashboard (`Sync & Updates`, `Gear & Projects`, `Diagnostics & Secrets`, `Settings`) with contextual safety labels, conditional `Attention` entry routing conflicts directly to the interactive resolver, and `?` shortcuts overlay;
+  - Skills Browser displays scope and estimated tokens with `[e]` edit `SKILL.md`, `[o]` open in default app + wait & re-check, and `[m]` Global ↔ Project move; added `MCP Server Templates` TUI screen;
+  - Shared `src/tui/external-edit.mjs` with zero-config smart editor resolution (`$VISUAL`/`$EDITOR` → `code`/`cursor`/`zed --wait` → POSIX `nano`/`vim` / Windows `notepad.exe`), shell-free OS default-app open, and `SECRET_DETECTED` sync recovery loop.
+
 
 ## [0.2.1] - 2026-12-29
 
