@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { accessSync, constants as fsConstants, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, join, resolve, win32 as win32Path } from 'node:path';
 import { getPathEnvValue, getPathextList } from '../core/exec.mjs';
 import { icon } from '../core/ui.mjs';
 import { divider } from './terminal.mjs';
@@ -285,6 +285,26 @@ export function resolveEditorInvocation(editorRaw, filePath, {
   return { command: resolvedCommand, args: [...parts.slice(1), filePath], windowsVerbatimArguments: false };
 }
 
+function quoteAlwaysForCmd(token) {
+  const value = String(token ?? '');
+  let quoted = '"';
+  let backslashes = 0;
+  for (const char of value) {
+    if (char === '\\') {
+      backslashes += 1;
+      continue;
+    }
+    if (char === '"') {
+      quoted += `${'\\'.repeat(backslashes * 2)}""`;
+    } else {
+      quoted += `${'\\'.repeat(backslashes)}${char}`;
+    }
+    backslashes = 0;
+  }
+  quoted += `${'\\'.repeat(backslashes * 2)}"`;
+  return quoted.replace(/%/gu, '%%cd:~,%');
+}
+
 /**
  * Build a safe, shell-free OS default-app open invocation (`shell: false`).
  */
@@ -297,20 +317,19 @@ export function buildDefaultAppOpenInvocation(filePath, {
     throw new TypeError('File path is required to open in default app.');
   }
   assertNoCmdControlChars(target, 'File path');
-  const absPath = platform === 'win32'
-    ? target
-    : (target.startsWith('/') ? target : resolve(target));
-  if (platform === 'darwin') {
-    return { command: 'open', args: [absPath], options: { shell: false } };
-  }
   if (platform === 'win32') {
+    const absWinPath = win32Path.resolve(target);
     const comspec = env?.ComSpec || env?.COMSPEC || env?.comspec || 'cmd.exe';
-    const quoted = quoteCmdArgument(absPath);
+    const quoted = quoteAlwaysForCmd(absWinPath);
     return {
       command: comspec,
       args: ['/d', '/v:off', '/s', '/c', `"start "" ${quoted}"`],
       options: { shell: false, windowsVerbatimArguments: true },
     };
+  }
+  const absPath = target.startsWith('/') ? target : resolve(target);
+  if (platform === 'darwin') {
+    return { command: 'open', args: [absPath], options: { shell: false } };
   }
   return { command: 'xdg-open', args: [absPath], options: { shell: false } };
 }
@@ -387,11 +406,14 @@ function launchEditorOnPath(io, filePath, {
       };
     }
     if (result?.status !== 0) {
+      const reason = result?.status === null && result?.signal
+        ? `signal ${result.signal}`
+        : `status ${result?.status ?? 'unknown'}`;
       return {
         ok: false,
         kind: 'notice',
         editor: resolved.command,
-        message: `Editor exited with status ${result?.status ?? 'unknown'}; changes were not applied.`,
+        message: `Editor exited with ${reason}; changes were not applied.`,
       };
     }
     return { ok: true, editor: resolved.command, source: resolved.source };
@@ -544,12 +566,28 @@ export async function openFileInDefaultAppAndWait(io, filePath, {
 
   try {
     if (spawnFn) {
-      spawnFn(invocation.command, invocation.args, {
+      const maybeChild = spawnFn(invocation.command, invocation.args, {
         ...invocation.options,
         env: effectiveEnv,
         detached: true,
         stdio: 'ignore',
       });
+      if (maybeChild && typeof maybeChild.once === 'function') {
+        await new Promise((res, rej) => {
+          let settled = false;
+          maybeChild.once('spawn', () => {
+            if (settled) return;
+            settled = true;
+            res();
+          });
+          maybeChild.once('error', (err) => {
+            if (settled) return;
+            settled = true;
+            rej(err);
+          });
+        });
+        if (typeof maybeChild.unref === 'function') maybeChild.unref();
+      }
     } else {
       const child = spawn(invocation.command, invocation.args, {
         ...invocation.options,
@@ -557,7 +595,19 @@ export async function openFileInDefaultAppAndWait(io, filePath, {
         detached: true,
         stdio: 'ignore',
       });
-      child.on('error', () => {});
+      await new Promise((res, rej) => {
+        let settled = false;
+        child.once('spawn', () => {
+          if (settled) return;
+          settled = true;
+          res();
+        });
+        child.once('error', (err) => {
+          if (settled) return;
+          settled = true;
+          rej(err);
+        });
+      });
       child.unref();
     }
   } catch (err) {

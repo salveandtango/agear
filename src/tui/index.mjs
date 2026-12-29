@@ -28,9 +28,9 @@ import {
   loadAllEnvProfiles,
   planEnvProfileRemoval,
 } from '../core/env.mjs';
-import { formatSecretFindings, loadAllowSecretRules, scanFilesForSecrets } from '../core/safety.mjs';
+import { formatSecretFindings, loadAllowSecretRules, scanMappedFilesForSecrets } from '../core/safety.mjs';
 import { formatInlineOrBulletList, icon } from '../core/ui.mjs';
-import { checkForStartupUpdate, getCachedUpdate, readUpdateCheckCache } from '../core/update-check.mjs';
+import { checkForStartupUpdate, getCachedUpdate, readUpdateCheckCache, shouldSkipUpdateCheck } from '../core/update-check.mjs';
 import { auditLocalSkills } from '../hosts/skills.mjs';
 import { runSkillBrowser } from './browser.mjs';
 import { runConflictResolver } from './conflict-flow.mjs';
@@ -117,8 +117,10 @@ export async function runSecretRecoveryLoop({
     if (!flaggedFiles.length) {
       return { resolved: true, quit: false };
     }
-    const targetRel = flaggedFiles[0];
-    const targetAbs = join(repoPath, targetRel);
+    const primaryFinding = currentFindings[0];
+    const targetRel = primaryFinding.file;
+    const targetAbs = primaryFinding.path || join(repoPath, targetRel);
+    const hasSensitiveFilename = currentFindings.some(f => f.rule === 'sensitive-filename');
     const rules = [...new Set(currentFindings.map(f => f.rule).filter(Boolean))];
     const findingSummary = String(formatSecretFindings(currentFindings, { repoDir: repoPath }) || '')
       .split(/\r?\n/u)
@@ -128,23 +130,69 @@ export async function runSecretRecoveryLoop({
     const headerLines = [
       `  ${icon.err()} ${t.heading('Sync Blocked — Secret Detected')}`,
       `  ${t.muted(`Rule(s): ${rules.join(', ') || 'secret'} · Flagged file(s): ${flaggedFiles.length}`)}`,
+      ...(hasSensitiveFilename
+        ? [`  ${t.warn('!')} ${t.warn('Sensitive filename detected (e.g. .env, id_rsa) — editing contents cannot clear it; rename or remove the file.')}`]
+        : []),
       '',
       ...findingSummary.map(line => `  ${t.warn(line)}`),
     ];
     const items = buildSecretRecoveryItems(flaggedFiles, { extraActions: extraSecretActions });
+    const hotkeys = { e: 'edit', o: 'open' };
+    for (const extra of (Array.isArray(extraSecretActions) ? extraSecretActions : [])) {
+      if (extra?.hotkey && extra?.value) {
+        const hk = String(extra.hotkey).toLowerCase();
+        if (!Object.prototype.hasOwnProperty.call(hotkeys, hk)) hotkeys[hk] = extra.value;
+      }
+    }
     const pick = await selectMenu({
       headerLines,
       items,
       statusBanner,
       footerHint: '↑/↓ Move · Enter Select · e Edit · o Open · Esc Cancel',
-      hotkeys: { e: 'edit', o: 'open' },
+      hotkeys,
       io,
     });
     statusBanner = '';
     if (pick.type === 'quit') return { resolved: false, quit: true };
     if (pick.type === 'cancel' || pick.value === 'cancel') return { resolved: false, quit: false };
 
+    if (typeof pick.item?.onSelect === 'function') {
+      const outcome = await pick.item.onSelect({
+        scope: 'secret-block',
+        findings: currentFindings,
+        flaggedFiles,
+        targetRel,
+        targetAbs,
+        repoPath,
+        io,
+        envOpts,
+      });
+      if (outcome?.quit || outcome?.status === 'quit') return { resolved: false, quit: true };
+      if (outcome?.status === 'cancelled') return { resolved: false, quit: false };
+      if (outcome?.status === 'resolved') {
+        const allowRules = loadAllowSecretRules(repoPath);
+        const dedupEntries = [...new Map(
+          currentFindings.map(f => [f.file, { fullPath: f.path || join(repoPath, f.file), relativePath: f.file }]),
+        ).values()];
+        const rescanned = scanMappedFilesForSecrets(dedupEntries, allowRules);
+        if (rescanned.length === 0) return { resolved: true, quit: false };
+        currentFindings = rescanned;
+        statusBanner = `${icon.warn()} ${t.warn(`${rescanned.length} secret finding(s) still remain — resolve again.`)}`;
+        continue;
+      }
+      if (outcome?.message) {
+        statusBanner = outcome.kind === 'error'
+          ? `${icon.err()} ${t.err(outcome.message)}`
+          : `${icon.warn()} ${t.warn(outcome.message)}`;
+      }
+      continue;
+    }
+
     if (pick.value === 'edit' || pick.value === 'open') {
+      if (hasSensitiveFilename && primaryFinding.rule === 'sensitive-filename') {
+        statusBanner = `${icon.warn()} ${t.warn(`Cannot clear sensitive filename "${targetRel}" by editing contents — rename or remove ${targetAbs}.`)}`;
+        continue;
+      }
       const editRes = pick.value === 'open'
         ? await openFn(io, targetAbs, { title: `Secret Recovery · ${targetRel}`, env: envOpts.env })
         : await editFn(io, targetAbs, { env: envOpts.env });
@@ -156,7 +204,10 @@ export async function runSecretRecoveryLoop({
         continue;
       }
       const allowRules = loadAllowSecretRules(repoPath);
-      const rescanned = scanFilesForSecrets(repoPath, flaggedFiles, allowRules);
+      const dedupEntries = [...new Map(
+        currentFindings.map(f => [f.file, { fullPath: f.path || join(repoPath, f.file), relativePath: f.file }]),
+      ).values()];
+      const rescanned = scanMappedFilesForSecrets(dedupEntries, allowRules);
       if (rescanned.length === 0) {
         return { resolved: true, quit: false };
       }
@@ -196,32 +247,43 @@ export async function runTui(opts = {}) {
 
   const viewerCols = Math.max(24, Math.min((io?.columns || 80) - 4, 140));
   let pendingSubAction = null;
-  let returnToSettings = false;
-  let settingsCursor = 0;
+  let pendingEnvQuery = '';
   let cachedState = null;
+  let startupUpdate = null;
   const updateEnv = opts.env ?? process.env;
   const updateCurrentVersion = opts.updateCheck?.currentVersion ?? pkg.version;
-  const startupUpdate = checkForStartupUpdate({
-    argv: ['tui'],
-    mode: 'tui',
-    currentVersion: updateCurrentVersion,
-    env: updateEnv,
-    stderr: opts.stderr ?? process.stderr,
-    ...(opts.updateCheck ?? {}),
-  });
   try {
     while (true) {
       const state = cachedState ?? buildDashboardState(envOpts);
       cachedState = state;
+      // Strict zero-write invariant: never spawn startup update check until initialized.
+      if (state.initialized && startupUpdate === null) {
+        startupUpdate = checkForStartupUpdate({
+          argv: ['tui'],
+          mode: 'tui',
+          currentVersion: updateCurrentVersion,
+          env: updateEnv,
+          stderr: opts.stderr ?? process.stderr,
+          ...(opts.updateCheck ?? {}),
+        });
+      }
       let action;
-      let enteredFromSettings = false;
+      const enteredFromSettings = false;
       if (pendingSubAction) {
         action = pendingSubAction;
         pendingSubAction = null;
-        enteredFromSettings = action !== 'settings' && returnToSettings;
-        if (action === 'settings') returnToSettings = false;
       } else {
-        const updateInfo = startupUpdate.skipped
+        const skipUpdate = opts.updateCheck?.skip
+          || (startupUpdate
+            ? startupUpdate.skipped
+            : shouldSkipUpdateCheck({
+              argv: ['tui'],
+              mode: 'tui',
+              env: updateEnv,
+              stderr: opts.stderr ?? process.stderr,
+              ...(opts.updateCheck ?? {}),
+            }).skip);
+        const updateInfo = skipUpdate
           ? null
           : getCachedUpdate(
             readUpdateCheckCache({ cacheFile: opts.updateCheck?.cacheFile, env: updateEnv }),
@@ -282,6 +344,7 @@ export async function runTui(opts = {}) {
             io,
             envOpts,
             syncDeps: opts.syncDeps,
+            extraConflictActions: opts.extraConflictActions,
             backLabel: 'Back to dashboard',
           });
           if (flow.action === 'quit') return { text: '' };
@@ -395,6 +458,7 @@ export async function runTui(opts = {}) {
                 io,
                 envOpts,
                 syncDeps: opts.syncDeps,
+                extraConflictActions: opts.extraConflictActions,
                 backLabel: 'Back to dashboard',
               });
               if (flow.action === 'quit') return { text: '' };
@@ -758,6 +822,7 @@ export async function runTui(opts = {}) {
           });
           if (res.quit) return { text: '' };
           if (res.navigateTo === 'env') {
+            pendingEnvQuery = res.profile ? String(res.profile) : '';
             pendingSubAction = 'env';
           }
           continue;
@@ -905,7 +970,8 @@ export async function runTui(opts = {}) {
 
         if (action === 'env') {
           cachedState = null;
-          let envQuery = '';
+          let envQuery = pendingEnvQuery;
+          pendingEnvQuery = '';
           let markedValues = [];
           let statusBanner = '';
           while (true) {
@@ -1222,157 +1288,6 @@ export async function runTui(opts = {}) {
             }
           }
           if (enteredFromSettings) pendingSubAction = 'settings';
-          continue;
-        }
-
-        if (action === 'settings') {
-          cachedState = null;
-          while (true) {
-            const freshState = buildDashboardState(envOpts);
-            const activeTools = inferSelectedAiTools(freshState.cfg);
-            const unenabledCount = freshState.onboarding.unenabledTargets.length;
-            const missingEnvCount = freshState.onboarding.missingEnvProfiles.length;
-            const staleEnvCount = freshState.counts.danglingEnvProfiles ?? 0;
-            const aiToolsBadge = unenabledCount > 0
-              ? `${activeTools.length} active · ${unenabledCount} unenabled`
-              : (activeTools.length ? activeTools.join(', ') : 'auto');
-            const envBadgeParts = [
-              ...(missingEnvCount ? [`${missingEnvCount} missing`] : []),
-              ...(staleEnvCount ? [`${staleEnvCount} removed`] : []),
-            ];
-            const pick = await selectMenu({
-              headerLines: [
-                `  ${t.heading('Settings & Tools')}`,
-                `  ${t.muted('Configure your AI tools, manage secrets, batch-remove items, or run diagnostics.')}`,
-              ],
-              initialIndex: settingsCursor,
-              items: [
-                {
-                  value: 'ai-tools',
-                  label: 'AI tools',
-                  badge: aiToolsBadge,
-                  badgeTone: unenabledCount ? 'warn' : 'muted',
-                  mode: 'confirm',
-                  description: unenabledCount > 0
-                    ? `Detected tools not enabled yet: ${freshState.onboarding.unenabledTargets.map(u => u.alias).join(', ')}. Select to update your AI tools.`
-                    : 'Pick which AI tools you use once (Claude Code, Codex, OpenCode, Cursor, OMP...); agear derives dirs & hosts.',
-                },
-                {
-                  value: 'env',
-                  label: 'Local secrets (env)',
-                  ...(envBadgeParts.length
-                    ? { badge: envBadgeParts.join(' · '), badgeTone: 'warn' }
-                    : {}),
-                  mode: 'confirm',
-                  description: 'Search & mark profiles with Space (a for all) to remove/clean up, or configure masked local secrets.',
-                },
-                {
-                  value: 'remove',
-                  label: 'Batch remove skills / extensions',
-                  mode: 'confirm',
-                  description: 'Live search, mark items with Space (a for all), and delete in two Enters.',
-                },
-                {
-                  value: 'update',
-                  label: 'Check upstream updates',
-                  ...(freshState.counts.upstreamUpdates
-                    ? { badge: `${freshState.counts.upstreamUpdates} ${freshState.counts.upstreamUpdates === 1 ? 'update' : 'updates'}`, badgeTone: 'warn' }
-                    : {}),
-                  mode: 'read-only',
-                  description: 'Check tracked GitHub skill repos for newer commits and pull updates.',
-                },
-                {
-                  value: 'diff',
-                  label: 'View pending diffs',
-                  mode: 'read-only',
-                  description: 'Inspect colored diffs of uncommitted workspace and bound-project changes.',
-                },
-                {
-                  value: 'doctor',
-                  label: 'Health check (doctor)',
-                  ...(freshState.totalConflicts
-                    ? { badge: `${freshState.totalConflicts} ${freshState.totalConflicts === 1 ? 'conflict' : 'conflicts'}`, badgeTone: 'err' }
-                    : {}),
-                  mode: 'read-only',
-                  description: 'Inspect runtime, Git/gh auth, AI tools, projects, and secrets.',
-                },
-                {
-                  value: 'onboard',
-                  label: 'Setup wizard (onboard)',
-                  mode: 'wizard',
-                  description: 'Re-run 2-step setup for Git remote, GitHub auth, and AI tools.',
-                },
-                {
-                  value: 'self-update',
-                  label: 'Check CLI update',
-                  mode: 'read-only',
-                  description: 'Check if a newer agear CLI version is available.',
-                },
-                {
-                  value: '__back__',
-                  label: 'Back to dashboard',
-                  mode: 'read-only',
-                  description: 'Return to the main dashboard.',
-                  pinned: true,
-                },
-              ],
-              footerHint: '↑/↓ Move · Enter Select · Esc Back',
-              io,
-            });
-            if (typeof pick.index === 'number' && pick.index >= 0) {
-              settingsCursor = pick.index;
-            }
-            if (pick.type === 'quit') return { text: '' };
-            if (pick.type !== 'select' || pick.value === '__back__') break;
-
-            if (pick.value === 'ai-tools') {
-              const catalog = knownAiTools();
-              const current = new Set(inferSelectedAiTools(freshState.cfg, catalog));
-              const picked = await multiSelect({
-                title: 'Select AI Tools You Use',
-                subtitle: 'Choose once: agear derives global skill dirs, project skill dirs, and extension hosts automatically.',
-                minSelected: 1,
-                items: catalog.map(c => ({
-                  value: c.id,
-                  label: `${c.name} (${c.id})`,
-                  hint: `${c.detected ? 'detected' : 'not found'}${c.projectRel ? ` · ${c.projectRel}` : ''}${c.host ? ` · ext:${c.host}` : ''}`,
-                  checked: current.has(c.id),
-                })),
-                io,
-              });
-              if (!picked.cancelled) {
-                const derived = deriveTargetsFromTools(picked.values, catalog);
-                const okSave = await confirmAction({
-                  title: 'Save AI Tool Selection',
-                  willDo: [
-                    `AI tools: ${derived.tools.join(', ')}`,
-                    `Global skill dirs: ${derived.skillTargets.join(', ')}`,
-                    `Extension hosts: ${derived.hosts.join(', ') || '(none)'}`,
-                  ],
-                  willNotTouch: ['Your Git commits or local secrets'],
-                  confirmLabel: 'Save & apply',
-                  io,
-                });
-                if (okSave) {
-                  const latest = loadConfig();
-                  saveConfig({
-                    ...latest,
-                    tools: derived.tools,
-                    skillTargets: derived.skillTargets,
-                    hosts: derived.hosts,
-                  });
-                  const applied = await runApply({ columns: viewerCols, ...envOpts });
-                  const v = await outputViewer({ title: 'AI Tools Updated', content: applied.text, tone: 'ok', io });
-                  if (v.action === 'quit') return { text: '' };
-                }
-              }
-              continue;
-            }
-
-            pendingSubAction = pick.value;
-            returnToSettings = true;
-            break;
-          }
           continue;
         }
 

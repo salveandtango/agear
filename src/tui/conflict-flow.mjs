@@ -32,11 +32,31 @@ export { splitCommandLine, quoteCmdArgument, resolveEditorInvocation };
 
 /**
  * Modular action list builder for conflict prompts.
- * PR-2 can pass `extraActions` (e.g. `[A] Ask local AI CLI to assist`) cleanly without refactoring.
+ * PR-2 can pass `extraActions` with `{ value, label, hotkey?, description?, safetyNote?, onSelect? }`.
  */
 export function buildConflictActionItems(baseItems, { extraActions = [] } = {}) {
   const extras = Array.isArray(extraActions) ? extraActions.filter(Boolean) : [];
   return [...baseItems, ...extras];
+}
+
+function buildExtraHotkeys(baseHotkeys, extraActions = []) {
+  const out = { ...baseHotkeys };
+  for (const action of (Array.isArray(extraActions) ? extraActions : [])) {
+    if (!action?.hotkey || !action?.value) continue;
+    const key = String(action.hotkey).toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(out, key)) {
+      out[key] = action.value;
+    }
+  }
+  return out;
+}
+
+async function dispatchExtraAction(pick, actionCtx) {
+  if (typeof pick?.item?.onSelect !== 'function') {
+    return { handled: false };
+  }
+  const outcome = await pick.item.onSelect(actionCtx);
+  return { handled: true, outcome };
 }
 
 function findEditableLocalFile(conflict) {
@@ -299,18 +319,50 @@ async function resolveGitContentEntry(ctx, entry) {
     ], { extraActions: ctx.extraConflictActions });
 
     const headerLines = buildHunkHeaderLines(conflict, hunk, hunkIndex, total, ctx.io);
+    const hotkeys = buildExtraHotkeys(
+      { 1: 'local', 2: 'remote', 3: 'both', e: 'edit', o: 'open', l: 'local', r: 'remote', b: 'both' },
+      ctx.extraConflictActions,
+    );
     const pick = await selectMenu({
       headerLines,
       items,
       statusBanner,
       footerHint: '↑/↓ Move · Enter Select · 1/2/3/e/o Shortcut · Esc Back to conflicts',
-      hotkeys: { 1: 'local', 2: 'remote', 3: 'both', e: 'edit', o: 'open', l: 'local', r: 'remote', b: 'both' },
+      hotkeys,
       io: ctx.io,
     });
     statusBanner = '';
 
     if (pick.type === 'quit') return { status: 'quit' };
     if (pick.type === 'cancel' || pick.type !== 'select') return { status: 'cancelled' };
+
+    const extra = await dispatchExtraAction(pick, {
+      scope: 'git-hunk',
+      conflict,
+      entry,
+      hunk,
+      hunkIndex,
+      totalHunks: total,
+      io: ctx.io,
+      envOpts: ctx.envOpts,
+    });
+    if (extra.handled) {
+      const outcome = extra.outcome ?? {};
+      if (outcome.status === 'quit' || outcome.quit) return { status: 'quit' };
+      if (outcome.status === 'cancelled') return { status: 'cancelled' };
+      if (outcome.status === 'resolved' && typeof outcome.text === 'string') {
+        const targetEol = parsed.eol === '\r\n' ? '\r\n' : '\n';
+        let edited = outcome.text.replace(/\r\n|\n/gu, targetEol);
+        if (edited && !edited.endsWith(targetEol)) edited += targetEol;
+        resolutions[hunkIndex] = { choice: 'edited', text: edited };
+        hunkIndex += 1;
+      } else if (outcome.message) {
+        statusBanner = outcome.kind === 'error'
+          ? `${icon.err()} ${t.err(outcome.message)}`
+          : `${icon.warn()} ${t.warn(outcome.message)}`;
+      }
+      continue;
+    }
 
     if (pick.value === 'local' || pick.value === 'remote') {
       resolutions[hunkIndex] = { choice: pick.value };
@@ -419,9 +471,12 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
       },
     ]),
   ], { extraActions: ctx.extraConflictActions });
-  const hotkeys = parsed.binary
-    ? { 1: 'local', 2: 'remote', l: 'local', r: 'remote' }
-    : { 1: 'local', 2: 'remote', e: 'edit', o: 'open', l: 'local', r: 'remote' };
+  const hotkeys = buildExtraHotkeys(
+    parsed.binary
+      ? { 1: 'local', 2: 'remote', l: 'local', r: 'remote' }
+      : { 1: 'local', 2: 'remote', e: 'edit', o: 'open', l: 'local', r: 'remote' },
+    ctx.extraConflictActions,
+  );
   const footerHint = parsed.binary
     ? '↑/↓ Move · Enter Select · 1/2 Shortcut · Esc Back to conflicts'
     : '↑/↓ Move · Enter Select · 1/2/e/o Shortcut · Esc Back to conflicts';
@@ -438,6 +493,39 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
     statusBanner = '';
     if (pick.type === 'quit') return { status: 'quit' };
     if (pick.type === 'cancel' || pick.type !== 'select') return { status: 'cancelled' };
+
+    const extra = await dispatchExtraAction(pick, {
+      scope: 'git-whole-file',
+      conflict,
+      entry,
+      io: ctx.io,
+      envOpts: ctx.envOpts,
+    });
+    if (extra.handled) {
+      const outcome = extra.outcome ?? {};
+      if (outcome.status === 'quit' || outcome.quit) return { status: 'quit' };
+      if (outcome.status === 'cancelled') return { status: 'cancelled' };
+      if (outcome.status === 'resolved' && typeof outcome.text === 'string') {
+        const fileEol = parsed.eol === '\r\n' ? '\r\n' : '\n';
+        let edited = outcome.text.replace(/\r\n|\n/gu, fileEol);
+        if (edited && !edited.endsWith(fileEol)) edited += fileEol;
+        try {
+          resolveWithStrategy(ctx, entry, '-', { stdinText: edited });
+          entry.resolved = true;
+          entry.choices = ['edited'];
+          entry.summary = 'edited';
+          return { status: 'resolved' };
+        } catch (err) {
+          statusBanner = `${icon.err()} ${t.err(formatResolutionError(err))}`;
+          continue;
+        }
+      } else if (outcome.message) {
+        statusBanner = outcome.kind === 'error'
+          ? `${icon.err()} ${t.err(outcome.message)}`
+          : `${icon.warn()} ${t.warn(outcome.message)}`;
+      }
+      continue;
+    }
 
     if (pick.value === 'local' || pick.value === 'remote') {
       try {
@@ -580,24 +668,26 @@ async function resolveDeleteModifyEntry(ctx, entry) {
 }
 
 async function resolveProjectionEntry(ctx, entry) {
-  const conflict = entry.conflict;
+  let conflict = entry.conflict;
   let statusBanner = '';
   const cfg = loadConfig();
   const merging = mergeInProgress(cfg.repoPath);
   const readOnly = isReadOnlyMode(ctx, cfg);
-  const kindLine = conflict.kind === 'skill-unmanaged'
-    ? `Unmanaged local skill differs from repo: ${conflict.id}`
-    : `Unmanaged local project item differs from repo: ${conflict.id}`;
-  const headerLines = [
-    `  ${icon.err()} ${t.heading(`${merging ? 'Merge Conflicts' : 'Projection Conflicts'} · ${displayPath(conflict)}`)}`,
-    `  ${t.warn('!')} ${t.warn(kindLine)}`,
-    ...(readOnly ? [`  ${t.warn('!')} ${t.warn('Read-only mode: writing local changes back to the sync repo is disabled.')}`] : []),
-    ...(conflict.localPaths?.length
-      ? [`  ${t.muted(`Local path(s): ${conflict.localPaths.map(shortenHomePath).join(', ')}`)}`]
-      : []),
-    '',
-    ...conflictDiffBlock(conflict, hunkCalloutLimit(ctx.io, 10)).map(line => `  ${line}`),
-  ];
+  const buildHeader = (currentConflict) => {
+    const kindLine = currentConflict.kind === 'skill-unmanaged'
+      ? `Unmanaged local skill differs from repo: ${currentConflict.id}`
+      : `Unmanaged local project item differs from repo: ${currentConflict.id}`;
+    return [
+      `  ${icon.err()} ${t.heading(`${merging ? 'Merge Conflicts' : 'Projection Conflicts'} · ${displayPath(currentConflict)}`)}`,
+      `  ${t.warn('!')} ${t.warn(kindLine)}`,
+      ...(readOnly ? [`  ${t.warn('!')} ${t.warn('Read-only mode: writing local changes back to the sync repo is disabled.')}`] : []),
+      ...(currentConflict.localPaths?.length
+        ? [`  ${t.muted(`Local path(s): ${currentConflict.localPaths.map(shortenHomePath).join(', ')}`)}`]
+        : []),
+      '',
+      ...conflictDiffBlock(currentConflict, hunkCalloutLimit(ctx.io, 10)).map(line => `  ${line}`),
+    ];
+  };
   const editableLocalFile = findEditableLocalFile(conflict);
   const items = buildConflictActionItems([
     readOnly
@@ -625,25 +715,26 @@ async function resolveProjectionEntry(ctx, entry) {
         value: 'edit',
         label: '[e] Edit local file (external editor)',
         description: `Inspect and edit ${shortenHomePath(editableLocalFile)} before deciding.`,
-        safetyNote: 'Re-checks conflict status after saving.',
+        safetyNote: 'Re-checks conflict diff, markers, and secrets after saving.',
       },
       {
         value: 'open',
         label: '[o] Open local file (default app)',
         description: `Open ${shortenHomePath(editableLocalFile)} in your OS default app and wait for save.`,
-        safetyNote: 'Re-checks after you press Enter.',
+        safetyNote: 'Re-checks conflict diff, markers, and secrets after Enter.',
       },
     ] : []),
   ], { extraActions: ctx.extraConflictActions });
-  const hotkeys = {
+  const hotkeys = buildExtraHotkeys({
     ...(readOnly ? { 2: 'repo', r: 'repo' } : { 1: 'local', 2: 'repo', l: 'local', r: 'repo' }),
     ...(editableLocalFile ? { e: 'edit', o: 'open' } : {}),
-  };
+  }, ctx.extraConflictActions);
   const footerHint = readOnly
     ? `read-only: repo only · ↑/↓ Move · Enter Select · 2${editableLocalFile ? '/e/o' : ''} Shortcut · Esc Back to conflicts`
     : `↑/↓ Move · Enter Select · 1/2${editableLocalFile ? '/e/o' : ''} Shortcut · Esc Back to conflicts`;
 
   while (true) {
+    const headerLines = buildHeader(conflict);
     const pick = await selectMenu({
       headerLines,
       items,
@@ -655,6 +746,32 @@ async function resolveProjectionEntry(ctx, entry) {
     statusBanner = '';
     if (pick.type === 'quit') return { status: 'quit' };
     if (pick.type === 'cancel' || pick.type !== 'select') return { status: 'cancelled' };
+
+    const extra = await dispatchExtraAction(pick, {
+      scope: 'projection',
+      conflict,
+      entry,
+      localFile: editableLocalFile,
+      io: ctx.io,
+      envOpts: ctx.envOpts,
+    });
+    if (extra.handled) {
+      const outcome = extra.outcome ?? {};
+      if (outcome.status === 'quit' || outcome.quit) return { status: 'quit' };
+      if (outcome.status === 'cancelled') return { status: 'cancelled' };
+      if (outcome.status === 'resolved') {
+        entry.resolved = true;
+        entry.summary = outcome.summary || 'custom';
+        return { status: 'resolved' };
+      }
+      if (outcome.message) {
+        statusBanner = outcome.kind === 'error'
+          ? `${icon.err()} ${t.err(outcome.message)}`
+          : `${icon.warn()} ${t.warn(outcome.message)}`;
+      }
+      continue;
+    }
+
     if (readOnly && pick.value === 'local') {
       statusBanner = `${icon.warn()} ${t.warn('Read-only mode cannot write local changes back into the sync repo.')}`;
       continue;
@@ -673,11 +790,33 @@ async function resolveProjectionEntry(ctx, entry) {
         statusBanner = editRes.kind === 'notice'
           ? `${icon.warn()} ${t.warn(editRes.message)}`
           : `${icon.err()} ${t.err(editRes.message)}`;
-      } else if (editRes.changed) {
-        statusBanner = `${icon.ok()} ${t.ok(`Saved ${shortenHomePath(editableLocalFile)} — choose [1] Keep local or [2] Use repo.`)}`;
       } else {
-        statusBanner = `${t.muted('No changes made to local file.')}`;
+        // Refresh the live conflict diff so the user sees updated content immediately.
+        try {
+          const refreshed = collectConflicts(loadConfig(), loadApplied())
+            .find(c => c.id === entry.conflict.id);
+          if (refreshed) {
+            conflict = refreshed;
+            entry.conflict = refreshed;
+          }
+        } catch {
+          // keep previous snapshot if refresh fails
+        }
+        try {
+          validateTextResolution(editRes.text ?? '', conflict.file || editableLocalFile, loadConfig().repoPath);
+          if (editRes.changed) {
+            statusBanner = `${icon.ok()} ${t.ok(`Saved ${shortenHomePath(editableLocalFile)} — choose [1] Keep local or [2] Use repo.`)}`;
+          } else {
+            statusBanner = `${t.muted('No changes made to local file.')}`;
+          }
+        } catch (valErr) {
+          statusBanner = `${icon.err()} ${t.err(formatResolutionError(valErr))}`;
+        }
       }
+      continue;
+    }
+
+    if (pick.value !== 'local' && pick.value !== 'repo') {
       continue;
     }
 

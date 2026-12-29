@@ -250,9 +250,9 @@ test('TUI Manage projects: one pasted path -> single preview -> Enter confirms (
   await runCli(['init']);
   const repo = join(home, '.local', 'state', 'agear', 'repo');
 
-  // 1. Open Projects (Sync 0, Update 1, Diff 2, Skills 3, Projects 4; +1 when Attention is present) -> Add project -> paste root -> preview -> Esc cancels
+  // 1. Open Projects (Sync 0, Update 1, Diff 2, Skills 3, Add skill 4, Projects 5; +1 when Attention is present)
   const cancelIO = createScriptedTuiIO([
-    'down', 'down', 'down', 'down', 'down', 'enter', // Projects (index 5 with Attention for unenabled/local)
+    'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Projects (index 6 with Attention)
     'enter',                                 // + Add a local project (paste one path)
     ...myApp.split(''), 'enter',             // Path
     'escape',                                // Cancel on the single preview screen
@@ -269,7 +269,7 @@ test('TUI Manage projects: one pasted path -> single preview -> Enter confirms (
 
   // 2. Paste only the custom skill dir: root (nearest .git), name, and skill dirs are inferred; Enter confirms
   const confirmIO = createScriptedTuiIO([
-    'down', 'down', 'down', 'down', 'down', 'enter', // Projects (index 5 with Attention)
+    'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Projects (index 6 with Attention)
     'enter',                                 // + Add a local project (paste one path)
     ...join(myApp, 'docs', 'ai-skills').split(''), 'enter', // Path to a custom skill dir inside the project
     'enter',                                 // Preview defaults to confirm -> Enter adds the project
@@ -588,9 +588,9 @@ test('Sync preview lists new adoptable skills and local staged/modified changes 
   assert.match(syncFrames, /Preview/);
   assert.doesNotMatch(syncFrames, /Sync Review|Upstream Updates Available/);
 
-  // 2. Open Diagnostics & Secrets -> Secrets / Env (index 8 with Attention at top)
+  // 2. Open Diagnostics & Secrets -> Secrets / Env (index 9 with Attention at top + Add skill)
   const envIO = createScriptedTuiIO([
-    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Secrets / Env
+    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Secrets / Env
     'enter',                                         // Select ghost-profile (first item)
     'enter',                                         // Select "Remove stale profile"
     'enter',                                         // Confirm deletion (defaultConfirm: true)
@@ -652,7 +652,7 @@ test('Sync preview still displays staged/modified changes when 0 new skills exis
   const io = createScriptedTuiIO([
     'enter',    // ★ Sync local changes -> single preview (0 new, 1 staged)
     'escape',   // Back to dashboard
-    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Secrets / Env
+    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Secrets / Env (index 9)
     'enter',                                         // shared-profile
     'enter',                                         // Prune removed skill(s) from "shared-profile"
     'enter',                                         // Confirm prune (defaultConfirm: true)
@@ -862,7 +862,7 @@ test('TUI sync shows the Action Failed viewer after a secret-blocked sync and st
   const io = createScriptedTuiIO([
     'enter',   // ★ Sync local changes
     'enter',   // Confirm single preview -> run sync (blocked by secret scan)
-    'enter',   // Dismiss Action Failed viewer
+    'escape',  // Cancel secret recovery menu -> returns to dashboard
     'escape',  // Exit dashboard
   ]);
   await runCli(['tui'], { tuiIO: io, offlineUpstreamCheck: true });
@@ -873,8 +873,8 @@ test('TUI sync shows the Action Failed viewer after a secret-blocked sync and st
   const previewIdx = frames.findIndex(f => /Confirm Sync — Preview/.test(f));
   assert.ok(previewIdx >= 0);
   assert.equal(text.includes('AKIA1234567890ABCDEF'), false, 'secret token must be redacted from TUI preview frames');
-  const failedIdx = frames.findIndex((f, i) => i > previewIdx && /Action Failed/.test(f));
-  assert.ok(failedIdx > previewIdx, 'sync failure must be reported in the Action Failed viewer');
+  const blockedIdx = frames.findIndex((f, i) => i > previewIdx && /Sync Blocked — Secret Detected|Action Failed/.test(f));
+  assert.ok(blockedIdx > previewIdx, 'secret-blocked sync must enter recovery screen after worker preserves findings');
   assert.match(text, /Sync In Progress/);
 });
 
@@ -982,7 +982,7 @@ test('Local Secrets matches Remove Skill flow (/, a, u, Space, two Enters) and c
   ].join('\n'), { mode: 0o600 });
 
   const io = createScriptedTuiIO([
-    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Secrets / Env (index 8 with Attention at top)
+    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Secrets / Env (index 9 with Attention at top)
     '/', ...'stale'.split(''), 'enter',              // Search "stale" -> Enter focuses list (stale-alpha, stale-beta)
     'a',                                             // Mark all visible (2 stale profiles)
     'u',                                             // Unmark all (0)
@@ -1060,8 +1060,8 @@ test('Browse supports Space/a/u batch removal and Projects supports Space batch 
     'enter',                                 // Confirm deletion (stays in Browse)
     'escape',                                // Back to Dashboard
 
-    // 2. Projects (index 5 after deletions make repo dirty -> Attention at top): Space batch unbind proj-one, then detail unbind proj-two
-    'down', 'down', 'down', 'down', 'down', 'enter', // Open Projects (+ Add is at index 0)
+    // 2. Projects (index 6 after deletions make repo dirty -> Attention at top + Add skill): Space batch unbind proj-one, then detail unbind proj-two
+    'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Open Projects (+ Add is at index 0)
     'down', 'space',                         // Move to proj-one, mark
     'enter',                                 // Preview batch unbind
     'enter',                                 // Confirm batch unbind (returns inline)
@@ -1125,13 +1125,13 @@ test('Universal minimal keyset & footer consistency across all TUI screens', asy
     'down', 'down', 'down', 'down', 'enter',
     'space', 'enter', 'escape',
     'escape',
-    // Projects (index 5 with Attention at top)
-    'down', 'down', 'down', 'down', 'down', 'enter',
+    // Projects (index 6 with Attention at top + Add skill)
+    'down', 'down', 'down', 'down', 'down', 'down', 'enter',
     'escape',
-    // Secrets / Env (index 8) -> Back -> AI tools (index 9) -> Back -> Exit
-    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter',
-    'escape',
+    // Secrets / Env (index 9) -> Back -> AI tools (index 10) -> Back -> Exit
     'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter',
+    'escape',
+    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter',
     'escape',
     'escape',
   ]);

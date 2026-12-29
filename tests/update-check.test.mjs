@@ -773,7 +773,7 @@ test('TUI header renders subtle single-line update indicator only when cached up
   assert.doesNotMatch(stripAnsi(ioOptOut.frames.join('\n')), /v0\.1\.3 → v0\.1\.4/);
   assert.equal(refreshCount, 0);
 
-  // End-to-end runTui when cache is missing -> renders cleanly without indicator and triggers 1 background refresh
+  // End-to-end runTui when uninitialized and cache is missing -> zero-write invariant skips background refresh
   rmSync(updateCheckCacheFile(env), { force: true });
   const ioMissingCache = createScriptedTuiIO(['escape']);
   await runTui({
@@ -789,5 +789,27 @@ test('TUI header renders subtle single-line update indicator only when cached up
     },
   });
   assert.doesNotMatch(stripAnsi(ioMissingCache.frames.join('\n')), /\bUpdate\s+v/);
+  assert.equal(refreshCount, 0);
+
+  // Once initialized, missing cache triggers 1 background refresh cleanly
+  const { saveConfig } = await import('../src/core/config.mjs');
+  const repoDir = join(env.HOME, '.local', 'state', 'agear', 'repo');
+  mkdirSync(repoDir, { recursive: true });
+  runGit(['init', '-b', 'main'], { cwd: repoDir });
+  saveConfig({ repoPath: repoDir, remote: 'origin', tools: ['claude'], skillTargets: [], hosts: [], projects: {} });
+  const ioInitMissingCache = createScriptedTuiIO(['escape']);
+  await runTui({
+    io: ioInitMissingCache,
+    autoSetup: false,
+    env,
+    stderr: makeFakeStderr(true),
+    updateCheck: {
+      currentVersion: '0.1.3',
+      installRoot,
+      now,
+      onRefresh: () => { refreshCount += 1; },
+    },
+  });
+  assert.doesNotMatch(stripAnsi(ioInitMissingCache.frames.join('\n')), /\bUpdate\s+v/);
   assert.equal(refreshCount, 1);
 });

@@ -45,6 +45,9 @@ export async function runMcpScreen({ io, envOpts = {}, onMutated = null }) {
     }
 
     const servers = report.servers ?? [];
+    const invalidTemplates = report.invalidTemplates ?? [];
+    const staleItems = report.stale ?? [];
+    const reportConflicts = report.conflicts ?? [];
     const missingByServer = new Map((report.missingEnv ?? []).map(m => [m.id, m]));
     const headerLines = [
       `  ${t.heading('MCP Server Templates')}  ${t.muted(`(${servers.length})`)}`,
@@ -57,9 +60,7 @@ export async function runMcpScreen({ io, envOpts = {}, onMutated = null }) {
       for (const srv of servers) {
         const hostParts = summarizeHostStatuses(srv.id, report.hosts);
         const missing = missingByServer.get(srv.id);
-        const hasConflict = Object.values(report.hosts ?? {}).some(hr =>
-          (hr?.items ?? []).some(it => it.id === srv.id && it.status === 'unmanaged-conflict'),
-        );
+        const hasConflict = reportConflicts.some(c => c.itemId === srv.id);
         const modeTag = srv.transport === 'stdio' ? `stdio/${srv.secretDelivery}` : 'http/env-ref';
         const badge = hasConflict
           ? 'conflict'
@@ -86,18 +87,51 @@ export async function runMcpScreen({ io, envOpts = {}, onMutated = null }) {
             ? (srv.transport === 'stdio' && srv.secretDelivery === 'wrap'
               ? 'Select to configure missing secrets in local secrets.env.'
               : 'HTTP/env-ref servers read OS shell env vars (not secrets.env).')
-            : 'Inspect details or manage projections.',
+            : hasConflict
+              ? 'Local host entry differs from template. Run `agear mcp apply --force` only if you want to overwrite.'
+              : 'Inspect details or manage projections.',
           server: srv,
           missing: missing ?? null,
           hasConflict,
         });
       }
-    } else {
+    }
+    if (invalidTemplates.length > 0 || staleItems.length > 0) {
+      items.push({ separator: 'Issues' });
+      for (const inv of invalidTemplates) {
+        items.push({
+          value: `invalid:${inv.file}`,
+          label: inv.file,
+          badge: 'invalid',
+          badgeTone: 'err',
+          mode: 'read-only',
+          description: inv.error || 'Invalid MCP template JSON.',
+          safetyNote: 'Fix the template file under mcp/*.json before applying.',
+          invalidTemplate: inv,
+        });
+      }
+      for (const st of staleItems) {
+        const isConflict = st.status === 'stale-modified' || reportConflicts.some(c => c.itemId === st.id && c.host === st.host);
+        items.push({
+          value: `stale:${st.host}/${st.id}`,
+          label: `stale/${st.host}/${st.id}`,
+          badge: st.status,
+          badgeTone: isConflict ? 'err' : 'warn',
+          mode: 'read-only',
+          description: `Stale host MCP entry on ${st.host} (${st.status}).`,
+          safetyNote: isConflict
+            ? 'Locally modified removed entry is preserved. Run `agear mcp apply --force` to remove.'
+            : 'Run Apply MCP projections to prune this stale entry.',
+          staleItem: st,
+        });
+      }
+    }
+    if (!servers.length && !invalidTemplates.length && !staleItems.length) {
       items.push({
         value: '__empty__',
         label: 'No MCP templates configured yet',
         disabled: true,
-        description: 'Run `agear mcp add <id> ...` or choose Import existing MCP servers below.',
+        description: 'Run `agear mcp add <id> ...` or preview existing host configs below.',
       });
     }
 
@@ -112,10 +146,10 @@ export async function runMcpScreen({ io, envOpts = {}, onMutated = null }) {
       },
       {
         value: '__import__',
-        label: 'Import existing host MCP servers',
-        mode: 'confirm',
-        description: 'Discover existing MCP server entries in host configs and import templates safely.',
-        safetyNote: 'Shows dry-run preview first and asks confirmation before writing.',
+        label: 'Preview existing host MCP servers (read-only)',
+        mode: 'read-only',
+        description: 'Scan local host configs (secrets redacted) and show `agear mcp add` guidance without writing files.',
+        safetyNote: 'Read-only preview — never modifies host configs or templates.',
       },
       {
         value: '__back__',
@@ -151,42 +185,54 @@ export async function runMcpScreen({ io, envOpts = {}, onMutated = null }) {
       if (ok) {
         const res = runMcp(['apply'], { columns: viewerCols, ...envOpts });
         if (onMutated) onMutated();
+        const appliedOk = res.exitCode === 0;
         const v = await outputViewer({
-          title: 'MCP Apply Result',
+          title: appliedOk ? 'MCP Apply Result' : `MCP Apply Incomplete (exit ${res.exitCode})`,
           content: res.text,
-          tone: res.exitCode === 0 ? 'ok' : 'warn',
+          tone: appliedOk ? 'ok' : 'warn',
           backLabel: 'Back to MCP',
           io,
         });
         if (v.action === 'quit') return { quit: true };
-        statusBanner = `${icon.ok()} ${t.ok('Applied MCP projections')}`;
+        statusBanner = appliedOk
+          ? `${icon.ok()} ${t.ok('Applied MCP projections')}`
+          : `${icon.warn()} ${t.warn(`MCP apply finished with exit code ${res.exitCode} — check conflicts or errors.`)}`;
       }
       continue;
     }
 
     if (pick.value === '__import__') {
       const dry = runMcp(['import'], { dryRun: true, columns: viewerCols, ...envOpts });
-      const ok = await confirmAction({
-        title: 'Import Existing MCP Servers',
-        willDo: ['Create mcp/*.json templates from discovered host MCP configurations'],
-        willNotTouch: ['Secret values (replaced with placeholders when wrapped)'],
-        previewText: dry.text,
-        confirmLabel: 'Import MCP servers',
+      const guidance = [
+        dry.text,
+        '',
+        t.muted('Note: full write import is not available yet in v1.'),
+        t.muted('Add discovered servers explicitly with: agear mcp add <id> --command <cmd> [--env VAR]'),
+      ].join('\n');
+      const v = await outputViewer({
+        title: 'MCP Import Preview (Read-Only)',
+        content: guidance,
+        tone: 'info',
+        backLabel: 'Back to MCP',
         io,
       });
-      if (ok) {
-        const res = runMcp(['import'], { columns: viewerCols, ...envOpts });
-        if (onMutated) onMutated();
-        const v = await outputViewer({
-          title: 'MCP Import Result',
-          content: res.text,
-          tone: res.exitCode === 0 ? 'ok' : 'warn',
-          backLabel: 'Back to MCP',
-          io,
-        });
-        if (v.action === 'quit') return { quit: true };
-        statusBanner = `${icon.ok()} ${t.ok('Imported MCP servers')}`;
-      }
+      if (v.action === 'quit') return { quit: true };
+      continue;
+    }
+
+    if (typeof pick.value === 'string' && (pick.value.startsWith('invalid:') || pick.value.startsWith('stale:'))) {
+      const item = pick.item;
+      const body = item.invalidTemplate
+        ? `${icon.err()} ${item.invalidTemplate.file}\n\n${item.invalidTemplate.error}`
+        : `${icon.warn()} stale/${item.staleItem.host}/${item.staleItem.id} (${item.staleItem.status})\n\n${item.safetyNote || ''}`;
+      const v = await outputViewer({
+        title: item.label,
+        content: body,
+        tone: item.invalidTemplate ? 'err' : 'warn',
+        backLabel: 'Back to MCP',
+        io,
+      });
+      if (v.action === 'quit') return { quit: true };
       continue;
     }
 

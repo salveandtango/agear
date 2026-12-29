@@ -149,7 +149,7 @@ function buildDashboardStateInner(opts = {}) {
   let projectConflicts = 0;
   for (const pr of projectReports) {
     for (const item of pr.items ?? []) {
-      if (item.status === 'unmanaged-conflict') projectConflicts += 1;
+      if (item.status === 'unmanaged-conflict' || item.status === 'symlink-escape') projectConflicts += 1;
       else if (item.status === 'local-modified') projectLocalModified += 1;
       else if (['adoptable', 'adoptable-symlink', 'legacy-dir-symlink'].includes(item.status)) projectAdoptable += 1;
       else if (['needs-copy', 'needs-update', 'stale-removed'].includes(item.status)) projectPending += 1;
@@ -216,6 +216,7 @@ function buildDashboardStateInner(opts = {}) {
     mcpServers: mcpSummary.total,
     mcpMissingEnv: mcpSummary.missingEnv,
     mcpConflicts: mcpSummary.conflicts,
+    mcpPending: mcpSummary.pending,
     estimatedTokens: tokenEstimate.estimated_metadata_tokens,
     adoptNew: adoptPlan.global.length + adoptPlan.projects.length,
     locallyDeleted: deletionPlan.global.length + deletionPlan.projects.length,
@@ -313,14 +314,26 @@ export function computeRecommendation(state) {
     };
   }
   if (state.totalConflicts > 0) {
+    const interactiveConflicts = (state.counts?.skillConflicts ?? 0) + (state.counts?.projectConflicts ?? 0);
+    if (interactiveConflicts > 0) {
+      return {
+        action: 'conflicts',
+        label: `Resolve ${interactiveConflicts} unmanaged conflict(s)`,
+        description: 'Open the interactive conflict resolver to inspect, edit, or choose local vs repo.',
+        safetyNote: 'Asks before writing or overwriting any local file.',
+        mode: 'confirm',
+        tone: 'err',
+        headline: `${interactiveConflicts} local conflict(s) are protected and need review.`,
+      };
+    }
     return {
-      action: 'conflicts',
-      label: `Resolve ${state.totalConflicts} unmanaged conflict(s)`,
-      description: 'Open the interactive conflict resolver to inspect, edit, or choose local vs repo.',
-      safetyNote: 'Asks before writing or overwriting any local file.',
-      mode: 'confirm',
-      tone: 'err',
-      headline: `${state.totalConflicts} local conflict(s) are protected and need review.`,
+      action: 'inspect-conflicts',
+      label: `Inspect ${state.totalConflicts} host conflict(s)`,
+      description: 'View exact diffs for protected host extension conflicts (read-only preview).',
+      safetyNote: 'Read-only preview — will NOT overwrite your local files.',
+      mode: 'read-only',
+      tone: 'warn',
+      headline: `${state.totalConflicts} host conflict(s) are protected and need review.`,
     };
   }
   if (isReadOnly) {
@@ -437,6 +450,26 @@ export function computeRecommendation(state) {
       mode: 'confirm',
       tone: 'warn',
       headline: `Missing local credentials for profile(s): ${names}.`,
+    };
+  }
+  if ((state.counts?.mcpConflicts ?? 0) > 0 || (state.counts?.mcpMissingEnv ?? 0) > 0 || (state.counts?.mcpPending ?? 0) > 0) {
+    const mcpConflicts = state.counts?.mcpConflicts ?? 0;
+    const mcpMissing = state.counts?.mcpMissingEnv ?? 0;
+    const label = mcpConflicts > 0
+      ? 'Review MCP conflict(s)'
+      : mcpMissing > 0
+        ? `Configure ${mcpMissing} missing MCP env var(s)`
+        : 'Apply pending MCP projection(s)';
+    return {
+      action: 'mcp',
+      label,
+      badge: mcpConflicts > 0 ? 'conflict' : (mcpMissing > 0 ? `${mcpMissing} missing env` : 'pending'),
+      badgeTone: mcpConflicts > 0 ? 'err' : 'warn',
+      description: 'Open the MCP Server Templates screen to inspect status, missing env vars, or apply projections.',
+      safetyNote: 'Read-only listing; apply previews and asks confirmation.',
+      mode: 'read-only',
+      tone: mcpConflicts > 0 ? 'err' : 'warn',
+      headline: label,
     };
   }
   if (state.counts.upstreamUpdates > 0) {
@@ -610,6 +643,16 @@ export function renderDashboardHeader(state, version, opts = {}) {
     const n = state.onboarding.missingEnvProfiles.length;
     addIssue(`${n} missing ${plural(n, 'secret')}`);
   }
+  if ((state.counts?.mcpConflicts ?? 0) > 0) {
+    addIssue('MCP conflict', 'err');
+  }
+  if ((state.counts?.mcpMissingEnv ?? 0) > 0) {
+    const n = state.counts.mcpMissingEnv;
+    addIssue(`${n} MCP missing env`);
+  }
+  if ((state.counts?.mcpPending ?? 0) > 0) {
+    addIssue('MCP pending apply');
+  }
 
   let statusValue;
   if (issues.length === 0) {
@@ -692,6 +735,7 @@ export function buildDashboardMenuItems(state) {
   const unenabledCount = state.onboarding.unenabledTargets.length;
   const mcpMissingCount = state.counts.mcpMissingEnv ?? 0;
   const mcpConflicts = state.counts.mcpConflicts ?? 0;
+  const mcpPending = state.counts.mcpPending ?? 0;
 
   const hasAttention = Boolean(
     state.merging
@@ -704,7 +748,10 @@ export function buildDashboardMenuItems(state) {
     || (isReadOnly && (state.counts.behind ?? 0) > 0)
     || unenabledCount > 0
     || state.onboarding.unboundProjects.length > 0
-    || envAttentionIds.size > 0,
+    || envAttentionIds.size > 0
+    || mcpConflicts > 0
+    || mcpMissingCount > 0
+    || mcpPending > 0,
   );
 
   const items = [];
@@ -764,6 +811,13 @@ export function buildDashboardMenuItems(state) {
       mode: 'read-only',
       description: 'Browse, search, edit (e/o), move between global and project (m), or remove skills.',
       safetyNote: 'Read-only browsing; edit, move, and delete confirm or validate before applying.',
+    },
+    {
+      value: 'add',
+      label: 'Add skill',
+      mode: 'confirm',
+      description: 'Paste a GitHub URL, `npx skills add ...`, local skill folder, project path, or `agear`.',
+      safetyNote: 'Auto-detects source and asks confirmation before adding.',
     },
     {
       value: 'projects',

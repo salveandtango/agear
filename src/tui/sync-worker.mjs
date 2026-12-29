@@ -3,13 +3,33 @@ import { runSync } from '../commands/sync.mjs';
 import { setStdoutColorOverride } from '../core/ui.mjs';
 import { prepareSyncPreview } from './sync-preview.mjs';
 
+function clonePlainData(value, seen = new Set()) {
+  if (value === null || value === undefined) return value;
+  const type = typeof value;
+  if (type === 'string' || type === 'number' || type === 'boolean') return value;
+  if (type !== 'object') return undefined;
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map(item => clonePlainData(item, seen)).filter(item => item !== undefined);
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    const cloned = clonePlainData(v, seen);
+    if (cloned !== undefined) out[k] = cloned;
+  }
+  return out;
+}
+
 function serializeError(err) {
   if (err instanceof Error) {
+    const details = err.details !== undefined ? clonePlainData(err.details) : undefined;
     return {
       name: err.name,
       message: err.message,
       ...(err.code ? { code: err.code } : {}),
       ...(err.exitCode !== undefined ? { exitCode: err.exitCode } : {}),
+      ...(details !== undefined ? { details } : {}),
     };
   }
   return { name: 'Error', message: String(err) };

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,7 @@ import { runGit } from '../src/core/git.mjs';
 import { saveConfig } from '../src/core/config.mjs';
 import { stripAnsi } from '../src/core/ui.mjs';
 import { runSkillBrowser } from '../src/tui/browser.mjs';
-import { buildConflictActionItems } from '../src/tui/conflict-flow.mjs';
+import { buildConflictActionItems, runConflictResolver } from '../src/tui/conflict-flow.mjs';
 import {
   buildDashboardMenuItems,
   buildDashboardState,
@@ -116,15 +117,17 @@ test('uninitialized First-Run Home is zero-write and shows discovery stats & two
     assert.equal(selectable[1].value, 'onboard');
     assert.equal(selectable[1].safetyBadge, '[Preview first · confirms before writing]');
 
-    // Running runTui() stays on First-Run Home (does NOT jump straight into Step 1/2 wizard).
+    // Running runTui() stays on First-Run Home (does NOT jump straight into Step 1/2 wizard)
+    // and must NOT write ~/.agear or ~/.local (e.g. update-check.json).
     const io = createScriptedTuiIO(['enter', 'escape', 'escape'], { columns: 100, rows: 30 });
-    await runTui({ io, checkGhAuth: false, updateCheck: { skip: true } });
+    await runTui({ io, checkGhAuth: false, updateCheck: { isTTY: true, isGitCheckout: false } });
     const output = stripAnsi(io.frames.join('\n'));
     assert.match(output, /First-Run Home/);
     assert.match(output, /View read-only diagnostics/);
     assert.match(output, /Read-Only Diagnostics \(doctor\)/);
     assert.doesNotMatch(output, /Step 1\/2 — Sync Repository/);
     assert.equal(existsSync(join(root, '.agear')), false, 'Viewing diagnostics from First-Run Home must remain zero-write');
+    assert.equal(existsSync(join(root, '.local')), false, 'Uninitialized First-Run Home must not create ~/.local state/cache');
   } finally {
     restore();
   }
@@ -364,6 +367,263 @@ test('secret-block recovery loop re-scans after edit and PR-2 extension hooks re
     });
     assert.ok(secretItems.some(i => i.value === 'ai'));
     assert.equal(readFileSync(flaggedAbs, 'utf8').includes('clean'), true);
+  } finally {
+    restore();
+  }
+});
+
+test('P0-1: runSecretRecoveryLoop uses external physical finding.path and handles sensitive-filename', async () => {
+  const { root, restore } = makeIsolatedHome();
+  try {
+    const { repo } = initTempRepo(root, { withSkill: true });
+    const externalDir = join(root, 'external-project', 'skills', 'ext');
+    mkdirSync(externalDir, { recursive: true });
+    const extSecretFile = join(externalDir, 'SKILL.md');
+    const fakeSecret = 'sk-' + 'proj-' + 'Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2';
+    writeFileSync(extSecretFile, `---\nname: ext\n---\nkey="${fakeSecret}"\n`, 'utf8');
+
+    let openedPath = null;
+    const io = createScriptedTuiIO(['e'], { columns: 100, rows: 28 });
+    const rec = await runSecretRecoveryLoop({
+      io,
+      repoPath: repo,
+      findings: [{ file: 'projects/ext-proj/skills/ext/SKILL.md', path: extSecretFile, line: 4, rule: 'openai-key' }],
+      editFn: async (_io, filePath) => {
+        openedPath = filePath;
+        writeFileSync(filePath, '---\nname: ext\n---\nclean\n', 'utf8');
+        return { ok: true, changed: true };
+      },
+    });
+    assert.equal(openedPath, extSecretFile, 'must edit the actual physical finding.path');
+    assert.equal(rec.resolved, true);
+
+    // sensitive-filename warns user that editing contents cannot clear it and blocks edit launch.
+    const envFile = join(externalDir, '.env');
+    writeFileSync(envFile, 'FOO=bar\n', 'utf8');
+    let editCalled = false;
+    const sensIo = createScriptedTuiIO(['e', 'escape'], { columns: 100, rows: 28 });
+    const sensRec = await runSecretRecoveryLoop({
+      io: sensIo,
+      repoPath: repo,
+      findings: [{ file: 'projects/ext-proj/skills/ext/.env', path: envFile, line: 0, rule: 'sensitive-filename' }],
+      editFn: async () => {
+        editCalled = true;
+        return { ok: true, changed: true };
+      },
+    });
+    assert.equal(editCalled, false);
+    assert.equal(sensRec.resolved, false);
+    assert.match(stripAnsi(sensIo.frames.join('\n')), /Sensitive filename detected/);
+  } finally {
+    restore();
+  }
+});
+
+test('P0-2: MCP screen detects real conflicts, surfaces invalidTemplates, and uses read-only import preview', async () => {
+  const { root, restore } = makeIsolatedHome();
+  try {
+    const { repo } = initTempRepo(root, { withSkill: true });
+    mkdirSync(join(repo, 'mcp'), { recursive: true });
+    writeFileSync(join(repo, 'mcp', 'broken.json'), '{ invalid json', 'utf8');
+
+    // Navigate: broken.json (enter -> viewer -> escape), then Preview existing host MCP servers (down, down, enter -> escape), Back (escape).
+    const io = createScriptedTuiIO(['enter', 'escape', 'down', 'down', 'enter', 'escape', 'escape'], { columns: 100, rows: 28 });
+    await runMcpScreen({ io });
+    const text = stripAnsi(io.frames.join('\n'));
+    assert.match(text, /broken\.json/);
+    assert.match(text, /invalid/);
+    assert.doesNotMatch(text, /No MCP templates configured yet/);
+    assert.match(text, /Preview existing host MCP servers \(read-only\)/);
+    assert.match(text, /MCP Import Preview \(Read-Only\)/);
+    assert.doesNotMatch(text, /IMPORT_WRITE_NOT_SUPPORTED/);
+  } finally {
+    restore();
+  }
+});
+
+test('P0-3 & P2-3: resolveProjectionEntry dispatches extraActions via hotkey/onSelect without overwriting local file', async () => {
+  const { root, restore } = makeIsolatedHome();
+  try {
+    const { repo, targetDir } = initTempRepo(root, { withSkill: true });
+    const localSkillDir = join(targetDir, 'alpha');
+    mkdirSync(localSkillDir, { recursive: true });
+    const localSkillMd = join(localSkillDir, 'SKILL.md');
+    writeFileSync(localSkillMd, '---\nname: alpha\ndescription: local-only-edit\n---\n', 'utf8');
+
+    let aiCalled = false;
+    const io = createScriptedTuiIO(['enter', 'a', 'escape', 'escape'], { columns: 100, rows: 28 });
+    await runConflictResolver({
+      io,
+      entries: [{
+        id: 'skill:alpha',
+        kind: 'skill-unmanaged',
+        file: 'skills/alpha/SKILL.md',
+        localPaths: [localSkillDir],
+        diff: '- repo\n+ local-only-edit',
+      }],
+      extraConflictActions: [{
+        value: 'ai-assist',
+        label: '[a] Ask local AI CLI to assist',
+        hotkey: 'a',
+        onSelect: async () => {
+          aiCalled = true;
+          return { status: 'continue', message: 'AI hint ready.' };
+        },
+      }],
+    });
+    assert.equal(aiCalled, true, 'extraActions hotkey must invoke onSelect');
+    assert.equal(readFileSync(localSkillMd, 'utf8').includes('local-only-edit'), true, 'local file must NOT be overwritten by repo');
+  } finally {
+    restore();
+  }
+});
+
+test('P1-2 & P1-3: Browse rejects secret edit without modifying disk, honors allowSecrets & read-only, and reports failed move', async () => {
+  const { root, restore } = makeIsolatedHome();
+  try {
+    const { repo } = initTempRepo(root, { withSkill: true });
+    const skillMd = join(repo, 'skills', 'alpha', 'SKILL.md');
+    const originalContent = readFileSync(skillMd, 'utf8');
+    const fakeSecret = 'sk-' + 'proj-' + 'Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8';
+
+    // Rejected secret edit must leave original SKILL.md untouched on disk.
+    const rejectIo = createScriptedTuiIO(['e', 'escape'], { columns: 100, rows: 28 });
+    await runSkillBrowser({
+      io: rejectIo,
+      editTextFn: async (_io, _initial, { validate }) => {
+        try {
+          validate(`---\nname: alpha\n---\nkey="${fakeSecret}"\n`);
+          return { ok: true, text: 'bad' };
+        } catch (err) {
+          return { ok: false, kind: 'error', message: err.message };
+        }
+      },
+    });
+    assert.equal(readFileSync(skillMd, 'utf8'), originalContent, 'rejected edit must not corrupt SKILL.md on disk');
+    assert.match(stripAnsi(rejectIo.frames.join('\n')), /SECRET_DETECTED/);
+
+    // allowSecrets in sync.json allows saving intentionally allowed finding.
+    writeFileSync(join(repo, 'sync.json'), JSON.stringify({
+      allowSecrets: [{ file: 'skills/alpha/SKILL.md', rule: 'openai-key' }],
+    }), 'utf8');
+    const allowIo = createScriptedTuiIO(['e', 'escape'], { columns: 100, rows: 28 });
+    await runSkillBrowser({
+      io: allowIo,
+      editTextFn: async (_io, _initial, { validate }) => {
+        const nextText = `---\nname: alpha\ndescription: allowed\n---\nkey="${fakeSecret}"\n`;
+        validate(nextText);
+        return { ok: true, text: nextText };
+      },
+    });
+    assert.match(readFileSync(skillMd, 'utf8'), /description: allowed/);
+
+    // read-only mode blocks editing in Browse.
+    saveConfig({
+      repoPath: repo,
+      remote: 'origin',
+      tools: ['claude'],
+      skillTargets: [join(root, '.agents', 'skills')],
+      hosts: [],
+      projects: {},
+      syncMode: 'read-only',
+    });
+    const roIo = createScriptedTuiIO(['e', 'escape'], { columns: 100, rows: 28 });
+    await runSkillBrowser({ io: roIo });
+    assert.match(stripAnsi(roIo.frames.join('\n')), /Cannot edit SKILL\.md in read-only mode/);
+
+    // Move blocked by DESTINATION_EXISTS shows warning viewer instead of green Moved.
+    saveConfig({
+      repoPath: repo,
+      remote: 'origin',
+      tools: ['claude'],
+      skillTargets: [join(root, '.agents', 'skills')],
+      hosts: [],
+      projects: { demo: join(root, 'demo-proj') },
+      syncMode: 'read-write',
+    });
+    mkdirSync(join(repo, 'projects', 'demo', 'skills', 'alpha'), { recursive: true });
+    writeFileSync(join(repo, 'projects', 'demo', 'skills', 'alpha', 'SKILL.md'), '---\nname: alpha\n---\n', 'utf8');
+    const moveIo = createScriptedTuiIO(['m', 'enter', 'escape', 'escape'], { columns: 100, rows: 28 });
+    await runSkillBrowser({ io: moveIo });
+    const moveOut = stripAnsi(moveIo.frames.join('\n'));
+    assert.match(moveOut, /Cannot Move|Move blocked|already exists/i);
+    assert.doesNotMatch(moveOut, /Moved alpha →/);
+  } finally {
+    restore();
+  }
+});
+
+test('P1-4 & P2-4: host-only conflict routes to inspect-conflicts, MCP issues surface in header, Add skill restored', () => {
+  const { root, restore } = makeIsolatedHome();
+  try {
+    initTempRepo(root, { withSkill: true });
+    const base = buildDashboardState({ checkGhAuth: false });
+
+    // hostConflicts-only -> inspect-conflicts (never empty 'conflicts' resolver).
+    const hostOnly = {
+      ...base,
+      totalConflicts: 1,
+      counts: { ...base.counts, skillConflicts: 0, projectConflicts: 0, hostConflicts: 1 },
+    };
+    assert.equal(computeRecommendation(hostOnly).action, 'inspect-conflicts');
+
+    // MCP issues surface in header & recommendation routes to 'mcp'.
+    const mcpIssueState = {
+      ...base,
+      hasPendingSync: false,
+      hasPendingApply: false,
+      hasAdoptOrLegacy: false,
+      totalConflicts: 0,
+      onboarding: { ...base.onboarding, unenabledTargets: [], unboundProjects: [], missingEnvProfiles: [] },
+      counts: { ...base.counts, adoptNew: 0, upstreamUpdates: 0, mcpMissingEnv: 2, mcpConflicts: 0, mcpPending: 0 },
+    };
+    assert.equal(computeRecommendation(mcpIssueState).action, 'mcp');
+    assert.match(stripAnsi(renderDashboardHeader(mcpIssueState, '0.2.1').join('\n')), /2 MCP missing env/);
+
+    // Add skill entry restored under Gear & Projects.
+    const menuValues = buildDashboardMenuItems(base).filter(i => !i.separator).map(i => i.value);
+    assert.ok(menuValues.includes('add'), 'Add skill must be restored in dashboard menu');
+  } finally {
+    restore();
+  }
+});
+
+test('P2-1 & P2-2: Windows quoting/leading-dash/%, async spawn error, and signal exit message', async () => {
+  // Forward-slash, leading-dash, space, and % paths on Windows are resolved & always double-quoted.
+  const winDash = buildDefaultAppOpenInvocation('-weird/path with %VAR%.md', {
+    platform: 'win32',
+    env: { ComSpec: 'cmd.exe' },
+  });
+  assert.equal(winDash.command, 'cmd.exe');
+  assert.equal(winDash.options.shell, false);
+  assert.equal(winDash.options.windowsVerbatimArguments, true);
+  assert.match(winDash.args[4], /^"start "" ".*%%cd:~,%VAR%%cd:~,%.*""$/);
+
+  // Async spawn 'error' fails immediately instead of hanging on wait prompt.
+  const { root, restore } = makeIsolatedHome();
+  try {
+    const file = join(root, 'a.md');
+    writeFileSync(file, 'hello\n', 'utf8');
+    const io = createScriptedTuiIO([], { columns: 80, rows: 24 });
+    const openErr = await openFileInDefaultAppAndWait(io, file, {
+      platform: 'linux',
+      spawnFn: () => {
+        const ee = new EventEmitter();
+        ee.unref = () => {};
+        queueMicrotask(() => ee.emit('error', Object.assign(new Error('spawn xdg-open ENOENT'), { code: 'ENOENT' })));
+        return ee;
+      },
+    });
+    assert.equal(openErr.ok, false);
+    assert.match(openErr.message, /Could not open default app/);
+
+    // Signal exit displays signal name instead of 'status unknown'.
+    const sigRes = await editFileInExternalEditor({ exitRaw() {}, enterRaw() {} }, file, {
+      env: { EDITOR: 'fake' },
+      spawnFn: () => ({ status: null, signal: 'SIGTERM' }),
+    });
+    assert.equal(sigRes.ok, false);
+    assert.match(sigRes.message, /signal SIGTERM/);
   } finally {
     restore();
   }

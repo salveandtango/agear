@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { runDiff } from '../commands/inspect.mjs';
 import { runList } from '../commands/list.mjs';
 import { runProjectMove } from '../commands/project-move.mjs';
@@ -16,7 +17,7 @@ import {
   visibleLength,
 } from '../core/ui.mjs';
 import { discoverRepoProjects } from '../hosts/projects.mjs';
-import { editFileInExternalEditor, openFileInDefaultAppAndWait } from './external-edit.mjs';
+import { editTextWithExternalEditor, openTextInDefaultAppAndWait } from './external-edit.mjs';
 import {
   confirmAction,
   divider,
@@ -52,7 +53,15 @@ function itemRemoveArgs(item) {
  * Supports live `/` search, `←/→/Tab` category tabs, `Space`/`a`/`u` multi-mark removal,
  * detail actions, upstream checks, diffs, and unified confirmation.
  */
-export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, initialFilter = 'all', initialQuery = '' }) {
+export async function runSkillBrowser({
+  io,
+  envOpts = {},
+  onMutated = null,
+  initialFilter = 'all',
+  initialQuery = '',
+  editTextFn = editTextWithExternalEditor,
+  openTextFn = openTextInDefaultAppAndWait,
+}) {
   let query = String(initialQuery ?? '');
   let searching = false;
   let searchEnteredFromTop = false;
@@ -131,19 +140,103 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
     return { quit: false };
   }
 
+  function atomicWriteFile(filePath, content) {
+    const tmpPath = join(dirname(filePath), `.agear-tmp-${process.pid}-${Date.now()}`);
+    try {
+      writeFileSync(tmpPath, content, 'utf8');
+      renameSync(tmpPath, filePath);
+    } catch (err) {
+      try { unlinkSync(tmpPath); } catch {}
+      throw err;
+    }
+  }
+
+  function isMoveOk(res) {
+    const dataOk = res?.ok !== undefined
+      ? Boolean(res.ok)
+      : (res?.data?.ok !== undefined ? Boolean(res.data.ok) : true);
+    return dataOk && (res?.exitCode ?? 0) === 0;
+  }
+
+  async function executeMoveWithChecks({ args, moveOpts, confirmTitle, willDo, confirmLabel, successTitle, successBanner }) {
+    const dry = await runProjectMove(args, loadConfig(), { ...moveOpts, dryRun: true, ...envOpts });
+    if (!isMoveOk(dry)) {
+      statusBanner = `${icon.warn()} ${t.warn(`Move blocked (exit ${dry.exitCode ?? 1}) — see details.`)}`;
+      const v = await outputViewer({
+        title: `Cannot ${confirmTitle}`,
+        content: dry.text || 'Move preview reported a conflict or error.',
+        tone: 'warn',
+        backLabel: 'Back to skills',
+        io,
+      });
+      return { quit: v.action === 'quit' };
+    }
+    const ok = await confirmAction({
+      title: confirmTitle,
+      willDo,
+      willNotTouch: ['Remote Git repository until you run `agear sync`'],
+      previewText: dry.text,
+      confirmLabel,
+      cancelLabel: 'Cancel (stay in list)',
+      io,
+    });
+    if (!ok) return { quit: false };
+    const res = await runProjectMove(args, loadConfig(), { ...moveOpts, yes: true, ...envOpts });
+    if (!isMoveOk(res)) {
+      statusBanner = `${icon.warn()} ${t.warn(`Move failed (exit ${res.exitCode ?? 1}) — see details.`)}`;
+      const v = await outputViewer({
+        title: `Move Failed (exit ${res.exitCode ?? 1})`,
+        content: res.text || 'Move did not complete cleanly.',
+        tone: 'warn',
+        backLabel: 'Back to skills',
+        io,
+      });
+      return { quit: v.action === 'quit' };
+    }
+    needsReload = true;
+    if (onMutated) onMutated();
+    statusBanner = `${icon.ok()} ${t.ok(successBanner)}`;
+    const v = await outputViewer({
+      title: successTitle,
+      content: res.text,
+      tone: 'ok',
+      backLabel: 'Back to skills',
+      io,
+    });
+    return { quit: v.action === 'quit' };
+  }
+
   async function runEditSkillFlow(item, mode = 'editor') {
     if (!item || (item.kind !== 'skill' && item.kind !== 'project-skill')) {
       statusBanner = `${icon.warn()} ${t.warn('Direct SKILL.md editing is available for skills and project skills.')}`;
       return { quit: false };
     }
-    const skillMdPath = join(item.path, 'SKILL.md');
     const cfg = loadConfig();
+    if (cfg.syncMode === 'read-only') {
+      statusBanner = `${icon.warn()} ${t.warn('Cannot edit SKILL.md in read-only mode.')}`;
+      return { quit: false };
+    }
+    const skillMdPath = join(item.path, 'SKILL.md');
+    let originalText = '';
+    try {
+      originalText = readFileSync(skillMdPath, 'utf8');
+    } catch (err) {
+      statusBanner = `${icon.err()} ${t.err(`Cannot read ${item.label}/SKILL.md: ${err.message}`)}`;
+      return { quit: false };
+    }
+    const repoRelPath = item.kind === 'project-skill'
+      ? `projects/${item.project}/skills/${item.id}/SKILL.md`
+      : `skills/${item.id}/SKILL.md`;
     const allowRules = loadAllowSecretRules(cfg.repoPath);
+    const isAllowed = finding => allowRules.some(entry => (
+      entry && entry.file === finding.file && (!entry.rule || entry.rule === finding.rule)
+    ));
     const validateSkillMd = (text) => {
-      const findings = scanBufferForSecrets(`${item.label}/SKILL.md`, Buffer.from(text, 'utf8'), allowRules);
+      const rawFindings = scanBufferForSecrets(repoRelPath, Buffer.from(text, 'utf8'));
+      const findings = rawFindings.filter(f => !isAllowed(f));
       if (findings.length > 0) {
         const rules = [...new Set(findings.map(f => f.rule).filter(Boolean))].join(', ');
-        throw new Error(`SECRET_DETECTED: ${findings.length} potential secret(s) [${rules || 'secret'}] in SKILL.md.`);
+        throw new Error(`SECRET_DETECTED: ${findings.length} potential secret(s) [${rules || 'secret'}] in ${repoRelPath}.`);
       }
       const trimmed = String(text ?? '').replace(/^\uFEFF/u, '');
       if (trimmed.startsWith('---')) {
@@ -154,13 +247,15 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
       }
     };
     const editRes = mode === 'open'
-      ? await openFileInDefaultAppAndWait(io, skillMdPath, {
+      ? await openTextFn(io, originalText, {
           title: `Edit ${item.label}/SKILL.md`,
           validate: validateSkillMd,
+          fileExtension: '.md',
           env: envOpts.env,
         })
-      : await editFileInExternalEditor(io, skillMdPath, {
+      : await editTextFn(io, originalText, {
           validate: validateSkillMd,
+          fileExtension: '.md',
           env: envOpts.env,
         });
     if (editRes.quit) return { quit: true };
@@ -170,7 +265,8 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
         : `${icon.err()} ${t.err(editRes.message)}`;
       return { quit: false };
     }
-    if (editRes.changed) {
+    if (typeof editRes.text === 'string' && editRes.text !== originalText) {
+      atomicWriteFile(skillMdPath, editRes.text);
       needsReload = true;
       if (onMutated) onMutated();
       const meta = parseSkillFrontmatterMeta(skillMdPath);
@@ -193,41 +289,18 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
       return { quit: false };
     }
     if (item.kind === 'project-skill') {
-      const dry = await runProjectMove([item.project, item.id], cfg, {
-        toGlobal: true,
-        dryRun: true,
-        ...envOpts,
-      });
-      const ok = await confirmAction({
-        title: `Move ${item.label} → global`,
+      return executeMoveWithChecks({
+        args: [item.project, item.id],
+        moveOpts: { toGlobal: true },
+        confirmTitle: `Move ${item.label} → global`,
         willDo: [
           `Move skill/${item.id} from project/${item.project} to global skills/`,
           'Migrate upstreams.json, env-profiles.json, and local projections',
         ],
-        willNotTouch: ['Remote Git repository until you run `agear sync`'],
-        previewText: dry.text,
         confirmLabel: 'Move to global',
-        cancelLabel: 'Cancel (stay in list)',
-        io,
+        successTitle: `Moved ${item.id} → global`,
+        successBanner: `Moved ${item.id} → global`,
       });
-      if (!ok) return { quit: false };
-      const res = await runProjectMove([item.project, item.id], cfg, {
-        toGlobal: true,
-        yes: true,
-        ...envOpts,
-      });
-      needsReload = true;
-      if (onMutated) onMutated();
-      statusBanner = `${icon.ok()} ${t.ok(`Moved ${item.id} → global`)}`;
-      const v = await outputViewer({
-        title: `Moved ${item.id} → global`,
-        content: res.text,
-        tone: 'ok',
-        backLabel: 'Back to skills',
-        io,
-      });
-      if (v.action === 'quit') return { quit: true };
-      return { quit: false };
     }
 
     const projects = [...new Set([
@@ -259,39 +332,18 @@ export async function runSkillBrowser({ io, envOpts = {}, onMutated = null, init
     if (projPick.type !== 'select' || projPick.value === '__back__') return { quit: false };
 
     const targetProject = projPick.value;
-    const dry = await runProjectMove([targetProject, item.id], cfg, {
-      dryRun: true,
-      ...envOpts,
-    });
-    const ok = await confirmAction({
-      title: `Move ${item.label} → project/${targetProject}`,
+    return executeMoveWithChecks({
+      args: [targetProject, item.id],
+      moveOpts: {},
+      confirmTitle: `Move ${item.label} → project/${targetProject}`,
       willDo: [
         `Move skill/${item.id} from global skills/ into projects/${targetProject}/skills/${item.id}`,
         'Migrate upstreams.json, env-profiles.json, and local projections',
       ],
-      willNotTouch: ['Remote Git repository until you run `agear sync`'],
-      previewText: dry.text,
       confirmLabel: `Move to ${targetProject}`,
-      cancelLabel: 'Cancel (stay in list)',
-      io,
+      successTitle: `Moved ${item.id} → project/${targetProject}`,
+      successBanner: `Moved ${item.id} → project/${targetProject}`,
     });
-    if (!ok) return { quit: false };
-    const res = await runProjectMove([targetProject, item.id], cfg, {
-      yes: true,
-      ...envOpts,
-    });
-    needsReload = true;
-    if (onMutated) onMutated();
-    statusBanner = `${icon.ok()} ${t.ok(`Moved ${item.id} → project/${targetProject}`)}`;
-    const v = await outputViewer({
-      title: `Moved ${item.id} → project/${targetProject}`,
-      content: res.text,
-      tone: 'ok',
-      backLabel: 'Back to skills',
-      io,
-    });
-    if (v.action === 'quit') return { quit: true };
-    return { quit: false };
   }
 
   while (true) {
