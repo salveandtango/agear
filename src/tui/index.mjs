@@ -195,6 +195,8 @@ export async function runTui(opts = {}) {
               env: opts.env ?? null,
             }, setMessage),
           });
+          // Preview updates upstream-check.json even if the user cancels sync execution.
+          cachedState = null;
           const plan = buildSyncPreviewPlan(preview, {
             pendingApplyCount,
             merging: Boolean(state.merging),
@@ -639,6 +641,7 @@ export async function runTui(opts = {}) {
           }
 
           if (modePick.value === 'online') {
+            cachedState = null;
             io.render(`  ${t.heading('Running Full Health Check')}\n\n  ${t.muted('Probing Git remote reachability and local environment...')}`);
           }
           const doc = await runDoctorAsync({ noFetch: modePick.value === 'offline', noExitCode: true, columns: viewerCols, ...envOpts });

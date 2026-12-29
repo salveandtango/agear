@@ -1260,6 +1260,13 @@ const GIT_REQUIRED_COMMANDS = new Set([
 ]);
 
 export async function runCliResult(argv, deps = {}) {
+  const { positionals } = parseFlags(argv);
+  const command = positionals[0];
+  // Interactive TUI/onboard sessions manage their own per-refresh cache scopes
+  // so worker-thread sync mutations never leave stale state in an outer store.
+  if (!command || command === 'tui' || command === 'onboard' || command === 'setup') {
+    return dispatchCli(argv, deps);
+  }
   return runWithGitCache(() => dispatchCli(argv, deps));
 }
 

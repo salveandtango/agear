@@ -12,11 +12,13 @@ import {
   fetchRemoteAsync,
   getGitVersion,
   getRemoteUrl,
+  hasHead,
   isGitAuthError,
   isGitRepo,
   isHttpsGitHubUrl,
   mergeInProgress,
   redactGitCredentials,
+  remoteRefExists,
   runWithGitCache,
   validateGitRemoteUrl,
 } from '../core/git.mjs';
@@ -811,7 +813,7 @@ function remoteAuthFix(remoteUrl) {
 }
 
 function addWorkspaceAndRemoteChecks(addCheck, cfg, opts, precomputedRemote = null) {
-  const branch = precomputedRemote?.branch ?? currentBranch(cfg.repoPath);
+  const branch = precomputedRemote?.branch ?? currentBranch(cfg.repoPath, { env: opts.env });
   addCheck({
     id: 'workspace.init',
     title: 'Sync workspace',
@@ -889,8 +891,11 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts, precomputedRemote = nu
   if (merging) return;
 
   const dirty = dirtyPaths(cfg.repoPath);
-  const counts = remoteUrl ? aheadBehind(cfg.repoPath, remoteName, branch) : { ahead: 0, behind: 0, hasRemoteBranch: false };
-  const unpushedBranch = Boolean(remoteUrl && !counts.hasRemoteBranch);
+  const headExists = hasHead(cfg.repoPath, { env: opts.env });
+  const counts = (remoteUrl && headExists)
+    ? aheadBehind(cfg.repoPath, remoteName, branch)
+    : { ahead: 0, behind: 0, hasRemoteBranch: remoteUrl ? remoteRefExists(cfg.repoPath, remoteName, branch) : false };
+  const unpushedBranch = Boolean(remoteUrl && headExists && !counts.hasRemoteBranch);
   if (dirty.length > 0 || counts.ahead > 0 || counts.behind > 0 || unpushedBranch) {
     const parts = [];
     if (dirty.length > 0) parts.push(`${dirty.length} uncommitted file(s)`);
@@ -1014,7 +1019,7 @@ export function runDoctor(opts = {}) {
         detail: configError.message,
         fix: 'Fix or reset your agear v2-config.json file',
       });
-    } else if (!gitInstalled || !isGitRepo(cfg.repoPath)) {
+    } else if (!gitInstalled || !isGitRepo(cfg.repoPath, { env: opts.env })) {
       const invRes = collectSkillInventory(cfg, false, { platform: opts.platform, hashCache });
       skillInventory = invRes.inventory;
       skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
@@ -1117,7 +1122,7 @@ export async function runDoctorAsync(opts = {}) {
       });
     }
 
-    if (!gitInstalled || !isGitRepo(cfg.repoPath)) {
+    if (!gitInstalled || !isGitRepo(cfg.repoPath, { env: opts.env })) {
       const invRes = collectSkillInventory(cfg, false, { platform: opts.platform, hashCache });
       const skillInventory = invRes.inventory;
       const skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
@@ -1142,23 +1147,32 @@ export async function runDoctorAsync(opts = {}) {
       });
     }
 
-    const branch = currentBranch(cfg.repoPath);
+    const branch = currentBranch(cfg.repoPath, { env: opts.env });
     const remoteName = cfg.remote || 'origin';
     const remoteUrl = getRemoteUrl(cfg.repoPath, remoteName, { env: opts.env });
     let fetchError = null;
-    const fetchPromise = (remoteUrl && !opts.noFetch)
-      ? Promise.resolve().then(() => {
-          validateGitRemoteUrl(remoteUrl);
-          return fetchRemoteAsync(cfg.repoPath, remoteName, {
-            timeout: 30_000,
-            env: opts.env,
-            checkGhAuth: opts.checkGhAuth,
-            targetUrl: remoteUrl,
-          });
+    let fetchPromise = Promise.resolve();
+    if (remoteUrl && !opts.noFetch) {
+      let validRemote = true;
+      try {
+        validateGitRemoteUrl(remoteUrl);
+      } catch (err) {
+        validRemote = false;
+        fetchError = err;
+      }
+      if (validRemote) {
+        // Spawn `git fetch` synchronously before heavy local scans so network I/O truly overlaps disk I/O.
+        fetchPromise = fetchRemoteAsync(cfg.repoPath, remoteName, {
+          timeout: 30_000,
+          env: opts.env,
+          checkGhAuth: opts.checkGhAuth,
+          targetUrl: remoteUrl,
         }).catch(err => {
           fetchError = err;
-        })
-      : Promise.resolve();
+        });
+        await new Promise(resolveTick => setImmediate(resolveTick));
+      }
+    }
 
     // Run local scans concurrently while remote fetch completes over the network.
     const ledger = loadApplied();

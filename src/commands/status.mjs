@@ -4,10 +4,11 @@ import { loadApplied, loadConfig } from '../core/config.mjs';
 import { collectConflicts } from '../core/conflicts.mjs';
 import { deletionLabel, planLocalDeletions } from '../core/deletions.mjs';
 import { createSecretStore, inspectDanglingProfileSkills, loadAllEnvProfiles } from '../core/env.mjs';
-import { EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
+import { AgearError, EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
 import {
   aheadBehind,
   changedFilesBetween,
+  checkGitInstalled,
   conflictFiles,
   createMemoizedGhAuthCheck,
   currentBranch,
@@ -177,7 +178,13 @@ async function runStatusInner(opts = {}) {
   const cfg = loadConfig();
   const isReadOnly = cfg.syncMode === 'read-only';
   const width = getTerminalWidth({ columns: opts.columns });
-  if (!isGitRepo(cfg.repoPath)) {
+  if (!isGitRepo(cfg.repoPath, { env: opts.env })) {
+    if (!checkGitInstalled(opts.env)) {
+      throw new AgearError('git is required on PATH.', {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'GIT_NOT_INSTALLED',
+      });
+    }
     if (opts.json) {
       const payload = jsonEnvelope(
         {
@@ -256,7 +263,7 @@ async function runStatusInner(opts = {}) {
   let mcpReport;
 
   try {
-    branch = currentBranch(cfg.repoPath);
+    branch = currentBranch(cfg.repoPath, { env: opts.env });
     remoteName = cfg.remote || 'origin';
     remoteUrl = getRemoteUrl(cfg.repoPath, remoteName, { env: opts.env });
     safeRemoteUrl = remoteUrl ? redactGitCredentials(remoteUrl) : null;

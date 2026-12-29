@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, 
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { AgearError, EXIT_CODES } from './errors.mjs';
-import { isGitRepo } from './git.mjs';
+import { checkGitInstalled, isGitRepo } from './git.mjs';
 import { isValidProjectName } from './safety.mjs';
 import { isHostCliAvailable } from '../hosts/common.mjs';
 
@@ -712,8 +712,14 @@ export function hostPaths() {
   };
 }
 
-export function assertWorkspaceInitialized(repoPath, { hint } = {}) {
-  if (!isGitRepo(repoPath)) {
+export function assertWorkspaceInitialized(repoPath, { hint, env } = {}) {
+  if (!isGitRepo(repoPath, { env })) {
+    if (!checkGitInstalled(env)) {
+      throw new AgearError('git is required on PATH.', {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'GIT_NOT_INSTALLED',
+      });
+    }
     throw new AgearError(hint || `Workspace is not initialized at ${repoPath}. Run \`agear init\` first.`, {
       exitCode: EXIT_CODES.NOT_INITIALIZED,
       code: 'NOT_INITIALIZED',

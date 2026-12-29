@@ -4,18 +4,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runCliResult } from '../src/cli.mjs';
+import { runConfig } from '../src/commands/config.mjs';
 import { runDoctor, runDoctorAsync } from '../src/commands/doctor.mjs';
+import { runStatus } from '../src/commands/status.mjs';
+import { runSync } from '../src/commands/sync.mjs';
 import {
   checkGitInstalled,
   currentBranch,
   getGitVersion,
   getRemoteUrl,
   hasHead,
+  invalidateGitCache,
   isGitRepo,
   resetGitVersionCache,
   runGit,
   runWithGitCache,
 } from '../src/core/git.mjs';
+import { buildDashboardState } from '../src/tui/dashboard.mjs';
 import { runSkillBrowser } from '../src/tui/browser.mjs';
 import { createScriptedTuiIO } from '../src/tui/terminal.mjs';
 import { createNodeScriptBin, resolveRealGit } from './_helpers/platform.mjs';
@@ -287,4 +292,166 @@ test('runSkillBrowser caches list scan across navigation and tab switches', asyn
     1,
     `expected exactly 1 initial list git check across 6 keypresses, got: ${git.readCalls().join(' | ')}`,
   );
+});
+
+test('runWithGitCache({ fresh: true }) isolates from outer store and invalidateGitCache clears symlink aliases', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-freshcache-')));
+  const shimDir = realpathSync(mkdtempSync(join(tmpdir(), 'agear-freshshim-')));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(shimDir, { recursive: true, force: true });
+  });
+
+  const { repo } = setupTempWorkspace(root);
+  const aliasLink = join(root, 'repo-symlink');
+  symlinkSync(repo, aliasLink);
+  const git = makeCountingGit(shimDir);
+  const env = { ...process.env, AGEAR_GIT_BIN: git.bin };
+
+  runWithGitCache(() => {
+    git.resetCalls();
+    assert.equal(isGitRepo(aliasLink, { env }), true);
+    assert.equal(currentBranch(aliasLink, { env }), 'main');
+    assert.equal(git.readCalls().length, 2);
+
+    // Clear via invalidateGitCache() (e.g. after cloneRepo hook or parent-dir init)
+    invalidateGitCache();
+    assert.equal(currentBranch(aliasLink, { env }), 'main');
+    assert.equal(git.readCalls().length, 3, 'invalidateGitCache must clear symlink alias entries');
+
+    // Fresh nested scope must not reuse outer cache entries
+    runWithGitCache(() => {
+      const before = git.readCalls().length;
+      assert.equal(isGitRepo(aliasLink, { env }), true);
+      assert.equal(git.readCalls().length, before + 1, 'fresh scope must query git instead of reusing outer store');
+    }, { fresh: true });
+  });
+});
+
+test('missing git degrades gracefully in config list and dashboard, and exits 1 (not 4) in status/sync', async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-missinggit-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const existingRepo = join(home, '.local', 'state', 'agear', 'repo');
+  const missingRepo = join(home, '.local', 'state', 'agear', 'missing-repo');
+  mkdirSync(join(home, '.config', 'agear'), { recursive: true });
+  mkdirSync(existingRepo, { recursive: true });
+
+  writeFileSync(join(home, '.config', 'agear', 'v2-config.json'), JSON.stringify({
+    version: 2,
+    repoPath: existingRepo,
+    remote: 'origin',
+    branch: 'main',
+    skillTargets: [join(home, '.agents', 'skills')],
+    hosts: 'auto',
+    projects: {},
+  }, null, 2));
+
+  const missingGitEnv = {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    AGEAR_GIT_BIN: join(root, 'does-not-exist-git'),
+    AGEAR_NO_UPDATE_CHECK: '1',
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+    NO_COLOR: '1',
+  };
+  withIsolatedEnv(t, missingGitEnv);
+  resetGitVersionCache();
+
+  // Existing repoDir + missing git must not crash config list or dashboard
+  const cfgRes = await runConfig(['list', '--json'], { json: true, env: process.env });
+  const cfgData = JSON.parse(cfgRes.text);
+  assert.equal(cfgData.ok, true);
+  assert.equal(cfgData.config.remoteUrl, null);
+
+  const dash = buildDashboardState({ env: process.env });
+  assert.equal(dash.initialized, false);
+
+  // Missing repoDir + missing git must exit 1 (GIT_NOT_INSTALLED), not exit 4 (NOT_INITIALIZED)
+  writeFileSync(join(home, '.config', 'agear', 'v2-config.json'), JSON.stringify({
+    version: 2,
+    repoPath: missingRepo,
+    remote: 'origin',
+    branch: 'main',
+    skillTargets: [join(home, '.agents', 'skills')],
+    hosts: 'auto',
+    projects: {},
+  }, null, 2));
+
+  await assert.rejects(
+    () => runStatus({ noFetch: true, env: process.env }),
+    err => err.code === 'GIT_NOT_INSTALLED' && err.exitCode === 1,
+  );
+  await assert.rejects(
+    () => runSync({ noPush: true, env: process.env }),
+    err => err.code === 'GIT_NOT_INSTALLED' && err.exitCode === 1,
+  );
+});
+
+test('doctor handles unborn branch without falsely reporting unpushed remote branch', t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agear-unborn-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const home = join(root, 'home');
+  const repo = join(home, '.local', 'state', 'agear', 'repo');
+  const remoteBare = join(root, 'remote.git');
+  mkdirSync(join(home, '.config', 'agear'), { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  runGit(['init', '--bare', '-b', 'main', remoteBare]);
+  runGit(['init', '-b', 'main'], { cwd: repo });
+  runGit(['remote', 'add', 'origin', remoteBare], { cwd: repo });
+
+  writeFileSync(join(home, '.config', 'agear', 'v2-config.json'), JSON.stringify({
+    version: 2,
+    repoPath: repo,
+    remote: 'origin',
+    branch: 'main',
+    skillTargets: [join(home, '.agents', 'skills')],
+    hosts: 'auto',
+    projects: {},
+  }, null, 2));
+  withIsolatedEnv(t, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    AGEAR_NO_UPDATE_CHECK: '1',
+    OMP_BIN: '/nonexistent/omp',
+    PI_BIN: '/nonexistent/pi',
+    DSH_BIN: '/nonexistent/dsh',
+    CODEX_BIN: '/nonexistent/codex',
+    OPENCODE_BIN: '/nonexistent/opencode',
+    NO_COLOR: '1',
+  });
+
+  const doc = runDoctor({ noFetch: true, json: true, env: process.env });
+  const syncCheck = doc.checks.find(c => c.id === 'workspace.sync');
+  assert.ok(syncCheck);
+  assert.doesNotMatch(syncCheck.detail, /not pushed yet/);
+});
+
+test('getGitVersion distinguishes Windows-style Path environment casing', t => {
+  const shimDir = realpathSync(mkdtempSync(join(tmpdir(), 'agear-pathcase-')));
+  t.after(() => rmSync(shimDir, { recursive: true, force: true }));
+
+  resetGitVersionCache();
+  const git = makeCountingGit(shimDir);
+  const v1 = getGitVersion({ AGEAR_GIT_BIN: git.bin, PATH: undefined, Path: '/dir-a' });
+  const v2 = getGitVersion({ AGEAR_GIT_BIN: git.bin, PATH: undefined, Path: '/dir-b' });
+  // On POSIX, spawnSync with PATH=undefined cannot find `node` for the shim shebang so
+  // `getGitVersion` returns null; what matters is that different `Path` keys miss cache.
+  if (v1 !== null && v2 !== null) {
+    assert.equal(git.readCalls().filter(c => c === '--version').length, 2, 'different Path values must not share cache key');
+  } else {
+    resetGitVersionCache();
+    const a = getGitVersion({ AGEAR_GIT_BIN: git.bin, PATH: `/dir-a:${process.env.PATH ?? ''}` });
+    const b = getGitVersion({ AGEAR_GIT_BIN: git.bin, PATH: `/dir-b:${process.env.PATH ?? ''}` });
+    assert.ok(a && b);
+    assert.equal(git.readCalls().filter(c => c === '--version').length, 2, 'different PATH values must not share cache key');
+  }
 });

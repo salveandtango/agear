@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadApplied, loadConfig, SUPPORTED_HOSTS } from '../core/config.mjs';
 import { AgearError, EXIT_CODES, SCHEMA_VERSION } from '../core/errors.mjs';
-import { isGitRepo } from '../core/git.mjs';
+import { checkGitInstalled, isGitRepo } from '../core/git.mjs';
 import { callout, icon, matchesQuery, section, stripControlChars, style } from '../core/ui.mjs';
 import { loadUpstreams } from '../core/upstream.mjs';
 import { discoverHostExtensions } from '../hosts/common.mjs';
@@ -158,7 +158,13 @@ const LIST_SCOPES = new Set([
 
 export function runList(args = [], opts = {}) {
   const cfg = loadConfig();
-  if (!isGitRepo(cfg.repoPath)) {
+  if (!isGitRepo(cfg.repoPath, { env: opts.env })) {
+    if (!checkGitInstalled(opts.env)) {
+      throw new AgearError('git is required on PATH.', {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'GIT_NOT_INSTALLED',
+      });
+    }
     throw new AgearError(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`, {
       exitCode: EXIT_CODES.NOT_INITIALIZED,
       code: 'NOT_INITIALIZED',

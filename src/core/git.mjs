@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { AgearError, EXIT_CODES } from './errors.mjs';
 import { prepareCommandSpawn } from './exec.mjs';
 
 const gitCacheStorage = new AsyncLocalStorage();
@@ -19,12 +20,13 @@ function getActiveGitCache() {
 }
 
 function cacheDirKey(dir, env) {
-  return `${resolve(dir)}\0${resolveGitBin(env ?? process.env)}`;
+  const gitBin = env?.AGEAR_GIT_BIN || process.env.AGEAR_GIT_BIN || 'git';
+  return `${resolve(dir)}\0${gitBin}`;
 }
 
 /** Run `fn` inside a per-command Git read-only metadata cache scope. Mutating git calls auto-invalidate. */
-export function runWithGitCache(fn) {
-  if (gitCacheStorage.getStore()) return fn();
+export function runWithGitCache(fn, { fresh = false } = {}) {
+  if (!fresh && gitCacheStorage.getStore()) return fn();
   const store = {
     isGitRepo: new Map(),
     remoteUrl: new Map(),
@@ -34,23 +36,14 @@ export function runWithGitCache(fn) {
   return gitCacheStorage.run(store, fn);
 }
 
-/** Invalidate cached Git metadata for `dir` (or all dirs when omitted) inside the active scope. */
-export function invalidateGitCache(dir = null) {
+/** Clear all cached Git metadata inside the active scope so aliases, symlinks, and parent-dir ops never stay stale. */
+export function invalidateGitCache() {
   const store = getActiveGitCache();
   if (!store) return;
-  if (!dir) {
-    store.isGitRepo.clear();
-    store.remoteUrl.clear();
-    store.currentBranch.clear();
-    store.hasHead.clear();
-    return;
-  }
-  const prefix = `${resolve(dir)}\0`;
-  for (const map of [store.isGitRepo, store.remoteUrl, store.currentBranch, store.hasHead]) {
-    for (const key of map.keys()) {
-      if (key.startsWith(prefix)) map.delete(key);
-    }
-  }
+  store.isGitRepo.clear();
+  store.remoteUrl.clear();
+  store.currentBranch.clear();
+  store.hasHead.clear();
 }
 
 /** Reset the memoized `git --version` cache (mainly for tests). */
@@ -566,6 +559,12 @@ function formatGitProcessError(error, args, timeout) {
       { code: 'ETIMEDOUT' }
     );
   }
+  if (error?.code === 'ENOENT') {
+    return new AgearError(
+      `git failed to start (git is required on PATH): ${redactGitCredentials(error?.message ?? String(error))}`,
+      { exitCode: EXIT_CODES.ERROR, code: 'GIT_NOT_INSTALLED' },
+    );
+  }
   return new Error(`git failed to start: ${redactGitCredentials(error?.message ?? String(error))}`);
 }
 
@@ -749,7 +748,8 @@ export async function runGitAsync(args, { cwd, allowFailure = false, input, time
 export function getGitVersion(env = process.env) {
   const childEnv = buildGitChildEnv(env);
   const gitBin = resolveGitBin(childEnv);
-  const key = `${gitBin}\0${childEnv.PATH ?? ''}`;
+  const pathKey = childEnv.PATH ?? childEnv.Path ?? childEnv.path ?? '';
+  const key = `${gitBin}\0${pathKey}`;
   if (gitVersionCache.has(key)) {
     return gitVersionCache.get(key);
   }

@@ -1,6 +1,7 @@
 import { loadApplied, loadConfig } from '../core/config.mjs';
 import {
   aheadBehind,
+  checkGitInstalled,
   conflictFiles,
   currentBranch,
   dirtyPaths,
@@ -27,16 +28,16 @@ import { t } from './theme.mjs';
  * Gather a fast, offline-first snapshot of workspace, projections, and onboarding health.
  */
 export function buildDashboardState(opts = {}) {
-  return runWithGitCache(() => buildDashboardStateInner(opts));
+  return runWithGitCache(() => buildDashboardStateInner(opts), { fresh: true });
 }
 
 function buildDashboardStateInner(opts = {}) {
   const cfg = loadConfig();
-  const initialized = isGitRepo(cfg.repoPath);
+  const initialized = checkGitInstalled(opts.env) && isGitRepo(cfg.repoPath, { env: opts.env });
   const envOpts = { env: opts.env, secretsFile: opts.secretsFile, checkGhAuth: opts.checkGhAuth };
   const hashCache = new Map();
   const envProfiles = loadAllEnvProfiles(cfg.repoPath);
-  const onboarding = inspectOnboarding(cfg, cfg.repoPath, { ...envOpts, envProfiles });
+  const onboarding = inspectOnboarding(cfg, cfg.repoPath, { ...envOpts, envProfiles, repoExists: initialized });
 
   if (!initialized) {
     return {

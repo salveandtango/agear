@@ -10,6 +10,7 @@ import { applyLocalDeletions, deletionLabel, planLocalDeletions } from '../core/
 import { AgearError, EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
 import {
   aheadBehind,
+  checkGitInstalled,
   commit,
   conflictFiles,
   createMemoizedGhAuthCheck,
@@ -516,7 +517,13 @@ export async function runSync(opts = {}) {
 
 async function runSyncInner(opts = {}) {
   const cfg = loadConfig();
-  if (!isGitRepo(cfg.repoPath)) {
+  if (!isGitRepo(cfg.repoPath, { env: opts.env })) {
+    if (!checkGitInstalled(opts.env)) {
+      throw new AgearError('git is required on PATH.', {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'GIT_NOT_INSTALLED',
+      });
+    }
     throw new AgearError(`Workspace is not initialized at ${cfg.repoPath}. Run \`agear init\` first.`, {
       exitCode: EXIT_CODES.NOT_INITIALIZED,
       code: 'NOT_INITIALIZED',
@@ -524,7 +531,7 @@ async function runSyncInner(opts = {}) {
   }
 
   const repoDir = cfg.repoPath;
-  const branch = currentBranch(repoDir);
+  const branch = currentBranch(repoDir, { env: opts.env });
   const remoteName = cfg.remote || 'origin';
   const remoteUrl = getRemoteUrl(repoDir, remoteName, { env: opts.env });
   const isPullOnly = Boolean(opts.pullOnly);
@@ -1083,8 +1090,11 @@ async function runSyncInner(opts = {}) {
             pullOnly: isPullOnly,
           });
         }
-        const counts = aheadBehind(repoDir, remoteName, branch);
-        if (counts.hasRemoteBranch && (!hasHead(repoDir) || counts.behind > 0)) {
+        const headExists = hasHead(repoDir, { env: opts.env });
+        const counts = headExists
+          ? aheadBehind(repoDir, remoteName, branch)
+          : { ahead: 0, behind: 0, hasRemoteBranch: remoteRefExists(repoDir, remoteName, branch) };
+        if (counts.hasRemoteBranch && (!headExists || counts.behind > 0)) {
           progress.update(`Merging ${remoteName}/${branch}...`);
           const merged = await mergeRefAsync(repoDir, `${remoteName}/${branch}`, { env: opts.env });
           if (merged.ok) {
