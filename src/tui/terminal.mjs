@@ -115,17 +115,44 @@ export function createTuiIO({ stdin = process.stdin, stdout = process.stdout } =
   const waiters = [];
   let listening = false;
   let wasRaw = false;
+  let pendingEscTimer = null;
+
+  const dispatch = (ev) => {
+    if (waiters.length > 0) {
+      const resolve = waiters.shift();
+      resolve(ev);
+    } else {
+      queue.push(ev);
+    }
+  };
+
+  const flushPendingEsc = () => {
+    if (pendingEscTimer) {
+      clearTimeout(pendingEscTimer);
+      pendingEscTimer = null;
+    }
+    dispatch({ name: 'escape', raw: '\x1b' });
+  };
 
   const onData = (chunk) => {
-    const events = parseKeyChunk(chunk);
-    for (const ev of events) {
-      if (waiters.length > 0) {
-        const resolve = waiters.shift();
-        resolve(ev);
-      } else {
-        queue.push(ev);
-      }
+    const str = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    // If a previous bare ESC was buffered awaiting a split CSI sequence, flush or combine.
+    if (pendingEscTimer) {
+      clearTimeout(pendingEscTimer);
+      pendingEscTimer = null;
+      const combined = `\x1b${str}`;
+      const events = parseKeyChunk(combined);
+      for (const ev of events) dispatch(ev);
+      return;
     }
+    // A lone ESC byte might be the start of a split arrow/CSI sequence; wait briefly before emitting escape.
+    if (str === '\x1b') {
+      pendingEscTimer = setTimeout(flushPendingEsc, 35);
+      if (pendingEscTimer.unref) pendingEscTimer.unref();
+      return;
+    }
+    const events = parseKeyChunk(str);
+    for (const ev of events) dispatch(ev);
   };
 
   return {
@@ -154,6 +181,10 @@ export function createTuiIO({ stdin = process.stdin, stdout = process.stdout } =
       listening = true;
     },
     exitRaw() {
+      if (pendingEscTimer) {
+        clearTimeout(pendingEscTimer);
+        pendingEscTimer = null;
+      }
       if (!listening) return;
       stdin.removeListener('data', onData);
       if (typeof stdin?.setRawMode === 'function') {
@@ -882,17 +913,28 @@ export async function textPrompt({
   let errorMsg = '';
 
   while (true) {
-    const displayVal = value
-      ? `${t.heading(value)}${t.accent('▏')}`
-      : `${t.muted(placeholder || '(empty)')}${t.accent('▏')}`;
+    // Cursor always sits at the actual insertion point right after `› `, NEVER at the end of a placeholder.
+    const inputLine = value
+      ? `  ${t.accent('›')} ${t.heading(value)}${t.accent('▏')}`
+      : `  ${t.accent('›')} ${t.accent('▏')}`;
+
+    const hintParts = [];
+    if (defaultValue) {
+      hintParts.push(`Enter keep "${defaultValue}" · Backspace edit`);
+    } else if (placeholder) {
+      hintParts.push(`Example: ${placeholder}`);
+    }
+    hintParts.push('Enter submit · Esc back');
+    const hintLine = `  ${t.muted(hintParts.join(' · '))}`;
 
     const lines = [
       ...(headerLines.length ? [...headerLines, ''] : []),
       `  ${t.heading(title)}`,
       ...(subtitle ? [`  ${t.muted(subtitle)}`] : []),
       '',
-      `  ${t.muted(promptLabel)} ${displayVal}`,
-      ...(defaultValue ? [t.muted(`  Press Enter to keep "${defaultValue}", Backspace to edit, Esc to cancel.`)] : [t.muted('  Type your answer and press Enter, or Esc to cancel.')]),
+      ...(promptLabel ? [`  ${t.muted(promptLabel)}`] : []),
+      inputLine,
+      hintLine,
     ];
 
     if (errorMsg) {
@@ -1018,6 +1060,12 @@ export async function confirmAction({
     const key = await io.readKey();
 
     if (key.name === 'ctrl-c' || key.name === 'escape') {
+      return false;
+    }
+    if (key.name === 'char' && (key.char === 'y' || key.char === 'Y')) {
+      return true;
+    }
+    if (key.name === 'char' && (key.char === 'n' || key.char === 'N')) {
       return false;
     }
     if (['up', 'down', 'left', 'right', 'tab'].includes(key.name)) {

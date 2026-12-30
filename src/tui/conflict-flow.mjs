@@ -830,11 +830,38 @@ async function resolveProjectionEntry(ctx, entry) {
       continue;
     }
 
+    const isLocal = pick.value === 'local';
+    const confirmed = await confirmAction({
+      title: isLocal
+        ? `Confirm Keep Local · ${displayPath(conflict)}`
+        : `Confirm Use Repo Version · ${displayPath(conflict)}`,
+      willDo: isLocal
+        ? [
+            `Copy local version into sync repo for ${displayPath(conflict)}`,
+            'Re-link/re-project local path(s) to the sync repo copy',
+          ]
+        : [
+            `Overwrite local copy of ${displayPath(conflict)} with the sync repo version`,
+            'Re-link/re-project local path(s) cleanly',
+          ],
+      willNotTouch: isLocal
+        ? ['Remote repository (until you run sync)']
+        : ['Sync repo copy'],
+      confirmLabel: isLocal ? 'Confirm Keep Local' : 'Confirm Use Repo',
+      cancelLabel: 'Cancel (back to conflict)',
+      dangerous: !isLocal,
+      defaultConfirm: false,
+      io: ctx.io,
+    });
+    if (!confirmed) {
+      continue;
+    }
+
     try {
-      resolveWithStrategy(ctx, entry, pick.value === 'local' ? 'local' : 'repo');
+      resolveWithStrategy(ctx, entry, isLocal ? 'local' : 'repo');
       entry.resolved = true;
       entry.choices = [pick.value];
-      entry.summary = pick.value === 'local' ? 'local' : 'repo';
+      entry.summary = isLocal ? 'local' : 'repo';
       return { status: 'resolved' };
     } catch (err) {
       statusBanner = `${icon.err()} ${t.err(formatResolutionError(err))}`;

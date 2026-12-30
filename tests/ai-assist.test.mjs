@@ -829,3 +829,122 @@ test('P2-2: preferredCli config command and multi-CLI label behavior', async () 
     assert.equal(loadConfig().aiAssist, undefined);
   });
 });
+
+import { buildDashboardMenuItems } from '../src/tui/dashboard.mjs';
+import { runInteractiveDoctor } from '../src/tui/index.mjs';
+import { textPrompt } from '../src/tui/terminal.mjs';
+import { stripAnsi } from '../src/core/ui.mjs';
+
+test('Owner Fix 1: textPrompt places cursor at column 0 right after › and shows Example hint below', async () => {
+  const io = createScriptedTuiIO(['escape'], { columns: 100, rows: 24 });
+  const res = await textPrompt({
+    title: 'Step 1/2 — Sync Repository',
+    promptLabel: 'Git repo (owner/repo or URL):',
+    placeholder: 'you/agent-skills (blank = local-only)',
+    allowEmpty: true,
+    io,
+  });
+  assert.equal(res.cancelled, true);
+  const frame = stripAnsi(io.frames[0]);
+  // Cursor sits immediately after `› `, NOT after the placeholder text.
+  assert.match(frame, /› ▏/u);
+  assert.doesNotMatch(frame, /local-only\)▏/u);
+  assert.match(frame, /Example: you\/agent-skills/u);
+});
+
+test('Owner Fix 2 & 6: runInteractiveDoctor renders 1 row per check and Esc pops 1 level back from sub-view', async () => {
+  await withIsolatedHome(async () => {
+    const io = createScriptedTuiIO([
+      'enter',  // enter first check detail sub-view
+      'escape', // Esc returns to Doctor summary (1 level)
+      'escape', // Esc exits Doctor summary back to caller (1 level)
+    ], { columns: 100, rows: 24 });
+    const res = await runInteractiveDoctor({ io, noFetch: true, backLabel: 'Back to dashboard' });
+    assert.equal(res.quit, false);
+    const out = stripAnsi(io.frames.join('\n'));
+    assert.match(out, /Diagnostics \(doctor · read-only\)/);
+    assert.match(out, /Back to Doctor summary/);
+  });
+});
+
+test('Owner Fix 4: projection Keep local / Use repo requires inline confirm and Esc leaves disk untouched', async () => {
+  await withIsolatedHome(async ({ home, xdgState }) => {
+    const repoPath = join(xdgState, 'agear', 'repo');
+    const repoSkillDir = join(repoPath, 'skills', 'esc-guard');
+    const localSkillRoot = join(home, '.agents', 'skills');
+    const localSkillDir = join(localSkillRoot, 'esc-guard');
+    mkdirSync(repoSkillDir, { recursive: true });
+    mkdirSync(localSkillDir, { recursive: true });
+    git(['init', '-b', 'main'], repoPath);
+    const repoOriginal = '---\nname: esc-guard\ndescription: Repo original\n---\n\nRepo.\n';
+    const localOriginal = '---\nname: esc-guard\ndescription: Local original\n---\n\nLocal.\n';
+    writeFileSync(join(repoSkillDir, 'SKILL.md'), repoOriginal, 'utf8');
+    writeFileSync(join(localSkillDir, 'SKILL.md'), localOriginal, 'utf8');
+    saveConfig({
+      repoPath,
+      remote: 'origin',
+      branch: 'main',
+      syncMode: 'read-write',
+      hosts: 'auto',
+      skillTargets: [localSkillRoot],
+      projects: {},
+    });
+    saveApplied({ version: 1, skills: {}, extensions: {}, projects: {}, mcp: {} });
+
+    const io = createScriptedTuiIO([
+      'enter',  // open projection conflict
+      '1',      // select Keep local
+      'escape', // cancel inline confirmation (MUST NOT write!)
+      '2',      // select Use repo
+      'n',      // decline inline confirmation (MUST NOT write!)
+      'escape', // back to conflict list
+      'escape', // exit resolver
+    ], { columns: 100, rows: 30 });
+    await runConflictResolver({ io });
+    assert.equal(readFileSync(join(repoSkillDir, 'SKILL.md'), 'utf8'), repoOriginal);
+    assert.equal(readFileSync(join(localSkillDir, 'SKILL.md'), 'utf8'), localOriginal);
+    assert.equal(collectConflicts(loadConfig(), loadApplied()).length, 1);
+  });
+});
+
+test('Owner Fix 5 & 7: compact Home has <= 10 rows, no duplicate Attention for local changes, Settings › sub-menu', () => {
+  const baseState = {
+    initialized: true,
+    cfg: { syncMode: 'read-write' },
+    merging: false,
+    totalConflicts: 0,
+    localUnits: ['skills/a/SKILL.md'],
+    hasPendingSync: true,
+    hasPendingApply: false,
+    hasAdoptOrLegacy: false,
+    onboarding: { unenabledTargets: [], unboundProjects: [], missingEnvProfiles: [] },
+    danglingEnvProfiles: [],
+    counts: {
+      totalSkills: 2,
+      syncedSkills: 2,
+      totalProjectSkills: 1,
+      boundProjects: 1,
+      projectLocalModified: 0,
+      locallyDeleted: 0,
+      adoptNew: 0,
+      upstreamUpdates: 0,
+      projectUntrackedSkills: 0,
+      mcpServers: 3,
+      mcpMissingEnv: 1,
+      mcpConflicts: 0,
+      mcpPending: 0,
+      danglingEnvProfiles: 0,
+      hostCount: 3,
+    },
+  };
+  const items = buildDashboardMenuItems(baseState);
+  assert.ok(items.length <= 10, `Expected <= 10 Home items for 0-scroll 24-row terminal, got ${items.length}`);
+  const values = items.map(i => i.value);
+  assert.equal(values.includes('diff'), false);
+  assert.equal(values.includes('ai-tools'), false);
+  assert.equal(values.includes('self-update'), false);
+  assert.ok(values.includes('settings'));
+  assert.equal(values.filter(v => v === 'sync').length, 1, 'Ordinary local changes must not duplicate Sync row');
+  const syncItem = items.find(i => i.value === 'sync');
+  assert.match(syncItem.badge || '', /1 local/u);
+});

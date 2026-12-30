@@ -124,7 +124,7 @@ test('uninitialized First-Run Home is zero-write and shows discovery stats & two
     const output = stripAnsi(io.frames.join('\n'));
     assert.match(output, /First-Run Home/);
     assert.match(output, /View read-only diagnostics/);
-    assert.match(output, /Read-Only Diagnostics \(doctor\)/);
+    assert.match(output, /Diagnostics \(doctor · read-only\)/);
     assert.doesNotMatch(output, /Step 1\/2 — Sync Repository/);
     assert.equal(existsSync(join(root, '.agear')), false, 'Viewing diagnostics from First-Run Home must remain zero-write');
     assert.equal(existsSync(join(root, '.local')), false, 'Uninitialized First-Run Home must not create ~/.local state/cache');
@@ -143,17 +143,22 @@ test('dashboard renders 4 task categories, safety labels, conditional Attention 
 
     const cleanState = buildDashboardState({ checkGhAuth: false });
     const cleanItems = buildDashboardMenuItems(cleanState);
-    const cleanSeparators = cleanItems.filter(i => i.separator).map(i => i.separator);
-    assert.deepEqual(cleanSeparators, [
-      'Sync & Updates',
-      'Gear & Projects',
-      'Diagnostics & Secrets',
-      'Settings',
+    const cleanValues = cleanItems.filter(i => !i.separator).map(i => i.value);
+    assert.deepEqual(cleanValues, [
+      'sync',
+      'update',
+      'browse',
+      'projects',
+      'mcp',
+      'doctor',
+      'env',
+      'settings',
+      'quit',
     ]);
     assert.equal(modeLabel('read-only'), '[Read-only · no file changes]');
     assert.equal(modeLabel('confirm'), '[Preview first · confirms before writing]');
 
-    // When unmanaged projection conflicts exist, Attention routes directly to interactive 'conflicts' resolver.
+    // When unmanaged projection conflicts exist, top Resolve conflicts item routes to 'conflicts'.
     const conflictState = {
       ...cleanState,
       totalConflicts: 2,
@@ -164,8 +169,8 @@ test('dashboard renders 4 task categories, safety labels, conditional Attention 
     assert.match(rec.label, /2 unmanaged conflict/);
 
     const conflictItems = buildDashboardMenuItems(conflictState);
-    const conflictSeparators = conflictItems.filter(i => i.separator).map(i => i.separator);
-    assert.equal(conflictSeparators[0], 'Attention');
+    assert.equal(conflictItems[0].value, 'conflicts');
+    assert.match(conflictItems[0].label, /Resolve 2 conflict/);
   } finally {
     restore();
   }
@@ -580,9 +585,11 @@ test('P1-4 & P2-4: host-only conflict routes to inspect-conflicts, MCP issues su
     assert.equal(computeRecommendation(mcpIssueState).action, 'mcp');
     assert.match(stripAnsi(renderDashboardHeader(mcpIssueState, '0.2.1').join('\n')), /2 MCP missing env/);
 
-    // Add skill entry restored under Gear & Projects.
+    // Compact Home folds Add skill into Skills browser [a] and keeps Home <= 10 rows.
     const menuValues = buildDashboardMenuItems(base).filter(i => !i.separator).map(i => i.value);
-    assert.ok(menuValues.includes('add'), 'Add skill must be restored in dashboard menu');
+    assert.ok(menuValues.length <= 10, `Compact Home should have <= 10 rows, got ${menuValues.length}`);
+    assert.ok(menuValues.includes('settings'), 'Settings › sub-menu must exist');
+    assert.equal(menuValues.includes('diff'), false, 'Standalone Diff should be folded into Sync preview');
   } finally {
     restore();
   }

@@ -130,19 +130,26 @@ function renderGateLines(gates) {
   );
 }
 
-async function confirmAiConsent({
+/**
+ * Single-screen context-first AI consent + CLI selection.
+ * Shows what will be sent & safety guarantees FIRST at the top, then lets the user
+ * pick which CLI to run (or confirm/cancel) right below — zero redundant double-confirm screen.
+ */
+async function confirmAndChooseAiCli({
   title,
   willDo = [],
   willNotTouch = [],
   previewText = '',
-  confirmLabel = '[y] Yes, ask AI',
-  cancelLabel = '[n] No, return to manual options',
+  clis = [],
   io,
 }) {
+  if (!Array.isArray(clis) || !clis.length) return null;
+
+  const preferred = clis.find(c => c.preferred) ?? null;
   const headerLines = [
     `  ${icon.info()} ${t.heading(title)}`,
     '',
-    `  ${t.muted('What will happen')}`,
+    `  ${t.muted('What will be sent')}`,
     ...willDo.map(l => `    ${icon.bullet()} ${l}`),
     '',
     `  ${t.muted('Safety guarantees')}`,
@@ -151,42 +158,71 @@ async function confirmAiConsent({
       ? ['', ...callout('Redacted Snippet (sent via stdin)', previewText.split(/\r?\n/u), 'info').split('\n').map(l => `  ${l}`)]
       : []),
   ];
-  const pick = await selectMenu({
-    headerLines,
-    items: [
-      { value: 'yes', label: confirmLabel, recommended: true },
-      { value: 'no', label: cancelLabel },
-    ],
-    footerHint: 'y Yes · n No · ↑/↓ Move · Enter Select · Esc Cancel',
-    hotkeys: { y: 'yes', n: 'no' },
-    io,
-  });
-  return pick.type === 'select' && pick.value === 'yes';
-}
 
-async function chooseAiCli(io, clis) {
-  if (!Array.isArray(clis) || !clis.length) return null;
-  if (clis.length === 1) return clis[0];
-  const preferred = clis.find(c => c.preferred);
-  if (preferred) return preferred;
-  const pick = await selectMenu({
-    headerLines: [
-      `  ${icon.info()} ${t.heading('Choose Local AI CLI')}`,
-      `  ${t.muted('All calls run non-interactively via stdin with no disk-write access.')}`,
-    ],
-    items: clis.map(cli => ({
+  // Single CLI or locked preferredCli: direct [y] Yes / [n] No (+ [c] Switch when multiple exist).
+  if (clis.length === 1 || preferred) {
+    const active = preferred ?? clis[0];
+    const items = [
+      {
+        value: `cli:${active.id}`,
+        label: `[y] Yes, ask ${active.label}`,
+        badge: active.preferred ? 'preferred' : active.active ? 'active host' : 'on PATH',
+        badgeTone: active.preferred || active.active ? 'ok' : 'muted',
+        recommended: true,
+        description: `Invoke \`${active.bin}\` read-only over stdin.`,
+      },
+      ...(clis.length > 1
+        ? [{
+            value: 'switch',
+            label: '[c] Switch AI CLI',
+            description: `Choose from ${clis.length} detected local AI CLIs.`,
+          }]
+        : []),
+      {
+        value: 'cancel',
+        label: '[n] No, return to manual options',
+      },
+    ];
+    const hotkeys = { y: `cli:${active.id}`, n: 'cancel', ...(clis.length > 1 ? { c: 'switch' } : {}) };
+    const pick = await selectMenu({
+      headerLines,
+      items,
+      footerHint: clis.length > 1
+        ? 'y Yes · c Switch · n No · ↑/↓ Move · Enter Select · Esc Cancel'
+        : 'y Yes · n No · ↑/↓ Move · Enter Select · Esc Cancel',
+      hotkeys,
+      io,
+    });
+    if (pick.type === 'quit') return { quit: true };
+    if (pick.type !== 'select' || pick.value === 'cancel') return null;
+    if (pick.value === `cli:${active.id}`) return active;
+    // Fall through to multi-CLI picker on [c] Switch
+  }
+
+  // Multiple CLIs: selecting a CLI directly confirms & runs it on this single screen.
+  const items = [
+    ...clis.map(cli => ({
       value: cli.id,
-      label: cli.label,
+      label: `Ask ${cli.label}`,
       badge: cli.preferred ? 'preferred' : cli.active ? 'active host' : 'on PATH',
       badgeTone: cli.preferred || cli.active ? 'ok' : 'muted',
       recommended: cli.recommended,
-      description: `Invoke \`${cli.bin}\` read-only over stdin.`,
+      description: `Confirm & invoke \`${cli.bin}\` read-only over stdin.`,
     })),
-    footerHint: '↑/↓ Move · Enter Select · Esc Cancel',
+    {
+      value: 'cancel',
+      label: '[n] Cancel (back to manual options)',
+    },
+  ];
+  const pick = await selectMenu({
+    headerLines,
+    items,
+    footerHint: '↑/↓ Move · Enter Confirm & Ask · n/Esc Cancel',
+    hotkeys: { n: 'cancel' },
     io,
   });
   if (pick.type === 'quit') return { quit: true };
-  if (pick.type !== 'select') return null;
+  if (pick.type !== 'select' || pick.value === 'cancel') return null;
   return clis.find(c => c.id === pick.value) ?? null;
 }
 
@@ -405,24 +441,21 @@ export function buildAiConflictAction({
         }
       }
 
-      const chosen = await chooseAiCli(io, clis);
-      if (chosen?.quit) return { status: 'quit' };
-      if (!chosen) return { status: 'stay' };
-      const consent = await confirmAiConsent({
-        title: `Ask ${chosen.label} to Assist?`,
+      const chosen = await confirmAndChooseAiCli({
+        title: `AI Conflict Assist · ${texts.targetRel}`,
         willDo: [
-          `Send ${texts.targetRel} (${scope}) to local \`${chosen.bin}\` via stdin`,
+          `Send ${texts.targetRel} (${scope}) via stdin`,
           'Show summary, 3 validation checks, and diff preview before applying',
         ],
         willNotTouch: [
           'Zero disk-write access for the AI CLI',
           'No files are modified unless you confirm [y] Apply after review',
         ],
-        confirmLabel: '[y] Yes, ask AI',
-        cancelLabel: '[n] No, return to manual options',
+        clis,
         io,
       });
-      if (!consent) return { status: 'stay' };
+      if (chosen?.quit) return { status: 'quit' };
+      if (!chosen) return { status: 'stay' };
 
       const prompt = buildConflictMergePrompt({
         filePath: texts.targetRel,
@@ -530,10 +563,6 @@ export function buildAiSecretAction({
         };
       }
 
-      const chosen = await chooseAiCli(io, clis);
-      if (chosen?.quit) return { status: 'quit' };
-      if (!chosen) return { status: 'stay' };
-
       const allowRules = repoPath ? loadAllowSecretRules(repoPath) : [];
       const originalText = readTextIfExists(targetAbs);
       if (!originalText) {
@@ -559,7 +588,7 @@ export function buildAiSecretAction({
         placeholders: redacted.placeholders,
       });
 
-      // Mandatory pre-send zero-egress safety guard before even asking consent.
+      // Mandatory pre-send zero-egress safety guard before showing consent / calling AI.
       const egressCheck = assertZeroSecretEgress(prompt, targetRel, {
         allowRules,
         knownSecretValues: redacted.knownSecretValues,
@@ -578,10 +607,10 @@ export function buildAiSecretAction({
         .slice(0, 6)
         .map(line => truncateVisible(line, Math.max(30, (Number(io?.columns) || 80) - 10)));
 
-      const consent = await confirmAiConsent({
-        title: `Ask ${chosen.label} to Refactor Redacted File?`,
+      const chosen = await confirmAndChooseAiCli({
+        title: `Zero-Egress Secret Refactor · ${targetRel}`,
         willDo: [
-          `Send REDACTED ${targetRel} (${redacted.placeholders.length} placeholder(s)) to \`${chosen.bin}\` via stdin`,
+          `Send REDACTED ${targetRel} (${redacted.placeholders.length} placeholder(s)) via stdin`,
           'Preview refactored code and env var mapping before applying',
         ],
         willNotTouch: [
@@ -589,11 +618,11 @@ export function buildAiSecretAction({
           'Real secret values stay in memory and are saved to local 0600 secrets.env only after you confirm',
         ],
         previewText: snippetLines.join('\n') || '(redacted)',
-        confirmLabel: '[y] Yes, ask AI',
-        cancelLabel: '[n] No, return to manual options',
+        clis,
         io,
       });
-      if (!consent) return { status: 'stay' };
+      if (chosen?.quit) return { status: 'quit' };
+      if (!chosen) return { status: 'stay' };
 
       // Defense-in-depth: verify again right before spawning AI CLI.
       const secondCheck = assertZeroSecretEgress(prompt, targetRel, {

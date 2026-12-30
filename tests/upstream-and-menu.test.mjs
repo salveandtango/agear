@@ -64,15 +64,11 @@ test('update -h documents -j/--json, main help groups core vs advanced, and TUI 
   await runCli(['init']);
   const state = buildDashboardState();
   const menu = buildDashboardMenuItems(state);
-  const separators = menu.filter(i => i.separator).map(i => i.separator);
-  assert.ok(separators.includes('Sync & Updates'));
-  assert.ok(separators.includes('Gear & Projects'));
-  assert.ok(separators.includes('Diagnostics & Secrets'));
-  assert.ok(separators.includes('Settings'));
   const menuValues = menu.filter(i => !i.separator && i.value !== 'quit').map(i => i.value);
-  for (const required of ['sync', 'update', 'diff', 'browse', 'projects', 'mcp', 'doctor', 'env', 'ai-tools', 'onboard', 'completion', 'self-update']) {
-    assert.ok(menuValues.includes(required), `missing dashboard item: ${required}`);
+  for (const required of ['sync', 'update', 'browse', 'projects', 'mcp', 'doctor', 'env', 'settings']) {
+    assert.ok(menuValues.includes(required), `missing compact dashboard item: ${required}`);
   }
+  assert.ok(menuValues.length <= 10, `compact Home must fit in 24-row terminal without scroll, got ${menuValues.length}`);
 });
 
 test('upstream updates surface in status, TUI dashboard, and pull cleanly via agear sync --with-updates', async t => {

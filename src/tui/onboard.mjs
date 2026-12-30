@@ -77,12 +77,10 @@ export async function runOnboardWizard(opts = {}) {
       const repoPrompt = await textPrompt({
         headerLines: brandHeader,
         title: 'Step 1/2 — Sync Repository',
-        subtitle: alreadyInit
-          ? `Workspace: ${cfg.repoPath}. Keep or update your Git remote.`
-          : 'Enter owner/repo (e.g. you/agent-skills), a full Git URL, or leave blank for local-only.',
+        subtitle: alreadyInit ? `Workspace: ${cfg.repoPath}` : '',
         promptLabel: 'Git repo (owner/repo or URL):',
         defaultValue: initialRepoInput,
-        placeholder: 'owner/repo or https://github.com/owner/repo.git (blank = local-only)',
+        placeholder: 'you/agent-skills (blank = local-only)',
         allowEmpty: true,
         validate: val => {
           if (!val) return null;
