@@ -1125,3 +1125,82 @@ test('Delta P1-4: Settings Esc chain returns to Settings, rapid double ESC coale
     assert.match(allOut, /Back to settings/);
   });
 });
+
+test('Fiky fix 1: secret --mock-ai strips enclosing quotes so refactored output passes validation with 0 findings', () => {
+  const sandbox = setupSandbox('secret', { withMockAi: true });
+  try {
+    const scriptPath = join(sandbox.repoDir, 'skills', 'demo-api', 'run.mjs');
+    const rawText = readFileSync(scriptPath, 'utf8');
+    const redacted = redactSecretsToPlaceholders(rawText, 'skills/demo-api/run.mjs');
+    assert.equal(redacted.ok, true);
+
+    const payload = JSON.stringify({
+      task: 'secret-refactor',
+      file: {
+        filePath: 'skills/demo-api/run.mjs',
+        redactedContent: redacted.redactedText,
+        placeholders: redacted.placeholders,
+      },
+    });
+    const mockScript = join(sandbox.sandboxRoot, 'mock-bin', 'mock-claude-impl.mjs');
+    const out = execFileSync(process.execPath, [mockScript], {
+      input: payload,
+      encoding: 'utf8',
+      env: sandbox.env,
+    });
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.refactoredContent.includes("'process.env.OPENAI_API_KEY'"), false);
+    assert.ok(parsed.refactoredContent.includes('process.env.OPENAI_API_KEY'));
+    const validation = validateRefactoredSecretOutput(parsed, 'skills/demo-api/run.mjs', redacted.placeholderMap);
+    assert.equal(validation.ok, true);
+    assert.equal(validation.gates.find(g => g.name === 'Zero secret findings')?.ok, true);
+  } finally {
+    rmSync(sandbox.sandboxRoot, { recursive: true, force: true });
+  }
+});
+
+test('Fiky fix 2: SKILL.md body hunk runs frontmatter gate and reports PASS (not N/A)', async () => {
+  await withIsolatedHome(async ({ home, xdgState }) => {
+    const repoPath = join(xdgState, 'agear', 'repo');
+    const skillPath = join(repoPath, 'skills', 'body-hunk', 'SKILL.md');
+    mkdirSync(dirname(skillPath), { recursive: true });
+    git(['init', '-b', 'main'], repoPath);
+    const fm = '---\nname: body-hunk\ndescription: Body hunk test\n---\n\n';
+    writeFileSync(skillPath, `${fm}# Body\n\nBase text.\n`, 'utf8');
+    git(['add', '.'], repoPath);
+    git(['commit', '-m', 'base'], repoPath);
+    git(['checkout', '-b', 'remote'], repoPath);
+    writeFileSync(skillPath, `${fm}# Body\n\nRemote text.\n`, 'utf8');
+    git(['commit', '-am', 'remote'], repoPath);
+    git(['checkout', 'main'], repoPath);
+    writeFileSync(skillPath, `${fm}# Body\n\nLocal text.\n`, 'utf8');
+    git(['commit', '-am', 'local'], repoPath);
+    try { git(['merge', 'remote'], repoPath); } catch { /* expected */ }
+
+    saveConfig({
+      repoPath,
+      remote: 'origin',
+      branch: 'main',
+      syncMode: 'read-write',
+      hosts: 'auto',
+      skillTargets: [join(home, '.agents', 'skills')],
+      projects: {},
+    });
+    saveApplied({ version: 1, skills: {}, extensions: {}, projects: {}, mcp: {} });
+
+    const extraConflictActions = buildAiConflictAction({
+      env: { CLAUDECODE: '1' },
+      whichFn: (bin) => (bin === 'claude' ? '/usr/bin/claude' : null),
+      invokeFn: async () => ({
+        ok: true,
+        cli: 'claude',
+        data: { summary: 'Merged body.', mergedContent: 'Local text.\nRemote text.\n' },
+      }),
+    });
+    const io = createScriptedTuiIO(['enter', 'a', 'y', 'n', 'escape', 'escape'], { columns: 100, rows: 30 });
+    await runConflictResolver({ io, extraConflictActions });
+    const out = stripAnsi(io.frames.join('\n'));
+    assert.match(out, /Valid SKILL\.md frontmatter — Valid YAML frontmatter/);
+    assert.doesNotMatch(out, /N\/A \(not a SKILL\.md file\)/);
+  });
+});

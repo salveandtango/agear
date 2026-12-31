@@ -107,11 +107,21 @@ const CONFIG_KEYS = Object.freeze([
   ['branch', 'Git branch used for sync'],
   ['syncMode', 'read-write or read-only sync mode'],
   ['ignoredSkills', 'Machine-local ignored skill entries'],
+  ['preferredCli', 'Preferred local AI CLI for conflict & secret assist'],
 ]);
 
 const SYNC_MODE_VALUES = Object.freeze([
   ['read-write', 'Normal bidirectional sync (default)'],
   ['read-only', 'Pull and apply only; no repo writes'],
+]);
+
+const PREFERRED_CLI_VALUES = Object.freeze([
+  ['auto', 'Auto-detect installed AI CLI'],
+  ['claude', 'Claude Code'],
+  ['codex', 'Codex CLI'],
+  ['gemini', 'Gemini CLI'],
+  ['opencode', 'OpenCode'],
+  ['pi', 'Pi'],
 ]);
 
 const TOOL_VALUES = Object.freeze([
@@ -1255,6 +1265,7 @@ export function getCompletions({ shell: _shell = '', cword, words = [], env = pr
       if (sub === 'set' && pos.length === 2) {
         const key = pos[1];
         if (key === 'syncMode') return filterAndRank(toItems(SYNC_MODE_VALUES), current);
+        if (key === 'preferredCli') return filterAndRank(toItems(PREFERRED_CLI_VALUES), current);
         if (key === 'tools') return filterAndRank(completeCommaSeparated(toItems(TOOL_VALUES), current), current);
         if (key === 'hosts') return filterAndRank(completeCommaSeparated(toItems([...HOST_VALUES, ['auto', 'Auto-detect hosts']]), current), current);
         if (key === 'skillTargets') return filterAndRank(completeCommaSeparated(toItems(SKILL_TARGET_VALUES), current), current);

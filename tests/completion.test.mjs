@@ -481,7 +481,7 @@ test('agear __complete fast path resolves dynamic contexts accurately across all
 
   // 9. config
   const cfgKeys = parseLines(runCompleteBin(['--shell', 'zsh', '--cword', '3', '--', 'agear', 'config', 'set', ''], fx.env).stdout).map(i => i.value);
-  assert.deepEqual(cfgKeys, ['branch', 'hosts', 'ignoredSkills', 'remote', 'repo', 'skillTargets', 'syncMode', 'tools']);
+  assert.deepEqual(cfgKeys, ['branch', 'hosts', 'ignoredSkills', 'preferredCli', 'remote', 'repo', 'skillTargets', 'syncMode', 'tools']);
   const syncModes = parseLines(runCompleteBin(['--shell', 'zsh', '--cword', '4', '--', 'agear', 'config', 'set', 'syncMode', ''], fx.env).stdout).map(i => i.value);
   assert.deepEqual(syncModes, ['read-only', 'read-write']);
   const toolIds = parseLines(runCompleteBin(['--shell', 'zsh', '--cword', '4', '--', 'agear', 'config', 'set', 'tools', ''], fx.env).stdout).map(i => i.value);
@@ -514,6 +514,16 @@ test('agear __complete fast path resolves dynamic contexts accurately across all
   assert.deepEqual(psParsed.words, ['agear', 'completion']);
   const psDropRes = parseLines(runCompleteBin(['--shell', 'powershell', '--cword', '2', 'agear', 'completion'], fx.env).stdout);
   assert.deepEqual(psDropRes.map(i => i.value), ['bash', 'fish', 'powershell', 'zsh']);
+});
+
+test('agear __complete offers preferredCli config key and its six CLI values', t => {
+  const fx = createFixtureWorkspace(t);
+  const getKeys = parseLines(runCompleteBin(['--shell', 'zsh', '--cword', '3', '--', 'agear', 'config', 'get', ''], fx.env).stdout).map(i => i.value);
+  assert.ok(getKeys.includes('preferredCli'), `config get <TAB> must include preferredCli, got: ${getKeys.join(',')}`);
+  const setKeys = parseLines(runCompleteBin(['--shell', 'zsh', '--cword', '3', '--', 'agear', 'config', 'set', ''], fx.env).stdout).map(i => i.value);
+  assert.ok(setKeys.includes('preferredCli'), `config set <TAB> must include preferredCli, got: ${setKeys.join(',')}`);
+  const cliValues = parseLines(runCompleteBin(['--shell', 'zsh', '--cword', '4', '--', 'agear', 'config', 'set', 'preferredCli', ''], fx.env).stdout).map(i => i.value);
+  assert.deepEqual(cliValues, ['auto', 'claude', 'codex', 'gemini', 'opencode', 'pi']);
 });
 
 test('agear __complete is fail-safe, read-only, injection-safe, and fast on missing/corrupt state', t => {

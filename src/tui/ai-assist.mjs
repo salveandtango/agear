@@ -245,7 +245,7 @@ function getConflictTexts(actionCtx) {
       workingContent: `${hunk.local ?? ''}\n${hunk.remote ?? ''}`,
       baseContent: null,
       diffBefore: hunk.local ?? '',
-      checkFrontmatter: isSkillMdPath(conflict.file) && (/^---/mu.test(hunk.local ?? '') || /^---/mu.test(hunk.remote ?? '')),
+      checkFrontmatter: isSkillMdPath(conflict.file),
     };
   }
   if (scope === 'projection') {

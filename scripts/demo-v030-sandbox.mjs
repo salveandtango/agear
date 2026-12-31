@@ -131,7 +131,12 @@ if (payload.task === 'secret-refactor') {
   let refactored = String(payload.file?.redactedContent ?? '');
   const envVars = placeholders.map((p, idx) => {
     const name = idx === 0 ? 'OPENAI_API_KEY' : 'DEMO_SECRET_' + (idx + 1);
-    refactored = refactored.replaceAll(p.placeholder, 'process.env.' + name);
+    const expr = 'process.env.' + name;
+    refactored = refactored
+      .replaceAll("'" + p.placeholder + "'", expr)
+      .replaceAll('"' + p.placeholder + '"', expr)
+      .replaceAll('\`' + p.placeholder + '\`', expr)
+      .replaceAll(p.placeholder, expr);
     return { name, placeholder: p.placeholder, description: 'Demo refactored secret variable' };
   });
   process.stdout.write(JSON.stringify({

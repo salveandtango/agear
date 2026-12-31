@@ -90,8 +90,11 @@ Run `agear` with no arguments to open the interactive TUI. On a new machine, it 
 | `u` | Unmark all marked items |
 | `PageUp` / `PageDown` | Scroll long output viewers |
 | `1` / `2` / `3` / `e` | In the interactive conflict resolver: keep local (`1`), use remote (`2`), preview keep both (`3`), or edit manually in `$VISUAL` / `$EDITOR` (`e`) |
+| `a` | In conflict or blocked-secret screens: ask your local AI CLI to assist merging a conflicted file or refactoring a blocked secret (explicit confirm first; see below). In Skills browser: add a skill in normal mode, or mark all visible items once `Space` enters selection mode |
 
 The footer shows the keys available on the current screen. In the sync preview, `Enter` runs the sync and `Esc` cancels it. In the interactive conflict resolver, `Esc` exits without staging or committing, and the `Abort` confirmation defaults to `Cancel`.
+
+**v0.3.0 TUI.** The dashboard now opens on a zero-write health-check first screen when the machine is not yet initialized (it runs `doctor` without touching disk), then a compact `80×24` home. The Skills armory adds single-key actions: `a` add a skill (normal mode; mark all in `Space` selection mode), `e` edit in `$EDITOR`, `o` open, `m` move between global and projects (`u` unmarks all). New MCP board and Settings screens manage `mcp/*.json` templates and local config (including `preferredCli`) without leaving the TUI.
 
 ## How it works
 
@@ -109,6 +112,11 @@ In an interactive TTY, hitting conflicts during `agear sync`, running `agear res
 - **Conflict list → hunk-by-hunk resolution**: pick a conflicted file to compare each hunk (`│ Local` vs `│ Remote`) using `[1]` keep local, `[2]` use remote (GitHub), `[3]` keep both (shows a merge preview first and warns about same-key or JSON syntax risks), or `[e]` edit in `$VISUAL` / `$EDITOR` (validated on save to reject leftover conflict markers and plaintext secrets). Once you resolve every hunk in a file, Agear stages it and returns to the file list.
 - **One-step finish & safe defaults**: once all conflicts are resolved, you can run **`Preview merged diff`** and finish in one step with **`Commit merge & push`** (**`Apply projections`** for projection-only conflicts, or **`Commit merge (local only)`** when there is no remote or you pass `--no-push`). Delete/modify conflicts offer only two choices (no `Keep both`), `Esc` returns without staging or committing, and the **`Abort`** confirmation defaults to **`Cancel`**.
 - **Agent & non-interactive contract**: passing `-j` / `--json` or `--dry-run` / `--abort`, running without a TTY, or specifying an explicit `<id>` (`agear resolve <id> ...`) bypasses the interactive UI and keeps the Agent JSON protocol unchanged.
+- **Local AI CLI assist (`[a]`)**: from the conflict list or a blocked-secret screen, `[a]` asks your local AI CLI (Claude, Codex, Gemini, OpenCode, or Pi — pick with `agear config set preferredCli`) to merge the conflicted file or refactor the secret. It always confirms explicitly first, and the result must pass three deterministic checks before Agear accepts it: zero leftover conflict markers, a valid `SKILL.md` frontmatter (for skill files), and zero secret findings.
+
+### Zero-egress secret refactoring (v0.3.0)
+
+When `agear sync` blocks a plaintext secret (`SECRET_DETECTED`, exit `3`), the TUI offers `[a]` to refactor it with your local AI CLI **without the real value ever leaving the machine**: Node replaces each detected secret with a `<SECRET_PLACEHOLDER_N>` token in local memory and sends only the redacted prompt so the CLI rewrites hardcoded literals into env-var references. Real secret values are written only to the local `0600` `~/.config/agear/secrets.env` and `env-profiles.json` — never back into the synced skill file. PEM private keys are intercepted and routed to manual handling instead of being sent to the CLI.
 
 ### Windows link projection
 
@@ -139,7 +147,7 @@ Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](h
 | `agear upstream [list\|import-lock\|pin\|remove]` | Inspect or manage tracked upstream sources |
 | `agear env [list\|add\|check\|setup\|set\|unset\|remove]` | Declare, check, and store local secret variables |
 | `agear run -p <profile> -- <cmd>` | Run a command with scoped environment injection |
-| `agear config [list\|get\|set]` | Configure tool targets, hosts, remote, `syncMode`, and ignored skills |
+| `agear config [list\|get\|set]` | Configure tool targets, hosts, remote, `syncMode`, ignored skills, and `preferredCli` (`agear config set preferredCli <claude\|codex\|gemini\|opencode\|pi\|auto>`) |
 | `agear path` | Print the sync workspace directory path |
 | `agear completion <bash\|zsh\|fish\|powershell>` | Generate dynamic shell Tab completion scripts |
 | `agear doctor [--no-fetch]` | Diagnose Node.js, Git/`gh`, targets, projects, and credentials |
