@@ -154,7 +154,6 @@ export function createTuiIO({ stdin = process.stdin, stdout = process.stdout } =
     // and rapid double-taps coalesce into a single escape.
     if (/^\x1b+$/u.test(str)) {
       pendingEscTimer = setTimeout(flushPendingEsc, 35);
-      if (pendingEscTimer.unref) pendingEscTimer.unref();
       return;
     }
     const events = parseKeyChunk(str);
