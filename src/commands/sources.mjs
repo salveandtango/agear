@@ -799,13 +799,18 @@ export async function syncExternalSource(sourceEntry, cfg, ledger, opts = {}) {
       },
     });
 
-    // Keep manifest skills list updated.
+    // Keep manifest skills list updated (only rewrite when skills actually changed).
     const manifest = readSourceManifest(cacheDir);
     if (manifest) {
-      writeSourceManifest(cacheDir, {
-        ...manifest,
-        skills: listSkillsInSourceDir(cacheDir),
-      });
+      const nextSkills = listSkillsInSourceDir(cacheDir);
+      const changed = nextSkills.length !== manifest.skills.length
+        || nextSkills.some((s, i) => s !== manifest.skills[i]);
+      if (changed) {
+        writeSourceManifest(cacheDir, {
+          ...manifest,
+          skills: nextSkills,
+        });
+      }
     }
   }
 
@@ -818,7 +823,11 @@ export async function syncExternalSource(sourceEntry, cfg, ledger, opts = {}) {
       return { ...summary, status: 'secret-blocked', code: 'SECRET_DETECTED', message: err.message, exitCode: EXIT_CODES.SECRET_BLOCKED };
     }
     stageAll(cacheDir, { env: opts.env });
-    commit(cacheDir, `sync(${hostname()}): update ${sourceEntry.project || sourceEntry.id}`, { env: opts.env });
+    // Guard against CRLF-only stat dirtiness where `git add -A` stages nothing on Windows.
+    const hasStaged = runGit(['diff', '--cached', '--quiet'], { cwd: cacheDir, env: opts.env, allowFailure: true }).status !== 0;
+    if (hasStaged) {
+      commit(cacheDir, `sync(${hostname()}): update ${sourceEntry.project || sourceEntry.id}`, { env: opts.env });
+    }
   }
 
   // Fetch & merge remote.
