@@ -1020,18 +1020,28 @@ export function runDoctor(opts = {}) {
         fix: 'Fix or reset your agear v2-config.json file',
       });
     } else if (!gitInstalled || !isGitRepo(cfg.repoPath, { env: opts.env })) {
+      const extSources = Object.values(cfg.sources ?? {});
+      const consumerMode = gitInstalled && extSources.length > 0;
       const invRes = collectSkillInventory(cfg, false, { platform: opts.platform, hashCache });
       skillInventory = invRes.inventory;
       skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
-      addCheck({
-        id: 'workspace.init',
-        title: 'Sync workspace',
-        status: 'fail',
-        detail: !gitInstalled
-          ? `Cannot inspect ${cfg.repoPath} while git is missing`
-          : `Not initialized at ${cfg.repoPath}`,
-        fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
-      });
+      addCheck(consumerMode
+        ? {
+            id: 'workspace.init',
+            title: 'Sync workspace',
+            status: 'pass',
+            detail: `Consumer mode: ${extSources.length} joined source(s)`,
+          }
+        : {
+            id: 'workspace.init',
+            title: 'Sync workspace',
+            status: 'fail',
+            detail: !gitInstalled
+              ? `Cannot inspect ${cfg.repoPath} while git is missing`
+              : `Not initialized at ${cfg.repoPath}`,
+            fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
+          });
+      if (consumerMode) repoInitialized = true;
       addHostChecks(addCheck, cfg, null, false);
       addSkillTargetAndHygieneChecks(addCheck, cfg, false, null, opts, skillInventory, { hashCache });
     } else {
@@ -1123,21 +1133,30 @@ export async function runDoctorAsync(opts = {}) {
     }
 
     if (!gitInstalled || !isGitRepo(cfg.repoPath, { env: opts.env })) {
+      const extSources = Object.values(cfg.sources ?? {});
+      const consumerMode = gitInstalled && extSources.length > 0;
       const invRes = collectSkillInventory(cfg, false, { platform: opts.platform, hashCache });
       const skillInventory = invRes.inventory;
       const skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
-      addCheck({
-        id: 'workspace.init',
-        title: 'Sync workspace',
-        status: 'fail',
-        detail: !gitInstalled
-          ? `Cannot inspect ${cfg.repoPath} while git is missing`
-          : `Not initialized at ${cfg.repoPath}`,
-        fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
-      });
+      addCheck(consumerMode
+        ? {
+            id: 'workspace.init',
+            title: 'Sync workspace',
+            status: 'pass',
+            detail: `Consumer mode: ${extSources.length} joined source(s)`,
+          }
+        : {
+            id: 'workspace.init',
+            title: 'Sync workspace',
+            status: 'fail',
+            detail: !gitInstalled
+              ? `Cannot inspect ${cfg.repoPath} while git is missing`
+              : `Not initialized at ${cfg.repoPath}`,
+            fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
+          });
       addHostChecks(addCheck, cfg, null, false);
       addSkillTargetAndHygieneChecks(addCheck, cfg, false, null, opts, skillInventory, { hashCache });
-      return finalizeDoctorResult(checks, cfg, false, {
+      return finalizeDoctorResult(checks, cfg, consumerMode, {
         mcpSummary: null,
         skillInventory,
         skillsTokenEstimate,

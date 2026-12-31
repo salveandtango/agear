@@ -67,7 +67,9 @@ import {
 } from '../core/workspace-skills.mjs';
 import { harvestProjects, inspectProjects } from '../hosts/projects.mjs';
 import { inspectSkills } from '../hosts/skills.mjs';
+import { listLocalProjectSourcePointers, listRemoteProjectSourcePointers } from '../core/sources.mjs';
 import { runApply } from './apply.mjs';
+import { reconcileDetachedProjectPointers, syncExternalSource } from './sources.mjs';
 import { groupPathsByUnit } from './status.mjs';
 
 function assertNoSecrets(repoDir, paths) {
@@ -517,7 +519,10 @@ export async function runSync(opts = {}) {
 
 async function runSyncInner(opts = {}) {
   const cfg = loadConfig();
-  if (!isGitRepo(cfg.repoPath, { env: opts.env })) {
+  const hasPersonalRepo = isGitRepo(cfg.repoPath, { env: opts.env });
+  const hasExternalSources = Object.keys(cfg.sources ?? {}).length > 0;
+  const consumerMode = !hasPersonalRepo && hasExternalSources;
+  if (!hasPersonalRepo && !hasExternalSources) {
     if (!checkGitInstalled(opts.env)) {
       throw new AgearError('git is required on PATH.', {
         exitCode: EXIT_CODES.ERROR,
@@ -528,6 +533,57 @@ async function runSyncInner(opts = {}) {
       exitCode: EXIT_CODES.NOT_INITIALIZED,
       code: 'NOT_INITIALIZED',
     });
+  }
+
+  if (consumerMode) {
+    const extResults = [];
+    let hasFailure = false;
+    let hasSecret = false;
+    for (const entry of Object.values(cfg.sources ?? {})) {
+      try {
+        const res = await syncExternalSource(entry, cfg, loadApplied(), {
+          noPush: opts.noPush,
+          env: opts.env,
+          checkGhAuth: opts.checkGhAuth,
+        });
+        extResults.push(res);
+        if (res.status === 'secret-blocked') hasSecret = true;
+        else if (res.status === 'error' || res.status === 'conflict') hasFailure = true;
+      } catch (err) {
+        hasFailure = true;
+        extResults.push({
+          id: entry.id,
+          project: entry.project ?? null,
+          repo: entry.repo,
+          mode: entry.mode,
+          status: 'error',
+          code: err?.code || 'ERROR',
+          message: err.message,
+        });
+      }
+    }
+    const applyResult = opts.noApply ? null : await runApply({
+      json: Boolean(opts.json),
+      env: opts.env,
+      platform: opts.platform,
+      linkOps: opts.linkOps,
+    });
+    const exitCode = hasSecret ? EXIT_CODES.SECRET_BLOCKED : (hasFailure ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK);
+    const code = hasSecret ? 'SECRET_DETECTED' : (hasFailure ? 'EXTERNAL_SOURCE_SYNC_PARTIAL' : 'OK');
+    const lines = [
+      `${hasFailure || hasSecret ? icon.warn() : icon.ok()} ${style.white(`Consumer mode sync (${extResults.length} source(s)):`)}`,
+      ...extResults.map(r => `  ${icon.bullet()} ${style.white(r.id)} (${r.mode}): ${r.status}${r.message ? ` — ${r.message}` : ''}`),
+    ];
+    if (opts.json) {
+      const payload = jsonEnvelope({
+        status: hasSecret ? 'secret-blocked' : (hasFailure ? 'partial' : 'synced'),
+        consumer_mode: true,
+        externalSources: extResults,
+        apply: applyResult?.data ?? null,
+      }, { ok: exitCode === EXIT_CODES.OK, code });
+      return { text: JSON.stringify(payload, null, 2), status: payload.status, externalSources: extResults, exitCode };
+    }
+    return { text: lines.join('\n'), status: hasFailure ? 'partial' : 'synced', externalSources: extResults, exitCode };
   }
 
   const repoDir = cfg.repoPath;
@@ -554,6 +610,9 @@ async function runSyncInner(opts = {}) {
   let updatedUpstreams = [];
   let skippedUpstreams = [];
   let upstreamErrors = [];
+  let externalSourcesSummary = [];
+  let alreadyFetched = false;
+  let activeCfg = cfg;
   const ownsProgress = !opts.progress;
   const progress = opts.progress ?? createProgress({
     stream: opts.stderr ?? process.stderr,
@@ -838,17 +897,52 @@ async function runSyncInner(opts = {}) {
       return { text, status: 'noop', duplicateWorkspaceSkills, exitCode: EXIT_CODES.OK };
     } else {
       let currentCfg = cfg;
-      const hasBoundProjects = Object.keys(currentCfg.projects ?? {}).length > 0;
+      // Zero-extra-git pre-fetch: run the single fetchRemoteAsync BEFORE local deletion/adoption/harvest
+      // so remote `projects/<p>/source.json` migration pointers are discovered without conflicts.
+      if (remoteUrl && !alreadyFetched) {
+        progress.update(`Fetching from ${remoteName}...`);
+        try {
+          await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync, targetUrl: remoteUrl });
+          alreadyFetched = true;
+        } catch (err) {
+          throw classifyGitRemoteError(err, {
+            operation: 'fetch',
+            remoteUrl,
+            remoteName,
+            branch,
+            syncMode: effectiveSyncMode,
+            pullOnly: isPullOnly,
+          });
+        }
+      }
+
+      // Compute projects that are already external or migrating via source.json pointer.
+      const externalOrMigrating = new Set();
+      for (const name of listLocalProjectSourcePointers(repoDir).keys()) externalOrMigrating.add(name);
+      if (alreadyFetched && remoteUrl) {
+        for (const name of listRemoteProjectSourcePointers(repoDir, `${remoteName}/${branch}`, { env: opts.env }).keys()) {
+          externalOrMigrating.add(name);
+        }
+      }
+      for (const src of Object.values(currentCfg.sources ?? {})) {
+        if (src.project) externalOrMigrating.add(src.project);
+      }
+
+      const personalProjectsOnly = Object.fromEntries(
+        Object.entries(currentCfg.projects ?? {}).filter(([name]) => !externalOrMigrating.has(name)),
+      );
+      const personalScopedCfg = { ...currentCfg, projects: personalProjectsOnly };
+      const hasBoundProjects = Object.keys(personalProjectsOnly).length > 0;
 
       // Preflight project edits (conflicts + secrets) before any deletions/adoption mutate disk or ledger
       if (hasBoundProjects) {
         progress.update('Checking bound projects for local edits...');
-        harvestProjects(repoDir, currentCfg, loadApplied(), { dryRun: true });
+        harvestProjects(repoDir, personalScopedCfg, loadApplied(), { dryRun: true });
       }
 
       // 0a. Detect previously applied skills that were deleted locally (avoid silent resurrection)
       const deletedThisRun = new Set();
-      const deletionPlan = planLocalDeletions(repoDir, currentCfg, loadApplied());
+      const deletionPlan = planLocalDeletions(repoDir, personalScopedCfg, loadApplied());
       const deletedItems = [...deletionPlan.global, ...deletionPlan.projects];
       if (deletedItems.length > 0) {
         let toDelete = [];
@@ -987,7 +1081,7 @@ async function runSyncInner(opts = {}) {
       if (!opts.noAdoptNew) {
         progress.update('Checking managed skill directories for new skills...');
         await yieldEventLoop();
-        adoptResult = adoptNewSkills(repoDir, currentCfg, loadApplied(), {
+        adoptResult = adoptNewSkills(repoDir, personalScopedCfg, loadApplied(), {
           lockFile: opts.skillLockFile,
           excludeLabels: deletedThisRun,
         });
@@ -997,7 +1091,7 @@ async function runSyncInner(opts = {}) {
       // 0c. Harvest one-sided local edits from bound project directories (ledger update deferred until commit succeeds)
       let pendingProjectsLedger = null;
       if (hasBoundProjects) {
-        const { harvested, nextProjects } = harvestProjects(repoDir, currentCfg, loadApplied(), { persistLedger: false });
+        const { harvested, nextProjects } = harvestProjects(repoDir, personalScopedCfg, loadApplied(), { persistLedger: false });
         if (harvested.length > 0) {
           pendingProjectsLedger = nextProjects;
           logLines.push(...formatInlineOrBulletList(
@@ -1075,20 +1169,23 @@ async function runSyncInner(opts = {}) {
         saveApplied({ ...latestLedger, projects: pendingProjectsLedger });
       }
 
-      // 2. Fetch & merge remote
+      // 2. Fetch & merge remote (reuse pre-fetch when already done — 0 extra git spawns!)
       if (remoteUrl) {
-        progress.update(`Fetching from ${remoteName}...`);
-        try {
-          await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync, targetUrl: remoteUrl });
-        } catch (err) {
-          throw classifyGitRemoteError(err, {
-            operation: 'fetch',
-            remoteUrl,
-            remoteName,
-            branch,
-            syncMode: effectiveSyncMode,
-            pullOnly: isPullOnly,
-          });
+        if (!alreadyFetched) {
+          progress.update(`Fetching from ${remoteName}...`);
+          try {
+            await fetchRemoteAsync(repoDir, remoteName, { env: opts.env, checkGhAuth: checkGhAuthAsync, targetUrl: remoteUrl });
+            alreadyFetched = true;
+          } catch (err) {
+            throw classifyGitRemoteError(err, {
+              operation: 'fetch',
+              remoteUrl,
+              remoteName,
+              branch,
+              syncMode: effectiveSyncMode,
+              pullOnly: isPullOnly,
+            });
+          }
         }
         const headExists = hasHead(repoDir, { env: opts.env });
         const counts = headExists
@@ -1155,6 +1252,57 @@ async function runSyncInner(opts = {}) {
       logLines.push(`${icon.ok()} ${style.dim('Git workspace is already up to date.')}`);
     }
 
+    // 3b. Reconcile detached project migration pointers (`projects/<proj>/source.json`) on Machine B
+    const ptrRes = reconcileDetachedProjectPointers(repoDir, activeCfg, loadApplied(), {
+      env: opts.env,
+      alreadyFetched,
+      remoteRef: remoteUrl ? `${remoteName}/${branch}` : null,
+    });
+    activeCfg = ptrRes.cfg;
+    if (ptrRes.switched.length > 0) {
+      logLines.push(...ptrRes.switched.map(s =>
+        `${icon.ok()} ${style.green(`Switched project "${s.project}" to external repo:`)} ${style.white(s.repo)} (${s.mode})`,
+      ));
+    }
+    if (ptrRes.errors.length > 0) {
+      externalSourcesSummary.push(...ptrRes.errors);
+      for (const e of ptrRes.errors) {
+        logLines.push(`${icon.err()} ${style.red(`External source unreachable for project "${e.project}": ${e.message}`)}`);
+      }
+    }
+
+    // 3c. Chained sync of external sources in independent try/catch
+    let extHasFailure = ptrRes.errors.length > 0;
+    let extHasConflict = false;
+    const extEntries = Object.values(activeCfg.sources ?? {});
+    for (const srcEntry of extEntries) {
+      if (ptrRes.errors.some(e => e.id === srcEntry.id)) continue;
+      try {
+        const sRes = await syncExternalSource(srcEntry, activeCfg, loadApplied(), {
+          noPush: opts.noPush,
+          env: opts.env,
+          checkGhAuth: checkGhAuthAsync,
+        });
+        externalSourcesSummary.push(sRes);
+        if (sRes.status === 'conflict') extHasConflict = true;
+        else if (sRes.status === 'error' || sRes.status === 'secret-blocked') extHasFailure = true;
+        if (sRes.status !== 'up-to-date' && sRes.status !== 'synced') {
+          logLines.push(`${sRes.status === 'pulled' ? icon.ok() : icon.warn()} External source ${style.white(srcEntry.id)}: ${sRes.status}${sRes.message ? ` — ${sRes.message}` : ''}`);
+        }
+      } catch (err) {
+        extHasFailure = true;
+        externalSourcesSummary.push({
+          id: srcEntry.id,
+          project: srcEntry.project ?? null,
+          repo: srcEntry.repo,
+          mode: srcEntry.mode,
+          status: 'error',
+          code: err?.code || 'ERROR',
+          message: err.message,
+        });
+      }
+    }
+
     // 4. Declarative apply
     let applyResult = null;
     if (!opts.noApply) {
@@ -1177,7 +1325,15 @@ async function runSyncInner(opts = {}) {
 
     const applyConflicts = applyResult?.conflicts ?? [];
     const hasApplyConflicts = applyConflicts.length > 0;
-    const exitCode = hasApplyConflicts ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
+    const hasUnreachablePtr = ptrRes.errors.length > 0;
+    const exitCode = (hasApplyConflicts || extHasFailure || extHasConflict) ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
+    const resultCode = hasApplyConflicts || extHasConflict
+      ? 'CONFLICTS_FOUND'
+      : hasUnreachablePtr
+        ? 'EXTERNAL_SOURCE_UNREACHABLE'
+        : extHasFailure
+          ? 'EXTERNAL_SOURCE_SYNC_PARTIAL'
+          : 'OK';
     const allWarnings = [...upstreamErrors, ...duplicateWarnings, ...(applyResult?.mcpWarnings ?? [])];
 
     if (!opts.json && dupText) {
@@ -1187,7 +1343,7 @@ async function runSyncInner(opts = {}) {
     if (opts.json) {
       const payload = jsonEnvelope(
         {
-          status: hasApplyConflicts ? 'conflicts' : 'synced',
+          status: hasApplyConflicts || extHasConflict ? 'conflicts' : (extHasFailure ? 'partial' : 'synced'),
           sync_mode: effectiveSyncMode,
           ...(isPullOnly ? { pull_only: true } : {}),
           branch,
@@ -1199,23 +1355,28 @@ async function runSyncInner(opts = {}) {
           updatedUpstreams,
           ...(skippedUpstreams.length ? { skippedUpstreams } : {}),
           ...(upstreamErrors.length ? { upstreamErrors } : {}),
+          ...(externalSourcesSummary.length ? { externalSources: externalSourcesSummary } : {}),
           apply: applyResult?.data ?? null,
           duplicateWorkspaceSkills,
           ...(hasApplyConflicts ? { conflicts: applyConflicts } : {}),
         },
         {
-          ok: !hasApplyConflicts,
-          code: hasApplyConflicts ? 'CONFLICTS_FOUND' : 'OK',
+          ok: exitCode === EXIT_CODES.OK,
+          code: resultCode,
           ...(allWarnings.length ? { warnings: allWarnings } : {}),
           nextActions: hasApplyConflicts
             ? buildApplyConflictNextActions(applyConflicts, { readOnly: false })
-            : [],
+            : externalSourcesSummary.filter(s => s.status === 'error' || s.status === 'secret-blocked').map(s => ({
+                command: 'agear sync',
+                reason: `Retry external source ${s.id} (${s.code})`,
+              })),
         },
       );
       return {
         text: JSON.stringify(payload, null, 2),
-        status: hasApplyConflicts ? 'conflicts' : 'synced',
+        status: payload.status,
         conflicts: applyConflicts,
+        externalSources: externalSourcesSummary,
         applyResult,
         duplicateWorkspaceSkills,
         exitCode,
@@ -1224,8 +1385,9 @@ async function runSyncInner(opts = {}) {
 
     return {
       text: logLines.join('\n'),
-      status: hasApplyConflicts ? 'conflicts' : 'synced',
+      status: hasApplyConflicts || extHasConflict ? 'conflicts' : (extHasFailure ? 'partial' : 'synced'),
       conflicts: applyConflicts,
+      externalSources: externalSourcesSummary,
       applyResult,
       adoptResult,
       deletedFromRepo,

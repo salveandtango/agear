@@ -4,6 +4,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { knownSkillTargets, skillsTargetDir, stateDir } from '../core/config.mjs';
 import { formatDirectoryDiff } from '../core/diff.mjs';
 import { assertDirectoryHasNoSecrets, directoryHash, isValidId } from '../core/safety.mjs';
+import { collectExternalGlobalManagedIds, isExternalManagedCopyHash, isPathUnderSourcesDir } from '../core/sources.mjs';
 import { createYielder } from '../core/ui.mjs';
 import { copyTreeDereference, safeLstat, safeRealpath } from './common.mjs';
 import {
@@ -117,6 +118,9 @@ export function inspectSkillsForTarget(repoDir, targetBase, recordedForTarget = 
         const resolvedTarget = safeRealpath(linkPath) ?? normalizedRaw;
         if (isLegacyCloudTarget(normalizedRaw, { platform }) || isLegacyCloudTarget(resolvedTarget, { platform })) {
           items.push({ ...skill, targetDir: targetBase, linkPath, currentTarget: rawTarget, status: 'legacy-managed' });
+        } else if (isPathUnderSourcesDir(resolvedTarget, { platform }) || isPathUnderSourcesDir(normalizedRaw, { platform })) {
+          // Personal global skill takes precedence over a read-only external source link.
+          items.push({ ...skill, targetDir: targetBase, linkPath, currentTarget: rawTarget, shadowedSource: true, status: 'legacy-managed' });
         } else {
           items.push({ ...skill, targetDir: targetBase, linkPath, currentTarget: rawTarget, status: 'unmanaged-conflict' });
         }
@@ -730,9 +734,11 @@ export async function applySkillsAsync(repoDir, ledger, {
   return { actions, nextSkills, inspected };
 }
 
-export function auditLocalSkills(repoDir, targets = [skillsTargetDir()], { ignoredSkills = [], recordedSkills = null, repoSkillIds = null, hashCache = null } = {}) {
+export function auditLocalSkills(repoDir, targets = [skillsTargetDir()], { ignoredSkills = [], recordedSkills = null, externalSources = null, repoSkillIds = null, hashCache = null } = {}) {
   const repoIds = repoSkillIds ?? discoverRepoSkillIds(repoDir);
   const recordedByTarget = recordedSkills ? normalizeSkillLedger(recordedSkills, targets[0]) : {};
+  const externalLedger = externalSources ? { sources: externalSources } : null;
+  const externalManagedIds = externalLedger ? collectExternalGlobalManagedIds(externalLedger) : new Set();
   const untrackedSkills = [];
   const invalidEntries = [];
   const ignored = [];
@@ -743,6 +749,7 @@ export function auditLocalSkills(repoDir, targets = [skillsTargetDir()], { ignor
     for (const name of readdirSync(targetBase).sort()) {
       if (name.startsWith('.')) continue;
       if (repoIds.has(name)) continue;
+      if (externalManagedIds.has(name)) continue;
       if (ignoredSet.has(name)) {
         ignored.push({ id: name, targetDir: targetBase, path: join(targetBase, name) });
         continue;
@@ -758,14 +765,24 @@ export function auditLocalSkills(repoDir, targets = [skillsTargetDir()], { ignor
       const copyHashes = recordedCandidates
         .filter(rec => rec?.mode === 'copy' && typeof rec.treeHash === 'string')
         .map(rec => rec.treeHash);
-      if (stat.isDirectory() && !stat.isSymbolicLink()
-        && copyHashes.length > 0 && copyHashes.includes(directoryHash(entryPath, { cache: hashCache }))) {
-        // Unmodified managed copy projection (e.g. Windows fallback): never report or re-adopt it.
-        continue;
+      if (stat.isDirectory() && !stat.isSymbolicLink()) {
+        const dirHash = (copyHashes.length > 0 || externalLedger) ? directoryHash(entryPath, { cache: hashCache }) : null;
+        if (copyHashes.length > 0 && copyHashes.includes(dirHash)) {
+          // Unmodified managed copy projection (e.g. Windows fallback): never report or re-adopt it.
+          continue;
+        }
+        if (externalLedger && isExternalManagedCopyHash(externalLedger, name, targetBase, dirHash)) {
+          // Unmodified external-source managed copy: never report or harvest into personal repo.
+          continue;
+        }
       }
 
       if (stat.isSymbolicLink()) {
         const resolved = safeRealpath(entryPath);
+        if (resolved && isPathUnderSourcesDir(resolved)) {
+          // Link pointing into external sources cache: never report or harvest into personal repo.
+          continue;
+        }
         if (!resolved) {
           invalidEntries.push({ name, targetDir: targetBase, path: entryPath, reason: 'broken-symlink' });
           continue;

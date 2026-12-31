@@ -318,6 +318,13 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         safetyNote: 'Asks confirmation before unbinding (Enter confirms, Esc cancels).',
       },
       {
+        value: 'detach',
+        label: '[d] Detach to standalone repo…',
+        mode: 'confirm',
+        description: `Export "${name}" into its own standalone Git repo and leave a source.json migration pointer.`,
+        safetyNote: 'Pushes external repo FIRST; personal repo is untouched if push fails.',
+      },
+      {
         value: '__back__',
         label: 'Back to projects',
         mode: 'read-only',
@@ -367,6 +374,36 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
           title: `Imported Project Skills: ${name}`,
           content: res.text,
           tone: res.findings?.length ? 'warn' : 'ok',
+          io,
+        });
+        if (v.action === 'quit') return { quit: true };
+      }
+    } else if (pick.value === 'detach') {
+      const repoPrompt = await textPrompt({
+        title: `Detach "${name}" to Standalone Repo`,
+        subtitle: 'Enter the destination Git repo URL or local bare repo path.',
+        promptLabel: 'Repo URL / path:',
+        placeholder: 'https://github.com/team/project-skills.git',
+        allowEmpty: false,
+        io,
+      });
+      if (repoPrompt.cancelled) continue;
+      const { runProjectDetach } = await import('../commands/sources.mjs');
+      try {
+        const res = await runProjectDetach([name, repoPrompt.value], { env: envOpts?.env, checkGhAuth: envOpts?.checkGhAuth });
+        const v = await outputViewer({
+          title: `Detached Project: ${name}`,
+          content: res.text,
+          tone: 'ok',
+          io,
+        });
+        if (v.action === 'quit') return { quit: true };
+        return { quit: false, statusBanner: `${icon.ok()} ${t.ok(`Detached "${name}" to standalone repo`)}` };
+      } catch (err) {
+        const v = await outputViewer({
+          title: `Detach Failed: ${name}`,
+          content: err.message,
+          tone: 'err',
           io,
         });
         if (v.action === 'quit') return { quit: true };
@@ -595,6 +632,26 @@ export async function runProjectsManager({ io, envOpts = {} }) {
           unmarkable: !bound,
         };
       }),
+      ...Object.values(cfg.sources ?? {})
+        .filter(s => s.scope === 'project')
+        .map(s => ({
+          value: `__ext__:${s.id}`,
+          label: s.project || s.name || s.id,
+          badge: s.mode === 'read-write' ? '[ext · rw]' : '[ext · ro]',
+          badgeTone: s.mode === 'read-write' ? 'ok' : 'muted',
+          mode: 'read-only',
+          description: `External project repo: ${s.repo}${s.projectDir ? ` · ${s.projectDir}` : ''}`,
+          searchTerms: [s.id, s.project || '', s.repo],
+          external: true,
+          unmarkable: true,
+        })),
+      {
+        value: '__join__',
+        label: 'Join external project/team repo…',
+        mode: 'wizard',
+        description: 'Join a standalone project or shared team skills repository.',
+        pinned: true,
+      },
       {
         value: '__back__',
         label: 'Back to dashboard',
@@ -660,6 +717,51 @@ export async function runProjectsManager({ io, envOpts = {} }) {
     if (pick.value === '__add__') {
       const added = await runAddProjectFlow({ io });
       if (added.quit) return { quit: true };
+      continue;
+    }
+
+    if (pick.value === '__join__') {
+      const repoPrompt = await textPrompt({
+        title: 'Join External Project / Team Repo',
+        subtitle: 'Enter the Git repo URL or local path to join.',
+        promptLabel: 'Repo URL / path:',
+        placeholder: 'https://github.com/team/skills.git',
+        allowEmpty: false,
+        io,
+      });
+      if (repoPrompt.cancelled) continue;
+      const { runJoin } = await import('../commands/sources.mjs');
+      try {
+        const res = await runJoin([repoPrompt.value], { env: envOpts?.env, checkGhAuth: envOpts?.checkGhAuth });
+        const v = await outputViewer({ title: 'Joined External Source', content: res.text, tone: 'ok', io });
+        if (v.action === 'quit') return { quit: true };
+        statusBanner = `${icon.ok()} ${t.ok(`Joined external source ${res.sourceId}`)}`;
+      } catch (err) {
+        const v = await outputViewer({ title: 'Join Failed', content: err.message, tone: 'err', io });
+        if (v.action === 'quit') return { quit: true };
+      }
+      continue;
+    }
+
+    if (pick.item.external) {
+      const extId = pick.value.replace(/^__ext__:/u, '');
+      const src = cfg.sources?.[extId];
+      if (src) {
+        const v = await outputViewer({
+          title: `External Project: ${src.project || src.id}`,
+          content: [
+            `Source ID: ${src.id}`,
+            `Mode:      ${src.mode}`,
+            `Repo:      ${src.repo}`,
+            `Branch:    ${src.branch}`,
+            `Local dir: ${src.projectDir || '(none)'}`,
+            '',
+            `To leave: agear leave ${src.id}`,
+          ].join('\n'),
+          io,
+        });
+        if (v.action === 'quit') return { quit: true };
+      }
       continue;
     }
 

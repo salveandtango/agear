@@ -178,7 +178,52 @@ async function runStatusInner(opts = {}) {
   const cfg = loadConfig();
   const isReadOnly = cfg.syncMode === 'read-only';
   const width = getTerminalWidth({ columns: opts.columns });
-  if (!isGitRepo(cfg.repoPath, { env: opts.env })) {
+  const hasPersonalRepo = isGitRepo(cfg.repoPath, { env: opts.env });
+  const sourceEntries = Object.values(cfg.sources ?? {});
+  const consumerMode = !hasPersonalRepo && sourceEntries.length > 0;
+  if (consumerMode) {
+    const sourcesSummary = sourceEntries.map(s => ({
+      id: s.id,
+      repo: s.repo,
+      branch: s.branch,
+      mode: s.mode,
+      scope: s.scope,
+      ...(s.project ? { project: s.project } : {}),
+      ...(s.projectDir ? { projectDir: s.projectDir } : {}),
+    }));
+    if (opts.json) {
+      const payload = jsonEnvelope({
+        initialized: false,
+        consumer_mode: true,
+        repoPath: cfg.repoPath,
+        sync_mode: cfg.syncMode,
+        sources: sourcesSummary,
+        duplicateWorkspaceSkills: [],
+      });
+      return {
+        text: JSON.stringify(payload, null, 2),
+        initialized: false,
+        consumer_mode: true,
+        sources: sourcesSummary,
+        exitCode: EXIT_CODES.OK,
+      };
+    }
+    const lines = [
+      `${icon.ok()} ${style.white(`Consumer mode: ${sourceEntries.length} joined source(s) (no personal repo)`)}`,
+      ...sourceEntries.map(s => {
+        const tag = s.mode === 'read-write' ? '[ext · rw]' : '[ext · ro]';
+        return `  ${icon.bullet()} ${style.white(s.id)} ${style.dim(`${tag} ${s.scope}${s.project ? `:${s.project}` : ''} → ${s.repo}`)}`;
+      }),
+    ];
+    return {
+      text: lines.join('\n'),
+      initialized: false,
+      consumer_mode: true,
+      sources: sourcesSummary,
+      exitCode: EXIT_CODES.OK,
+    };
+  }
+  if (!hasPersonalRepo) {
     if (!checkGitInstalled(opts.env)) {
       throw new AgearError('git is required on PATH.', {
         exitCode: EXIT_CODES.ERROR,
@@ -347,6 +392,7 @@ async function runStatusInner(opts = {}) {
     audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, {
       ignoredSkills: cfg.ignoredSkills,
       recordedSkills: ledger.skills,
+      externalSources: ledger.sources,
       repoSkillIds,
       hashCache,
     });
