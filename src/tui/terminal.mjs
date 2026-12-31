@@ -678,7 +678,7 @@ export async function selectMenu({
       ...bodyLines,
       ...(showDetailBox ? [
         '',
-        `  ${divider(Math.max(4, maxWidth - 2))}`,
+        `  ${divider(Math.max(4, maxWidth))}`,
         ...screenDetail,
       ] : []),
       ...(compactRows && showDetailBox ? [] : ['']),
@@ -779,7 +779,7 @@ export async function selectMenu({
         '',
         ...helpLines.map(line => `  ${line}`),
         '',
-        `  ${divider(Math.max(4, maxWidth - 2))}`,
+        `  ${divider(Math.max(4, maxWidth))}`,
         `  ${t.muted('Press any key to return')}`,
       ].join('\n');
       io.render(helpScreen);

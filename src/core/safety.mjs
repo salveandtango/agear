@@ -508,7 +508,7 @@ export function formatSecretFindings(findings, { repoDir } = {}) {
     ...items,
     '',
     'If this is a real credential (recommended):',
-    '  1. Read it from an environment variable in your script instead of hardcoding (and remove .env / key files).',
+    '  1. Read it from an env var instead of hardcoding.',
     '  2. Declare & store locally (never committed to Git):',
     `       agear env add ${skillArg}${projFlag} <ENV_KEY> && agear env setup ${skillArg}`,
     '  3. Run with injected credentials:',

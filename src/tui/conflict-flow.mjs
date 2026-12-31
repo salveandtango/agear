@@ -8,7 +8,7 @@ import { collectConflicts, resolveConflictById, validateTextResolution } from '.
 import { formatUnifiedDiff } from '../core/diff.mjs';
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import { currentBranch, getRemoteUrl, mergeInProgress, runGit } from '../core/git.mjs';
-import { callout, icon, section, style, truncateVisible } from '../core/ui.mjs';
+import { callout, icon, section, stripAnsi, style, truncateVisible } from '../core/ui.mjs';
 import {
   buildResolvedText,
   detectKeepBothRisks,
@@ -102,9 +102,9 @@ function splitDiffLines(text) {
   const raw = String(text ?? '').replace(/\r\n?/gu, '\n').split('\n');
   const cleaned = raw
     .map(line => line.replace(/^ {4}/u, ''))
-    .filter(line => !/^(?:---|\+\+\+|@@|diff --git |index )/u.test(line));
-  while (cleaned.length && !cleaned[0].trim()) cleaned.shift();
-  while (cleaned.length && !cleaned[cleaned.length - 1].trim()) cleaned.pop();
+    .filter(line => !/^(?:---|\+\+\+|@@|diff --git |index )/u.test(stripAnsi(line).trimStart()));
+  while (cleaned.length && !stripAnsi(cleaned[0]).trim()) cleaned.shift();
+  while (cleaned.length && !stripAnsi(cleaned[cleaned.length - 1]).trim()) cleaned.pop();
   return cleaned;
 }
 
@@ -242,20 +242,30 @@ function describeEntry(entry) {
   return 'Review the conflict diff and resolve it manually.';
 }
 
+function trimBlankLines(lines) {
+  const out = [...lines];
+  while (out.length && !stripAnsi(String(out[0] ?? '')).trim()) out.shift();
+  while (out.length && !stripAnsi(String(out[out.length - 1] ?? '')).trim()) out.pop();
+  return out;
+}
+
 function buildHunkHeaderLines(conflict, hunk, index, total, io) {
   const lines = [
     `  ${icon.err()} ${t.heading(`Merge Conflicts · ${displayPath(conflict)}`)}`,
     `  ${t.muted(`Hunk ${index + 1}/${total} · local: ${hunk.localLabel} · remote: ${hunk.remoteLabel}`)}`,
   ];
-  if (hunk.contextBefore.length) {
-    lines.push('', ...hunk.contextBefore.map(line => `  ${t.muted(line)}`));
+  const ctxBefore = trimBlankLines(hunk.contextBefore ?? []);
+  if (ctxBefore.length) {
+    lines.push('', ...ctxBefore.map(line => `  ${t.muted(line)}`));
   }
   const maxCallout = hunkCalloutLimit(io, 12);
   lines.push('', ...calloutLines('Local', textLines(hunk.local, maxCallout), 'info', maxCallout).map(line => `  ${line}`));
   lines.push('', ...calloutLines('Remote', textLines(hunk.remote, maxCallout), 'info', maxCallout).map(line => `  ${line}`));
-  if (hunk.contextAfter.length) {
-    lines.push('', ...hunk.contextAfter.map(line => `  ${t.muted(line)}`));
+  const ctxAfter = trimBlankLines(hunk.contextAfter ?? []);
+  if (ctxAfter.length) {
+    lines.push('', ...ctxAfter.map(line => `  ${t.muted(line)}`));
   }
+  lines.push('');
   return lines;
 }
 
@@ -328,11 +338,15 @@ async function resolveGitContentEntry(ctx, entry) {
       { 1: 'local', 2: 'remote', 3: 'both', e: 'edit', o: 'open', l: 'local', r: 'remote', b: 'both' },
       ctx.extraConflictActions,
     );
+    const hasAi = (Array.isArray(ctx.extraConflictActions) ? ctx.extraConflictActions : [])
+      .some(a => String(a?.hotkey || '').toLowerCase() === 'a');
     const pick = await selectMenu({
       headerLines,
       items,
       statusBanner,
-      footerHint: '↑/↓ Move · Enter Select · 1/2/3/e/o Shortcut · Esc Back to conflicts',
+      footerHint: hasAi
+        ? '↑/↓ Move · Enter Select · 1/2/3/e/o/a Shortcut · Esc Back'
+        : '↑/↓ Move · Enter Select · 1/2/3/e/o Shortcut · Esc Back to conflicts',
       hotkeys,
       io: ctx.io,
     });

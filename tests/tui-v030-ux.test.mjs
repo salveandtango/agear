@@ -155,7 +155,7 @@ test('dashboard renders 4 task categories, safety labels, conditional Attention 
       'quit',
     ]);
     assert.equal(modeLabel('read-only'), '[Read-only · no file changes]');
-    assert.equal(modeLabel('confirm'), '[Preview first · confirms before writing]');
+    assert.equal(modeLabel('confirm'), '[preview first]');
 
     // When unmanaged projection conflicts exist, top Resolve conflicts item routes to 'conflicts'.
     const conflictState = {
@@ -741,4 +741,15 @@ test('Cook audit regressions: highlight alignment, <=88 width, singular conflict
   });
   assert.equal(oneConflict[0].label, 'Resolve 1 merge conflict');
   assert.equal(oneConflict[0].badge, undefined);
+
+  // 4. Status card visible width === sub-page divider visible width at columns = 100
+  const divIo = createScriptedTuiIO(['escape'], { columns: 100, rows: 30 });
+  await selectMenu({
+    headerLines: ['  Subpage'],
+    items: [{ value: 'a', label: 'Item A', description: 'desc' }],
+    showDetailBox: true,
+    io: divIo,
+  });
+  const divLine = stripAnsi(divIo.frames[0] || '').split('\n').find(l => l.includes('────────'));
+  assert.equal(topPlain.trim().length, divLine.trim().length, `Card width (${topPlain.trim().length}) must equal divider width (${divLine.trim().length})`);
 });

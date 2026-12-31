@@ -29,7 +29,7 @@ import {
   planEnvProfileRemoval,
 } from '../core/env.mjs';
 import { formatSecretFindings, loadAllowSecretRules, scanMappedFilesForSecrets } from '../core/safety.mjs';
-import { callout, formatInlineOrBulletList, icon, truncateVisible, wrapVisible } from '../core/ui.mjs';
+import { callout, formatInlineOrBulletList, icon, stripAnsi, truncateVisible, wrapVisible } from '../core/ui.mjs';
 import { checkForStartupUpdate, getCachedUpdate, readUpdateCheckCache, shouldSkipUpdateCheck } from '../core/update-check.mjs';
 import { auditLocalSkills } from '../hosts/skills.mjs';
 import { runSkillBrowser } from './browser.mjs';
@@ -321,7 +321,7 @@ export async function runInteractiveDoctor({
     if (totalTokens !== null) {
       const tokenRows = topHeavy.length > 0
         ? topHeavy.map(s => `${s.id} — ~${s.estimated_tokens}t`)
-        : [`Total estimated metadata footprint: ~${totalTokens} tokens / session`];
+        : [`~${totalTokens} tokens / session`];
       items.push({
         value: 'tokens',
         label: '• Tokens',
@@ -329,7 +329,7 @@ export async function runInteractiveDoctor({
         badgeTone: 'muted',
         description: `Per-skill metadata token estimates.`,
         subItems: tokenRows,
-        check: { title: 'Tokens', status: 'info', detail: `~${totalTokens} tokens / session` },
+        check: { title: 'Tokens', status: 'info', detail: '' },
       });
     }
 
@@ -738,9 +738,12 @@ export async function runTui(opts = {}) {
               .map(line => {
                 let s = line;
                 if (homeDir) s = s.replaceAll(homeDir, '~');
-                return s.replace(/\s+·\s*$/u, '');
+                s = s.replace(/\s+·\s*$/u, '');
+                s = s.replace(/\(\s*1 file\(s\)\s*\):\s*·\s*/u, '(1 file): ');
+                s = s.replace(/\(\s*(\d+) file\(s\)\s*\):\s*·\s*/u, '($1 files): ');
+                return s;
               })
-              .filter(line => !/^\s*(?:---|\+\+\+|@@)\s/u.test(line))
+              .filter(line => !/^(?:---|\+\+\+|@@|diff --git |index )/u.test(stripAnsi(line).trimStart()))
               .slice(0, maxPreviewRows)
             : [];
           const wrapSyncLine = (line) => wrapVisible(line, Math.max(24, Math.min((Number(io?.columns) || 80) - 8, 82)));
@@ -1330,7 +1333,7 @@ export async function runTui(opts = {}) {
           const modePick = await selectMenu({
             headerLines: [
               `  ${t.heading('Health Check (doctor)')}`,
-              `  ${t.muted('Choose offline check (instant) or full check including remote Git reachability.')}`,
+              `  ${t.muted('Offline (instant) or full check with remote')}`,
             ],
             items: [
               {
@@ -1417,7 +1420,7 @@ export async function runTui(opts = {}) {
               headerLines: [
                 `  ${t.heading('Manage Local Secrets & Env Profiles')}`,
                 `  ${t.muted(`Stored locally in ${lookup.primaryPath} (mode 0600, never committed to Git).`)}`,
-                `  ${t.muted('Press / to search, Space to mark items (a for all visible), then Enter twice to remove or configure.')}`,
+                `  ${t.muted('/ search · Space mark · Enter apply')}`,
                 ...(danglingProfileCount > 0
                   ? [`  ${icon.warn()} ${t.warn(`${danglingProfileCount} profile(s) reference skill(s) that were already removed — mark with Space (or search "removed" + a) and press Enter twice to clean up.`)}`]
                   : []),

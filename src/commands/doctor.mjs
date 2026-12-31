@@ -421,7 +421,7 @@ function addHostChecks(addCheck, cfg, ledger, repoInitialized) {
       id: 'hosts.extensions',
       title: 'Host extensions',
       status: 'fail',
-      detail: `${conflicts.length} unmanaged conflict(s): ${formatSampleList(conflicts, 4, i => `${i.host}/${i.id}`)}`,
+      detail: `${conflicts.length} unmanaged ${conflicts.length === 1 ? 'conflict' : 'conflicts'}: ${formatSampleList(conflicts, 4, i => `${i.host}/${i.id}`)}`,
       fix: 'agear apply --dry-run',
     });
   } else if (pending.length > 0) {
@@ -472,7 +472,7 @@ function addSkillProjectionCheck(addCheck, cfg, ledger, { repoSkills = null, has
       id: 'skills.projection',
       title: 'Skill projections',
       status: 'fail',
-      detail: `${uniqConflicts.length} unmanaged conflict(s): ${formatSampleList(uniqConflicts, 4, c => c.id)}`,
+      detail: `${uniqConflicts.length} unmanaged ${uniqConflicts.length === 1 ? 'conflict' : 'conflicts'}: ${formatSampleList(uniqConflicts, 4, c => c.id)}`,
       fix: 'agear apply --dry-run',
     });
   } else if (uniqPending.length > 0) {
@@ -536,7 +536,7 @@ function addProjectChecks(addCheck, cfg, ledger, onboarding, { repoProjects = nu
   if (conflicts.length > 0) {
     projectIssues.push({
       severity: 'fail',
-      detail: `${conflicts.length} project conflict(s): ${formatSampleList(conflicts, 4)}`,
+      detail: `${conflicts.length} project ${conflicts.length === 1 ? 'conflict' : 'conflicts'}: ${formatSampleList(conflicts, 4)}`,
       fix: 'agear apply --dry-run',
     });
   }
@@ -706,7 +706,7 @@ function addMcpChecks(addCheck, cfg, ledger, opts) {
     const parts = [];
     const fixes = [];
     if (conflicts.length > 0) {
-      parts.push(`${conflicts.length} conflict(s): ${formatSampleList(conflicts, 4)}`);
+      parts.push(`${conflicts.length} ${conflicts.length === 1 ? 'conflict' : 'conflicts'}: ${formatSampleList(conflicts, 4)}`);
       fixes.push('agear mcp apply --force');
     }
     if (pending.length > 0) {
@@ -831,7 +831,7 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts, precomputedRemote = nu
       id: 'workspace.merge',
       title: 'Merge state',
       status: 'fail',
-      detail: `Merge in progress with ${conflicts.length} unresolved conflict(s): ${conflicts.join(', ') || '(none)'}`,
+      detail: `Merge in progress with ${conflicts.length} unresolved ${conflicts.length === 1 ? 'conflict' : 'conflicts'}: ${conflicts.join(', ') || '(none)'}`,
       fix: 'agear resolve && agear sync (or agear sync --continue / --abort)',
     });
   }

@@ -308,6 +308,7 @@ async function reviewAiCandidateLoop({
   validateFn,
   editFn,
   extraMetaLines = [],
+  envCount = null,
   env = undefined,
 }) {
   let candidate = initialText;
@@ -328,7 +329,7 @@ async function reviewAiCandidateLoop({
       `  ${t.muted(`Source: ${cliLabel}`)}`,
       `  ${t.heading('Summary:')} ${summary}`,
       ...(isCompact ? [] : extraMetaLines),
-      ...renderGateLines(validation.gates, { envCount: extraMetaLines.length || null }),
+      ...renderGateLines(validation.gates, { envCount }),
       '',
       ...callout('Diff Preview', diffLines, validation.ok ? 'info' : 'warn').split('\n').map(l => `  ${l}`),
     ];
@@ -684,6 +685,7 @@ export function buildAiSecretAction({
         beforeText: redacted.redactedText,
         initialText: aiRes.data.refactoredContent,
         targetRel,
+        envCount: aiRes.data.envVars.length,
         extraMetaLines: envMetaLines,
         validateFn: (text) => validateRefactoredSecretOutput(
           { refactoredContent: text, envVars: aiRes.data.envVars },

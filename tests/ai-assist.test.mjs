@@ -580,6 +580,8 @@ test('TUI secret recovery AI assist enforces zero-egress stdin and applies refac
     assert.ok(readFileSync(secretsFile, 'utf8').includes(FAKE_OPENAI_KEY));
     const profiles = JSON.parse(readFileSync(join(repoPath, 'env-profiles.json'), 'utf8'));
     assert.deepEqual(profiles.profiles['secret-demo'].keys, ['OPENAI_API_KEY']);
+    assert.match(ioApply.frames.join('\n'), /1 env mapped/);
+    assert.doesNotMatch(ioApply.frames.join('\n'), /2 env mapped/);
   });
 });
 

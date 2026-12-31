@@ -47,9 +47,9 @@ export const t = {
 };
 
 export function modeLabel(mode) {
-  if (mode === 'confirm') return '[Preview first · confirms before writing]';
+  if (mode === 'confirm') return '[preview first]';
   if (mode === 'read-only') return '[Read-only · no file changes]';
-  if (mode === 'wizard') return '[Preview first · confirms before writing]';
+  if (mode === 'wizard') return '[preview first]';
   return '';
 }
 

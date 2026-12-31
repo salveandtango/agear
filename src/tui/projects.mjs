@@ -662,7 +662,7 @@ export async function runProjectsManager({ io, envOpts = {} }) {
     const pick = await selectMenu({
       headerLines: [
         `  ${t.heading('Manage Projects & Project Skills')}`,
-        `  ${t.muted(hasBound ? 'Select a project to manage, or mark bound project(s) with Space (a for all) and press Enter twice to unbind.' : 'Configure local project folders, customize per-project skill subdirectories, or import untracked skills.')}`,
+        `  ${t.muted(hasBound ? 'Select to manage · Space to mark bound' : 'Configure local project folders and skill directories')}`,
       ],
       items,
       searchable: names.length > 0,
