@@ -597,7 +597,7 @@ test('TUI dashboard conflicts entry opens the same nested resolver list', async 
   ]);
   await runCliResult([], { tuiIO: io, offlineUpstreamCheck: true });
   const text = stripAnsi(io.frames.join('\n'));
-  assert.match(text, /Interactive Control Center/);
+  assert.match(text, /╭─ ◆ agear/);
   assert.match(text, /Resolve merge conflicts/);
   assert.match(text, /Merge Conflicts \(0\/1 resolved\)/);
   assert.match(text, /1 hunk · unresolved/);

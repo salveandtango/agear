@@ -18,7 +18,7 @@ import { inspectDanglingProfileSkills, loadAllEnvProfiles } from '../core/env.mj
 import { inspectOnboarding } from '../core/onboarding.mjs';
 import { sourceCacheDir } from '../core/sources.mjs';
 import { summarizeSkillsTokenFootprint } from '../core/skill-meta.mjs';
-import { icon, renderAsciiBrandLines, style, SYMBOLS } from '../core/ui.mjs';
+import { icon, style, SYMBOLS, truncateVisible, visibleLength } from '../core/ui.mjs';
 import { getKnownUpstreamUpdates } from '../core/upstream.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { inspectMcp } from '../hosts/mcp.mjs';
@@ -598,10 +598,48 @@ function compactRemote(remoteUrl) {
     const parsed = new URL(cleaned);
     const path = parsed.pathname.replace(/^\/+/, '');
     if (parsed.hostname === 'github.com' && path) return path;
+    if (parsed.protocol === 'file:') {
+      const segs = path.split('/').filter(Boolean);
+      return segs.slice(-2).join('/') || cleaned;
+    }
     return cleaned;
   } catch {
-    return cleaned;
+    const norm = cleaned.replace(/\\/g, '/').replace(/\/+$/, '');
+    const segs = norm.split('/').filter(Boolean);
+    if (segs.length >= 2) return segs.slice(-2).join('/');
+    return norm;
   }
+}
+
+function renderRoundedStatusCard({ version, rightMeta, statusText, statusTone = 'ok', rightLabel = '', columns = 80 }) {
+  const boxWidth = Math.max(40, Math.min((Number(columns) || 80) - 2, 76));
+  const innerWidth = boxWidth - 2;
+
+  const titlePlain = `─ ◆ agear ${version} `;
+  let metaText = rightMeta ? String(rightMeta) : '';
+  let metaPlain = metaText ? ` ${metaText} ─` : '─';
+  if (titlePlain.length + metaPlain.length > innerWidth) {
+    const avail = Math.max(0, innerWidth - titlePlain.length - 3);
+    metaText = avail > 0 ? truncateVisible(metaText, avail) : '';
+    metaPlain = metaText ? ` ${metaText} ─` : '─';
+  }
+  const fillCount = Math.max(1, innerWidth - visibleLength(titlePlain) - visibleLength(metaPlain));
+  const topLine = `  ${t.muted('╭─')} ${t.accent('◆')} ${t.heading(`agear ${version}`)} ${t.muted('─'.repeat(fillCount))}${metaText ? ` ${t.muted(metaText)} ${t.muted('─')}` : t.muted('─')}${t.muted('╮')}`;
+
+  // Line 2: status left + optional rightLabel aligned cleanly inside borders
+  const statusGlyph = statusTone === 'err' ? icon.err() : (statusTone === 'warn' ? icon.warn() : (statusTone === 'info' ? t.muted('●') : icon.ok()));
+  const rightRaw = rightLabel ? String(rightLabel) : '';
+  const maxStatusWidth = Math.max(12, innerWidth - 5 - (rightRaw ? visibleLength(rightRaw) + 2 : 0));
+  const fittedStatus = visibleLength(statusText) > maxStatusWidth
+    ? truncateVisible(statusText, maxStatusWidth)
+    : statusText;
+  const leftPlainLen = 4 + visibleLength(fittedStatus);
+  const rightPlainLen = rightRaw ? visibleLength(rightRaw) + 2 : 0;
+  const midGap = Math.max(1, innerWidth - leftPlainLen - rightPlainLen);
+  const midLine = `  ${t.muted('│')}  ${statusGlyph} ${fittedStatus}${' '.repeat(midGap)}${rightRaw ? `${t.muted(rightRaw)}  ` : ''}${t.muted('│')}`;
+
+  const botLine = `  ${t.muted(`╰${'─'.repeat(innerWidth)}╯`)}`;
+  return [topLine, midLine, botLine];
 }
 
 function shortenHome(p) {
@@ -618,72 +656,47 @@ function plural(n, singular, pluralForm = `${singular}s`) {
 }
 
 export function renderDashboardHeader(state, version, opts = {}) {
-  const row = (label, value) => `  ${t.muted(label.padEnd(10))}${value}`;
-  const dot = `  ${t.muted('·')}  `;
-  const brandLines = renderAsciiBrandLines([
-    t.muted(`${version}  ·  Interactive Control Center`),
-    t.muted('Git-backed AI Skills & Extensions Sync'),
-  ], { columns: opts.columns });
+  const columns = Number(opts.columns) || 80;
   const updateLine = opts.updateInfo?.latestVersion
-    ? row(
-      'Update',
-      `${t.muted(`v${String(opts.updateInfo.currentVersion ?? version).replace(/^v/i, '')} ${SYMBOLS.arrow}`)} ${t.accent(`v${String(opts.updateInfo.latestVersion).replace(/^v/i, '')}`)} ${t.muted('· run')} ${style.cmd('agear self-update')}`,
-    )
+    ? `  ${t.muted('Update')}  ${t.muted(`v${String(opts.updateInfo.currentVersion ?? version).replace(/^v/i, '')} ${SYMBOLS.arrow}`)} ${t.accent(`v${String(opts.updateInfo.latestVersion).replace(/^v/i, '')}`)} ${t.muted('· run')} ${style.cmd('agear self-update')}`
     : null;
 
   if (!state.initialized) {
     const hostsCount = state.counts.detectedHostsCount ?? 0;
     const localSkills = state.counts.scatteredLocalSkills ?? 0;
-    const dupSets = state.counts.duplicateSets ?? 0;
     const tokens = state.counts.estimatedTokens ?? 0;
-    const discoverySummary = [
-      `${hostsCount} AI ${plural(hostsCount, 'host')} detected`,
-      `${localSkills} local ${plural(localSkills, 'skill')}`,
-      `${dupSets} duplicate ${plural(dupSets, 'set')}`,
-      `~${tokens} tokens`,
-    ].join(dot);
-    return [
-      ...brandLines,
-      '',
-      `  ${t.warn('!')} Status: Not Initialized${dot}${t.muted('Nothing has been modified or uploaded.')}`,
-      row('Found', discoverySummary),
-      row('Repo', t.muted(shortenHome(state.cfg.repoPath))),
-      ...(updateLine ? [updateLine] : []),
-    ];
+    const card = renderRoundedStatusCard({
+      version,
+      rightMeta: '● not initialized',
+      statusText: 'Read-only scan · 0 files modified',
+      statusTone: 'info',
+      rightLabel: `${hostsCount} ${plural(hostsCount, 'host')} · ${localSkills} ${plural(localSkills, 'skill')} · ~${tokens}t`,
+      columns,
+    });
+    return [...card, ...(updateLine ? [updateLine] : [])];
   }
 
   if (state.consumerMode) {
     const n = state.externalSources?.length ?? 0;
-    const compact = Number(opts.rows) > 0 && Number(opts.rows) <= 25;
-    return [
-      ...brandLines,
-      ...(compact ? [] : ['']),
-      row('Mode', `Joined sources (${n}) · no personal repo`),
-      row('Status', `${icon.ok()} Consumer mode active`),
-      ...(updateLine ? [updateLine] : []),
-    ];
+    const tokens = state.counts.estimatedTokens ?? 0;
+    const card = renderRoundedStatusCard({
+      version,
+      rightMeta: `● consumer · ${n} ${plural(n, 'source')} · ~${tokens}t`,
+      statusText: 'Consumer mode active',
+      statusTone: 'ok',
+      rightLabel: `${state.counts.totalSkills} ${plural(state.counts.totalSkills, 'skill')}`,
+      columns,
+    });
+    return [...card, ...(updateLine ? [updateLine] : [])];
   }
 
-  const repoName = state.remoteUrl
+  const shortRepo = state.remoteUrl
     ? compactRemote(state.remoteUrl)
-    : shortenHome(state.cfg.repoPath);
-  const repoMeta = state.remoteUrl
-    ? `(${state.branch})`
-    : `(${state.branch} · local-only)`;
+    : (state.cfg.repoPath ? compactRemote(state.cfg.repoPath) : 'local');
   const isReadOnly = state.cfg?.syncMode === 'read-only';
-  const modeBadge = isReadOnly ? `  ${t.warn('read-only')}` : '';
-
-  const projCountLabel = state.counts.totalProjectSkills > 0
-    ? `${state.counts.boundProjects} (${state.counts.totalProjectSkills} ${plural(state.counts.totalProjectSkills, 'skill')})`
-    : String(state.counts.boundProjects);
-  const mcpCount = state.counts.mcpServers ?? 0;
+  const branchTag = isReadOnly ? `${state.branch} read-only` : state.branch;
   const estTokens = state.counts.estimatedTokens ?? 0;
-  const overview = [
-    `Global ${state.counts.syncedSkills}/${state.counts.totalSkills}`,
-    `Projects ${projCountLabel}`,
-    `MCP ${mcpCount}`,
-    `~${estTokens} tokens`,
-  ].join(dot);
+  const rightMeta = `● ${branchTag} · ${state.counts.totalSkills} global · ${state.counts.boundProjects} proj · ~${estTokens}t`;
 
   const issues = [];
   let severity = 'ok';
@@ -714,26 +727,14 @@ export function renderDashboardHeader(state, version, opts = {}) {
   }
   if (isReadOnly) {
     const behindCount = state.counts?.behind ?? state.syncCounts?.behind ?? 0;
-    if (behindCount > 0) {
-      addIssue(`${behindCount} behind remote`);
-    }
+    if (behindCount > 0) addIssue(`${behindCount} behind remote`);
   } else {
     const adoptNew = state.counts.adoptNew ?? 0;
-    if (adoptNew > 0) {
-      addIssue(`${adoptNew} new ${plural(adoptNew, 'skill')} to adopt`);
-    }
+    if (adoptNew > 0) addIssue(`${adoptNew} new to adopt`);
     const locallyDeleted = state.counts.locallyDeleted ?? 0;
-    if (locallyDeleted > 0) {
-      addIssue(`${locallyDeleted} locally deleted ${plural(locallyDeleted, 'skill')}`);
-    }
+    if (locallyDeleted > 0) addIssue(`${locallyDeleted} deleted locally`);
     const upstreamUpdates = state.counts.upstreamUpdates ?? 0;
-    if (upstreamUpdates > 0) {
-      addIssue(`${upstreamUpdates} upstream ${plural(upstreamUpdates, 'update')}`);
-    }
-  }
-  const messyTotal = state.audit.invalidEntries.length + state.counts.projectInvalidEntries;
-  if (messyTotal > 0) {
-    addIssue(`${messyTotal} messy ${plural(messyTotal, 'entry', 'entries')}`);
+    if (upstreamUpdates > 0) addIssue(`${upstreamUpdates} ${plural(upstreamUpdates, 'update')}`);
   }
   if (state.onboarding.unenabledTargets.length > 0) {
     const n = state.onboarding.unenabledTargets.length;
@@ -747,38 +748,26 @@ export function renderDashboardHeader(state, version, opts = {}) {
     const n = state.onboarding.missingEnvProfiles.length;
     addIssue(`${n} missing ${plural(n, 'secret')}`);
   }
-  if ((state.counts?.mcpConflicts ?? 0) > 0) {
-    addIssue('MCP conflict', 'err');
-  }
-  if ((state.counts?.mcpMissingEnv ?? 0) > 0) {
-    const n = state.counts.mcpMissingEnv;
-    addIssue(`${n} MCP missing env`);
-  }
-  if ((state.counts?.mcpPending ?? 0) > 0) {
-    addIssue('MCP pending apply');
-  }
+  if ((state.counts?.mcpConflicts ?? 0) > 0) addIssue('MCP conflict', 'err');
+  if ((state.counts?.mcpMissingEnv ?? 0) > 0) addIssue(`${state.counts.mcpMissingEnv} MCP missing env`);
+  if ((state.counts?.mcpPending ?? 0) > 0) addIssue('MCP pending');
 
-  let statusValue;
-  if (issues.length === 0) {
-    statusValue = `${icon.ok()} Everything synced and healthy`;
-  } else {
-    const mark = severity === 'err' ? icon.err() : icon.warn();
-    const shown = issues.slice(0, 2);
-    if (issues.length > 2) {
-      shown.push(t.muted(`+${issues.length - 2} more below`));
-    }
-    statusValue = `${mark} ${shown.join(dot)}`;
-  }
+  const statusText = issues.length === 0
+    ? 'Everything synced and healthy'
+    : (issues.length === 1 ? issues[0] : `${issues.length} changes ready · ${issues[0]}`);
+  const rightLabel = state.remoteUrl
+    ? `remote: ${truncateVisible(shortRepo, 28)}`
+    : `local: ${truncateVisible(shortRepo, 28)}`;
 
-  const compact = Number(opts.rows) > 0 && Number(opts.rows) <= 25;
-  return [
-    ...brandLines,
-    ...(compact ? [] : ['']),
-    row('Repo', `${repoName}  ${t.muted(repoMeta)}${modeBadge}`),
-    row('Overview', overview),
-    row('Status', statusValue),
-    ...(updateLine ? [updateLine] : []),
-  ];
+  const card = renderRoundedStatusCard({
+    version,
+    rightMeta,
+    statusText,
+    statusTone: severity,
+    rightLabel,
+    columns,
+  });
+  return [...card, ...(updateLine ? [updateLine] : [])];
 }
 
 export function buildDashboardMenuItems(state) {
@@ -868,11 +857,22 @@ export function buildDashboardMenuItems(state) {
     });
   }
 
+  const projBadge = state.counts.projectUntrackedSkills
+    ? { badge: `${state.counts.projectUntrackedSkills} untracked`, badgeTone: 'warn' }
+    : state.onboarding.unboundProjects.length
+      ? { badge: `${state.onboarding.unboundProjects.length} unbound`, badgeTone: 'warn' }
+      : {
+          badge: `${state.counts.boundProjects} bound`,
+          badgeTone: 'muted',
+        };
+
   items.push(
     {
       value: 'sync',
       label: 'Sync',
-      ...(syncBadgeCount ? badgeIf(syncBadgeCount, syncBadgeText, 'warn') : {}),
+      ...(syncBadgeCount
+        ? badgeIf(syncBadgeCount, syncBadgeText, 'warn')
+        : { badge: isReadOnly ? 'read-only' : 'up to date', badgeTone: 'muted' }),
       mode: 'confirm',
       description: isReadOnly
         ? 'read-only: fetch remote changes and apply projections only; never adopt, commit, or push.'
@@ -884,11 +884,14 @@ export function buildDashboardMenuItems(state) {
     {
       value: 'update',
       label: 'Update from GitHub',
-      ...badgeIf(state.counts.upstreamUpdates, `${state.counts.upstreamUpdates} ${plural(state.counts.upstreamUpdates, 'update')}`, 'warn'),
+      ...(state.counts.upstreamUpdates
+        ? badgeIf(state.counts.upstreamUpdates, `${state.counts.upstreamUpdates} ${plural(state.counts.upstreamUpdates, 'update')}`, 'warn')
+        : { badge: 'Pull newer third-party skills', badgeTone: 'muted' }),
       mode: 'read-only',
       description: 'Pull newer versions of external GitHub skills (distinct from Sync).',
       safetyNote: 'Checks read-only first; asks confirmation before pulling.',
     },
+    { spacer: true },
     {
       value: 'browse',
       label: 'Skills',
@@ -903,9 +906,7 @@ export function buildDashboardMenuItems(state) {
     {
       value: 'projects',
       label: 'Projects',
-      ...(state.counts.projectUntrackedSkills
-        ? badgeIf(state.counts.projectUntrackedSkills, `${state.counts.projectUntrackedSkills} untracked`, 'warn')
-        : badgeIf(state.onboarding.unboundProjects.length, `${state.onboarding.unboundProjects.length} unbound`, 'warn')),
+      ...projBadge,
       mode: 'confirm',
       description: 'Manage bound project folders and project-level skill isolation.',
       safetyNote: 'Previews changes before binding or updating any project directory.',
@@ -916,20 +917,21 @@ export function buildDashboardMenuItems(state) {
       ...(mcpConflicts
         ? { badge: 'conflict', badgeTone: 'err' }
         : mcpMissingCount
-          ? badgeIf(mcpMissingCount, `${mcpMissingCount} missing env`, 'warn')
+          ? badgeIf(mcpMissingCount, `${state.counts.mcpServers} servers · ${mcpMissingCount} missing env`, 'warn')
           : state.counts.mcpServers > 0
             ? { badge: `${state.counts.mcpServers} server${state.counts.mcpServers === 1 ? '' : 's'}`, badgeTone: 'muted' }
-            : {}),
+            : { badge: '0 servers', badgeTone: 'muted' }),
       mode: 'read-only',
       description: 'Inspect managed MCP server templates, host projection status, and missing env vars.',
       safetyNote: 'Read-only listing; apply/import actions preview and confirm.',
     },
+    { spacer: true },
     {
       value: 'doctor',
       label: 'Doctor',
       ...(state.totalConflicts
         ? badgeIf(state.totalConflicts, `${state.totalConflicts} ${plural(state.totalConflicts, 'conflict')}`, 'err')
-        : {}),
+        : { badge: 'health & token check', badgeTone: 'muted' }),
       mode: 'read-only',
       description: 'Health checks, host/target diagnostics, duplicates, and context token analysis.',
       safetyNote: 'Read-only diagnostics — makes no file changes.',
@@ -939,7 +941,7 @@ export function buildDashboardMenuItems(state) {
       label: 'Secrets',
       ...(envBadgeParts.length
         ? { badge: envBadgeParts.join(' · '), badgeTone: 'warn' }
-        : {}),
+        : { badge: 'local-only credentials', badgeTone: 'muted' }),
       mode: 'confirm',
       description: 'Configure local-only credentials (mode 0600, never committed to Git).',
       safetyNote: 'Uses masked terminal input; secrets never enter Git.',
@@ -947,7 +949,9 @@ export function buildDashboardMenuItems(state) {
     {
       value: 'settings',
       label: 'Settings ›',
-      ...(unenabledCount ? badgeIf(unenabledCount, `${unenabledCount} unenabled`, 'warn') : {}),
+      ...(unenabledCount
+        ? badgeIf(unenabledCount, `${unenabledCount} unenabled`, 'warn')
+        : { badge: 'AI tools · repo · updates', badgeTone: 'muted' }),
       mode: 'read-only',
       description: 'AI tools, Repo setup, Shell completion, and Check for updates.',
       safetyNote: 'Opens Settings sub-menu — Esc returns to Home.',

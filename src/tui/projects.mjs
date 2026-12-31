@@ -382,7 +382,6 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
     } else if (pick.value === 'detach') {
       const repoPrompt = await textPrompt({
         title: `Detach "${name}" to Standalone Repo`,
-        subtitle: 'Enter the destination Git repo URL or local bare repo path.',
         promptLabel: 'Repo URL / path:',
         placeholder: 'https://github.com/team/project-skills.git',
         allowEmpty: false,
@@ -501,7 +500,6 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
     } else if (pick.value === 'rebind-dir') {
       const dirPrompt = await textPrompt({
         title: `Change Local Directory for "${name}"`,
-        subtitle: 'Enter the new local root directory for this project on this machine.',
         promptLabel: 'Local project root:',
         defaultValue: localDir,
         placeholder: '~/workspace/my-app',
@@ -723,8 +721,7 @@ export async function runProjectsManager({ io, envOpts = {} }) {
 
     if (pick.value === '__join__') {
       const repoPrompt = await textPrompt({
-        title: 'Join External Project / Team Repo',
-        subtitle: 'Enter the Git repo URL or local path to join.',
+        title: 'Join External Repo',
         promptLabel: 'Repo URL / path:',
         placeholder: 'https://github.com/team/skills.git',
         allowEmpty: false,
@@ -733,7 +730,6 @@ export async function runProjectsManager({ io, envOpts = {} }) {
       if (repoPrompt.cancelled) continue;
       const dirPrompt = await textPrompt({
         title: 'Local Project Directory',
-        subtitle: 'Enter the local project root where these external skills will be mounted.',
         promptLabel: 'Project dir:',
         placeholder: process.cwd(),
         defaultValue: process.cwd(),
@@ -791,7 +787,6 @@ export async function runProjectsManager({ io, envOpts = {} }) {
     const projName = pick.value;
     const dirPrompt = await textPrompt({
       title: `Bind Project "${projName}"`,
-      subtitle: 'Enter the local root directory for this project on this machine.',
       promptLabel: 'Local project root:',
       placeholder: `~/${projName}`,
       allowEmpty: false,

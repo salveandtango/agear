@@ -500,7 +500,7 @@ test('TUI initialized Home keeps <= 10 rows / 0 scroll and First-Run Home offers
     hasAdoptOrLegacy: false,
     totalConflicts: 0,
   };
-  const homeSelectable = buildDashboardMenuItems(initState).filter(i => !i.separator);
+  const homeSelectable = buildDashboardMenuItems(initState).filter(i => !i.separator && !i.spacer);
   assert.ok(homeSelectable.length <= 10, `Expected <= 10 Home rows, got ${homeSelectable.length}`);
 });
 

@@ -370,7 +370,7 @@ function nextSelectableIndex(items, from, delta) {
   let idx = from;
   for (let steps = 0; steps < items.length; steps++) {
     idx = (idx + delta + items.length) % items.length;
-    if (!items[idx].separator && !items[idx].disabled) return idx;
+    if (!items[idx].separator && !items[idx].spacer && !items[idx].disabled) return idx;
   }
   return from;
 }
@@ -386,7 +386,7 @@ function itemMatchesSearch(item, query) {
 }
 
 function filterMenuItems(items, query) {
-  const searchableTotal = items.filter(it => !it.separator && !it.pinned && !it.disabled).length;
+  const searchableTotal = items.filter(it => !it.separator && !it.spacer && !it.pinned && !it.disabled).length;
   const trimmed = query.trim();
   if (!trimmed) {
     return { visibleItems: items, matchedCount: searchableTotal, searchableTotal };
@@ -400,6 +400,7 @@ function filterMenuItems(items, query) {
   let matchedCount = 0;
 
   for (const it of items) {
+    if (it.spacer) continue;
     if (it.separator) {
       pendingSep = it;
       continue;
@@ -440,10 +441,10 @@ function filterMenuItems(items, query) {
 
 function pickSearchCursor(visibleItems, hasQuery) {
   if (hasQuery) {
-    const firstMatch = visibleItems.findIndex(it => !it.separator && !it.disabled && !it.pinned);
+    const firstMatch = visibleItems.findIndex(it => !it.separator && !it.spacer && !it.disabled && !it.pinned);
     if (firstMatch >= 0) return firstMatch;
   }
-  const firstSelectable = visibleItems.findIndex(it => !it.separator && !it.disabled);
+  const firstSelectable = visibleItems.findIndex(it => !it.separator && !it.spacer && !it.disabled);
   return firstSelectable >= 0 ? firstSelectable : 0;
 }
 
@@ -468,31 +469,37 @@ export async function selectMenu({
   searchPlaceholder = 'press / to search',
   hotkeys = {},
   helpLines = null,
+  showDetailBox = true,
+  highlightRow = false,
   io,
 }) {
   let query = searchable ? String(initialQuery ?? '') : '';
   let searching = false;
   let searchEnteredFromTop = false;
-  const isMarkable = it => Boolean(it && !it.separator && !it.pinned && !it.disabled && !it.unmarkable);
+  const isNavigable = it => Boolean(it && !it.separator && !it.spacer && !it.disabled);
+  const isMarkable = it => Boolean(it && !it.separator && !it.spacer && !it.pinned && !it.disabled && !it.unmarkable);
   const markableValues = new Set(items.filter(isMarkable).map(it => it.value));
   const marked = new Set(multiMark ? [...initialMarked].filter(v => markableValues.has(v)) : []);
 
   const initialView = searchable ? filterMenuItems(items, query) : { visibleItems: items };
-  let cursor = initialIndex >= 0 && !query.trim() && items[initialIndex] && !items[initialIndex].separator && !items[initialIndex].disabled
+  let cursor = initialIndex >= 0 && !query.trim() && isNavigable(items[initialIndex])
     ? initialIndex
     : pickSearchCursor(initialView.visibleItems, Boolean(query.trim()));
-  if (!initialView.visibleItems.some(it => !it.separator && !it.disabled)) {
+  if (!initialView.visibleItems.some(isNavigable)) {
     if (!searchable) return { type: 'cancel', query, markedValues: [...marked] };
   }
 
   const maxWidth = Math.max(24, io.columns - 2);
 
   while (true) {
-    const { visibleItems, matchedCount, searchableTotal } = searchable
+    const rawView = searchable
       ? filterMenuItems(items, query)
       : { visibleItems: items, matchedCount: items.length, searchableTotal: items.length };
+    const allowSpacers = io.rows >= 20 && !query.trim();
+    const visibleItems = allowSpacers ? rawView.visibleItems : rawView.visibleItems.filter(it => !it.spacer);
+    const { matchedCount, searchableTotal } = rawView;
 
-    if (cursor < 0 || cursor >= visibleItems.length || visibleItems[cursor]?.separator || visibleItems[cursor]?.disabled) {
+    if (cursor < 0 || cursor >= visibleItems.length || !isNavigable(visibleItems[cursor])) {
       cursor = pickSearchCursor(visibleItems, Boolean(query.trim()));
     }
 
@@ -552,9 +559,12 @@ export async function selectMenu({
     }
 
     const compactRows = io.rows <= 25;
-    const screenDetail = (compactRows ? detailLines.slice(0, 2) : detailLines)
-      .map(l => `  ${visibleLength(l) > maxWidth ? clipVisible(l, maxWidth) : l}`);
-    const reservedLines = activeHeaderLines.length + screenDetail.length + (compactRows ? 4 : 7);
+    const screenDetail = showDetailBox
+      ? (compactRows ? detailLines.slice(0, 2) : detailLines)
+        .map(l => `  ${visibleLength(l) > maxWidth ? clipVisible(l, maxWidth) : l}`)
+      : [];
+    const chromeLines = showDetailBox ? (compactRows ? 4 : 7) : (compactRows ? 3 : 4);
+    const reservedLines = activeHeaderLines.length + screenDetail.length + chromeLines;
     const viewportHeight = Math.max(3, io.rows - reservedLines);
 
     // Keep cursor visible inside scrollable window
@@ -564,7 +574,7 @@ export async function selectMenu({
     }
     const end = Math.min(visibleItems.length, start + viewportHeight);
 
-    const renderable = visibleItems.filter(it => !it.separator);
+    const renderable = visibleItems.filter(it => !it.separator && !it.spacer);
     const badges = renderable.filter(it => it.badge);
     const maxBadgeWidth = Math.max(
       multiMark ? visibleLength(markBadge) : 0,
@@ -584,8 +594,13 @@ export async function selectMenu({
     if (start > 0) {
       bodyLines.push(t.muted(`  ↑ ${start} more above`));
     }
+    const rowWidth = Math.min(maxWidth, 76);
     for (let i = start; i < end; i++) {
       const item = visibleItems[i];
+      if (item.spacer) {
+        bodyLines.push('');
+        continue;
+      }
       if (item.separator) {
         if (bodyLines.length > 0) bodyLines.push('');
         bodyLines.push(`  ${t.muted(item.separator)}`);
@@ -594,7 +609,7 @@ export async function selectMenu({
       const isSelected = !searching && i === cursor && !item.disabled;
       const isMarked = Boolean(multiMark && isMarkable(item) && marked.has(item.value));
       const pointer = isSelected
-        ? t.focus('❯')
+        ? (highlightRow ? t.accent('❯') : t.focus('❯'))
         : (searching && i === cursor && !item.disabled)
           ? t.muted('·')
           : item.recommended
@@ -606,6 +621,18 @@ export async function selectMenu({
       const fittedLabel = plainLabel.length > labelCap
         ? clipVisible(plainLabel, labelCap)
         : rawLabel;
+
+      if (highlightRow && isSelected) {
+        const plainBadge = item.badge ? stripAnsi(String(item.badge)) : '';
+        const plainLeft = ` ${pointer} ${markPrefix}${stripAnsi(fittedLabel)}`;
+        const rightPart = plainBadge ? `  ${plainBadge} ` : ' ';
+        const gap = Math.max(1, rowWidth - visibleLength(plainLeft) - visibleLength(rightPart));
+        const inner = `${plainLeft}${' '.repeat(gap)}${rightPart}`;
+        const clipped = visibleLength(inner) > rowWidth ? clipVisible(inner, rowWidth) : inner;
+        bodyLines.push(`  ${t.rowHighlight(clipped)}`);
+        continue;
+      }
+
       const label = item.disabled || isMarked
         ? t.muted(fittedLabel)
         : isSelected
@@ -652,10 +679,12 @@ export async function selectMenu({
       ...activeHeaderLines.map(l => (visibleLength(l) > maxWidth + 2 ? clipVisible(l, maxWidth + 2) : l)),
       ...(compactRows ? [] : ['']),
       ...bodyLines,
-      '',
-      `  ${divider(Math.max(4, maxWidth - 2))}`,
-      ...screenDetail,
-      ...(compactRows ? [] : ['']),
+      ...(showDetailBox ? [
+        '',
+        `  ${divider(Math.max(4, maxWidth - 2))}`,
+        ...screenDetail,
+      ] : []),
+      ...(compactRows && showDetailBox ? [] : ['']),
       `  ${t.muted(visibleLength(effectiveFooter) > maxWidth ? clipVisible(effectiveFooter, maxWidth) : effectiveFooter)}`,
     ].join('\n');
 
@@ -935,8 +964,7 @@ export async function textPrompt({
     } else if (placeholder) {
       hintParts.push(`Example: ${placeholder}`);
     }
-    hintParts.push('Enter submit · Esc back');
-    const hintLine = `  ${t.muted(hintParts.join(' · '))}`;
+    const hintLine = hintParts.length ? `  ${t.muted(hintParts.join(' · '))}` : null;
 
     const lines = [
       ...(headerLines.length ? [...headerLines, ''] : []),
@@ -945,7 +973,7 @@ export async function textPrompt({
       '',
       ...(promptLabel ? [`  ${t.muted(promptLabel)}`] : []),
       inputLine,
-      hintLine,
+      ...(hintLine ? [hintLine] : []),
     ];
 
     if (errorMsg) {

@@ -24,6 +24,11 @@ export const t = {
   err: text => style.red(text),
   danger: text => style.red(text),
   bold: text => style.bold(text),
+  rowHighlight(text) {
+    const s = String(text ?? '');
+    if (style.dim('x') === 'x' || process.env.NO_COLOR) return s;
+    return `\x1b[48;5;236m\x1b[1;97m${s}\x1b[0m`;
+  },
   badge(text, tone = 'muted') {
     if (text === undefined || text === null || text === '') return '';
     const fn = BADGE_TONES[tone] ?? style.dim;

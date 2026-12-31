@@ -1183,7 +1183,6 @@ export async function runShareWizard({
     if (step === 2) {
       const namePrompt = await textPrompt({
         title: 'Share Name (3/4 Target)',
-        subtitle: 'Short identifier stored in shares.json (e.g. team-fe).',
         promptLabel: 'Share name:',
         defaultValue: shareName,
         placeholder: 'team-fe',
@@ -1198,7 +1197,6 @@ export async function runShareWizard({
       shareName = namePrompt.value;
       const repoPrompt = await textPrompt({
         title: 'Target Git Repo URL (3/4 Target)',
-        subtitle: 'GitHub URL, owner/repo shorthand, SSH URL, or local bare Git repo path.',
         promptLabel: 'Repo URL:',
         defaultValue: repoUrl,
         placeholder: 'https://github.com/acme/team-skills.git',

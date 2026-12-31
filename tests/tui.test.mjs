@@ -114,7 +114,7 @@ test('fresh machine TUI recommends Setup Wizard, completes onboarding with previ
   assert.match(combined, /Claude Code \(claude\).*\[detected\]/);
   assert.doesNotMatch(combined, /Confirm Step 1/);
   assert.doesNotMatch(combined, /Setup Wizard Complete/);
-  assert.match(combined, /Interactive Control Center/);
+  assert.match(combined, /agear\s+\d+\.\d+\.\d+/);
 });
 
 test('agear onboard (and setup alias) is re-runnable on an already configured machine without losing repo data', async t => {
@@ -218,7 +218,7 @@ test('Unified confirmation defaults to Confirm (Esc cancels, Enter confirms), an
   assert.equal(existsSync(join(repo, 'skills', 'beta-docs')), false);
   assert.ok(existsSync(join(repo, 'skills', 'alpha-git', 'SKILL.md')));
   const lastDashboardFrame = confirmIO.frames.at(-1);
-  assert.match(lastDashboardFrame, /Global\s+1\/1/);
+  assert.match(lastDashboardFrame, /1 global/);
 });
 
 test('TUI Manage projects: one pasted path -> single preview -> Enter confirms (root inferred from custom skill dir), Esc cancels', async t => {
@@ -292,7 +292,7 @@ test('TUI Manage projects: one pasted path -> single preview -> Enter confirms (
   assert.equal(existsSync(join(myApp, 'docs', 'ai-skills', 'app-lint', 'SKILL.md')), true);
 
   const lastFrame = confirmIO.frames.at(-1);
-  assert.match(lastFrame, /Projects 1 \(2 skills\)/);
+  assert.match(lastFrame, /1 proj/);
 });
 
 test('TUI dashboard recommends "Sync to adopt", cancels from the single sync preview without side effects, adopts on one Enter, and browses/removes project skills safely', async t => {
@@ -933,7 +933,7 @@ test('2-step TUI setup tries clone first and only prompts inline gh auth login o
   assert.match(frames, /Enter keep "acme\/agent-skills"/);
   assert.match(frames, /GitHub Login Needed/);
   assert.match(frames, /Retry connecting to https:\/\/github\.com\/acme\/agent-skills\.git/);
-  assert.match(frames, /Interactive Control Center/);
+  assert.match(frames, /agear\s+\d+\.\d+\.\d+/);
 });
 
 test('Local Secrets matches Remove Skill flow (/, a, u, Space, two Enters) and cleans exclusive secrets.env keys while preserving shared keys', async t => {
@@ -1145,7 +1145,7 @@ test('Universal minimal keyset & footer consistency across all TUI screens', asy
     /\bq Quit\b|\br Refresh\b|Space\/c|\bc Clear\b|\br Reset\b|\bd Remove\b|n \/ Esc|\bf Category\b/,
     'Legacy non-unified footer shortcuts must not appear anywhere in TUI',
   );
-  assert.match(text, /Esc Exit/);
+  assert.match(text, /↑↓ move · Enter open · \? help/);
   assert.match(text, /Space Mark · a All · u Unmark/);
   assert.match(text, /Enter\/y Confirm|Enter Confirm/);
   assert.match(text, /Space Toggle/);
@@ -1180,19 +1180,17 @@ test('Pixel wordmark renders in TUI dashboard, onboarding wizard, narrow termina
     OPENCODE_BIN: '/nonexistent/opencode',
   });
 
-  // Uninitialized header renders wordmark cleanly (both wide side-by-side and narrow stacked)
+  // Uninitialized header renders Style A rounded status card cleanly (wide & narrow)
   const uninitState = buildDashboardState();
   const wideUninit = renderDashboardHeader(uninitState, '0.1.0', { columns: 100 }).join('\n');
-  const narrowUninit = renderDashboardHeader(uninitState, '0.1.0', { columns: 56 });
-  for (const line of AGEAR_ASCII_ICON_LINES) {
-    assert.ok(wideUninit.includes(line), `wide uninit dashboard missing wordmark line: ${line}`);
-    assert.ok(narrowUninit.join('\n').includes(line), `narrow uninit dashboard missing wordmark line: ${line}`);
-  }
-  const narrowWordmarkEndIdx = narrowUninit.findIndex(l => l.includes(AGEAR_ASCII_ICON_LINES[1]));
-  const narrowTitleIdx = narrowUninit.findIndex(l => l.includes('Interactive Control Center'));
-  assert.ok(narrowWordmarkEndIdx >= 0 && narrowTitleIdx > narrowWordmarkEndIdx, 'narrow terminal stacks wordmark above metadata');
+  const narrowUninit = renderDashboardHeader(uninitState, '0.1.0', { columns: 56 }).join('\n');
+  assert.match(wideUninit, /╭─ ◆ agear 0\.1\.0/);
+  assert.match(wideUninit, /Read-only scan · 0 files modified/);
+  assert.match(wideUninit, /╰─+╯/);
+  assert.match(narrowUninit, /╭─ ◆ agear 0\.1\.0/);
+  assert.match(narrowUninit, /╰─+╯/);
 
-  // Fresh machine `agear` (First-Run Home -> Start guided setup -> dashboard) displays wordmark on all initial screens
+  // Fresh machine `agear` (First-Run Home -> Start guided setup -> dashboard) displays wordmark on onboarding wizard & rounded card on dashboard
   const io = createScriptedTuiIO([
     'down', 'enter',
     ...bareRemote.split(''), 'enter',
@@ -1202,12 +1200,12 @@ test('Pixel wordmark renders in TUI dashboard, onboarding wizard, narrow termina
   await runCli([], { tuiIO: io });
   const onboardFrame = io.frames.find(f => f.includes('Step 1/2 — Sync Repository')) ?? '';
   const step2Frame = io.frames.find(f => f.includes('Step 2/2 — AI Tools on This Machine')) ?? '';
-  const dashFrame = io.frames.find(f => f.includes('Interactive Control Center')) ?? '';
+  const dashFrame = io.frames.find(f => f.includes('Everything synced and healthy') || f.includes('╭─ ◆ agear')) ?? '';
   for (const line of AGEAR_ASCII_ICON_LINES) {
     assert.ok(onboardFrame.includes(line), `Step 1/2 onboarding frame missing wordmark line: ${line}`);
     assert.ok(step2Frame.includes(line), `Step 2/2 onboarding frame missing wordmark line: ${line}`);
-    assert.ok(dashFrame.includes(line), `Dashboard frame missing wordmark line: ${line}`);
   }
+  assert.match(dashFrame, /╭─ ◆ agear/);
 
   // Non-TTY `agear` and `agear -h` display the wordmark with zero trailing spaces
   const bareHelp = await runCli([], { interactive: false });

@@ -358,29 +358,34 @@ export async function runInteractiveDoctor({
       ? selected.subItems
       : [String(chk.detail || '(no details)')];
 
-    const subPick = await selectMenu({
-      headerLines: [
-        `  ${icon.info()} ${t.heading(chk.title)}`,
-        `  ${t.muted(`Status: ${chk.status}`)}`,
-        ...(chk.fix ? [`  ${t.warn(`Fix: ${chk.fix}`)}`] : []),
-      ],
-      items: [
-        ...detailRows.map((row, idx) => ({
-          value: `row:${idx}`,
-          label: row,
-          mode: 'read-only',
-          description: row,
-        })),
-        {
-          value: 'back',
-          label: 'Back to Doctor summary',
-          mode: 'read-only',
-        },
-      ],
-      footerHint: '↑/↓ Move · Enter/Esc Back to Doctor summary',
-      io,
-    });
-    if (subPick.type === 'quit') return { quit: true };
+    while (true) {
+      const subPick = await selectMenu({
+        headerLines: [
+          `  ${icon.info()} ${t.heading(chk.title)}`,
+          `  ${t.muted(`Status: ${chk.status}`)}`,
+          ...(chk.fix ? [`  ${t.warn(`Fix: ${chk.fix}`)}`] : []),
+        ],
+        items: [
+          ...detailRows.map((row, idx) => ({
+            value: `row:${idx}`,
+            label: row,
+            mode: 'read-only',
+            description: row,
+          })),
+          {
+            value: 'back',
+            label: 'Back to Doctor summary',
+            mode: 'read-only',
+          },
+        ],
+        footerHint: '↑/↓ Move · Esc Back to Doctor summary',
+        io,
+      });
+      if (subPick.type === 'quit') return { quit: true };
+      if (subPick.type === 'cancel' || subPick.type !== 'select' || subPick.value === 'back') {
+        break;
+      }
+    }
   }
 }
 
@@ -463,12 +468,12 @@ export async function runTui(opts = {}) {
         const pick = await selectMenu({
           headerLines,
           items,
-          footerHint: !state.initialized
-            ? '↑/↓ Move · Enter Select · ? Help · Esc Exit'
-            : state.cfg?.syncMode === 'read-only'
-              ? 'read-only · ↑/↓ Move · Enter Select · ? Help · Esc Exit'
-              : '↑/↓ Move · Enter Select · ? Help · Esc Exit',
+          footerHint: state.cfg?.syncMode === 'read-only'
+            ? 'read-only · ↑↓ move · Enter open · ? help'
+            : '↑↓ move · Enter open · ? help',
           helpLines: DASHBOARD_HELP_LINES,
+          showDetailBox: false,
+          highlightRow: true,
           io,
         });
 
@@ -541,8 +546,7 @@ export async function runTui(opts = {}) {
         if (action === 'join') {
           cachedState = null;
           const urlPrompt = await textPrompt({
-            title: 'Join External Skills Repo',
-            subtitle: 'Enter the Git URL or local path of a shared/team or standalone project skills repo.',
+            title: 'Join External Repo',
             promptLabel: 'Repo URL / path:',
             placeholder: 'https://github.com/team/skills.git',
             allowEmpty: false,
@@ -554,7 +558,6 @@ export async function runTui(opts = {}) {
           }
           const dirPrompt = await textPrompt({
             title: 'Optional Project Directory',
-            subtitle: 'Leave blank to join globally, or enter a local project root directory.',
             promptLabel: 'Project dir (optional):',
             placeholder: '(blank = global)',
             allowEmpty: true,

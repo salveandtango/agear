@@ -50,6 +50,39 @@ function itemRemoveArgs(item) {
   return ['extension', `${item.host}/${item.id}`];
 }
 
+function shortenPathForTui(p) {
+  const s = String(p ?? '');
+  const home = process.env.HOME;
+  if (home && (s === home || s.startsWith(`${home}/`))) {
+    return `~${s.slice(home.length)}`;
+  }
+  return s;
+}
+
+/**
+ * Translate raw engine skill status enums into human-friendly TUI labels and tones.
+ * Keeps CLI JSON outputs unchanged for scripts.
+ */
+export function formatSkillStatusForTui(rawStatus) {
+  const s = String(rawStatus ?? '').trim().toLowerCase();
+  if (!s || s === 'synced' || s === 'ok') {
+    return { label: '● synced', tone: 'ok' };
+  }
+  if (s.includes('conflict') || s === 'project-unmanaged' || s === 'symlink-escape') {
+    return { label: '● conflict', tone: 'err' };
+  }
+  if (s === 'stale-removed') {
+    return { label: '● removed', tone: 'muted' };
+  }
+  if (s.includes('needs-') || s.includes('pending')) {
+    return { label: '● pending sync', tone: 'warn' };
+  }
+  if (s === 'adoptable' || s === 'untracked' || s === 'adoptable-symlink' || s === 'legacy-dir-symlink') {
+    return { label: '● local only', tone: 'info' };
+  }
+  return { label: `● ${s.replace(/[-_]+/gu, ' ')}`, tone: 'warn' };
+}
+
 /**
  * Interactive searchable browser for managed Skills, Extensions, and Project Skills.
  * Supports live `/` search, `←/→/Tab` category tabs, `Space`/`a`/`u` multi-mark removal,
@@ -555,8 +588,11 @@ export async function runSkillBrowser({
     if (start + viewHeight > filtered.length) start = Math.max(0, filtered.length - viewHeight);
     const end = Math.min(filtered.length, start + viewHeight);
 
-    const statusBadge = st => t.status(st);
-    const statusText = st => String(st ?? '');
+    const statusBadge = st => {
+      const info = formatSkillStatusForTui(st);
+      return t.badge(info.label, info.tone);
+    };
+    const statusText = st => formatSkillStatusForTui(st).label;
 
     const categoryTabs = FILTER_MODES.map((m, idx) => {
       const count = queryMatched.filter(it => matchesCategory(it, m.id)).length;
@@ -613,7 +649,7 @@ export async function runSkillBrowser({
             ? `${t.muted(current.label)}  ${t.muted('marked for removal (press Space to unmark)')}`
             : `${t.heading(current.label)}  ${statusBadge(current.status)}${current.tokens !== null ? `  ${t.muted(`(${current.scope} · ~${current.tokens} tokens)`)}` : `  ${t.muted(`(${current.scope})`)}`}`,
           ...(current.description ? [t.muted(current.description)] : []),
-          `${t.muted('Source')} ${current.upstream || 'local'}  ${t.muted('·')}  ${t.muted('Path')} ${t.muted(current.path)}`,
+          `${t.muted('Source')} ${current.upstream || 'local'}  ${t.muted('·')}  ${t.muted('Path')} ${t.muted(shortenPathForTui(current.path))}`,
         ]
       : [t.muted('Press `/` to search, `←/→` or `Tab` to switch category, or `Esc` to return to the dashboard.')];
 

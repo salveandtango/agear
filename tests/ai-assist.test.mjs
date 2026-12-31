@@ -942,8 +942,9 @@ test('Owner Fix 5 & 7: compact Home has <= 10 rows, no duplicate Attention for l
     },
   };
   const items = buildDashboardMenuItems(baseState);
-  assert.ok(items.length <= 10, `Expected <= 10 Home items for 0-scroll 24-row terminal, got ${items.length}`);
-  const values = items.map(i => i.value);
+  const realItems = items.filter(i => !i.spacer && !i.separator);
+  assert.ok(realItems.length <= 10, `Expected <= 10 Home items for 0-scroll 24-row terminal, got ${realItems.length}`);
+  const values = realItems.map(i => i.value);
   assert.equal(values.includes('diff'), false);
   assert.equal(values.includes('ai-tools'), false);
   assert.equal(values.includes('self-update'), false);
@@ -1040,7 +1041,7 @@ test('Delta P1-2: 10-item Home dashboard fits completely inside 80x24 with zero 
   };
   const headerLines = renderDashboardHeader(conflictState, '0.2.1', { columns: 80, rows: 24 });
   const items = buildDashboardMenuItems(conflictState);
-  assert.equal(items.length, 10);
+  assert.equal(items.filter(i => !i.spacer && !i.separator).length, 10);
 
   const io = createScriptedTuiIO(['escape'], { columns: 80, rows: 24 });
   await selectMenu({

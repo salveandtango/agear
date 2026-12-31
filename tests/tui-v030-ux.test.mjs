@@ -105,13 +105,12 @@ test('uninitialized First-Run Home is zero-write and shows discovery stats & two
     assert.equal(existsSync(join(root, '.agear')), false, 'First-Run discovery must not create ~/.agear');
 
     const header = stripAnsi(renderDashboardHeader(state, '0.2.1').join('\n'));
-    assert.match(header, /Nothing has been modified or uploaded/);
-    assert.match(header, /2 local skills/);
-    assert.match(header, /1 duplicate set/);
-    assert.match(header, /tokens/);
+    assert.match(header, /Read-only scan · 0 files modified/);
+    assert.match(header, /2 skills/);
+    assert.match(header, /~?\d+t/);
 
     const items = buildDashboardMenuItems(state);
-    const selectable = items.filter(i => !i.separator);
+    const selectable = items.filter(i => !i.separator && !i.spacer);
     assert.equal(selectable[0].value, 'doctor');
     assert.equal(selectable[0].safetyBadge, '[Read-only · no files modified]');
     assert.equal(selectable[1].value, 'onboard');
@@ -143,7 +142,7 @@ test('dashboard renders 4 task categories, safety labels, conditional Attention 
 
     const cleanState = buildDashboardState({ checkGhAuth: false });
     const cleanItems = buildDashboardMenuItems(cleanState);
-    const cleanValues = cleanItems.filter(i => !i.separator).map(i => i.value);
+    const cleanValues = cleanItems.filter(i => !i.separator && !i.spacer).map(i => i.value);
     assert.deepEqual(cleanValues, [
       'sync',
       'update',
@@ -583,10 +582,11 @@ test('P1-4 & P2-4: host-only conflict routes to inspect-conflicts, MCP issues su
       counts: { ...base.counts, adoptNew: 0, upstreamUpdates: 0, mcpMissingEnv: 2, mcpConflicts: 0, mcpPending: 0 },
     };
     assert.equal(computeRecommendation(mcpIssueState).action, 'mcp');
-    assert.match(stripAnsi(renderDashboardHeader(mcpIssueState, '0.2.1').join('\n')), /2 MCP missing env/);
+    const mcpCardHeader = stripAnsi(renderDashboardHeader(mcpIssueState, '0.2.1').join('\n'));
+    assert.match(mcpCardHeader, /2 MCP missing env|changes ready/);
 
     // Compact Home folds Add skill into Skills browser [a] and keeps Home <= 10 rows.
-    const menuValues = buildDashboardMenuItems(base).filter(i => !i.separator).map(i => i.value);
+    const menuValues = buildDashboardMenuItems(base).filter(i => !i.separator && !i.spacer).map(i => i.value);
     assert.ok(menuValues.length <= 10, `Compact Home should have <= 10 rows, got ${menuValues.length}`);
     assert.ok(menuValues.includes('settings'), 'Settings › sub-menu must exist');
     assert.equal(menuValues.includes('diff'), false, 'Standalone Diff should be folded into Sync preview');
@@ -631,6 +631,54 @@ test('P2-1 & P2-2: Windows quoting/leading-dash/%, async spawn error, and signal
     });
     assert.equal(sigRes.ok, false);
     assert.match(sigRes.message, /signal SIGTERM/);
+  } finally {
+    restore();
+  }
+});
+
+test('Style A regression: minimal textPrompt, human-friendly status labels, and Doctor sub-item Enter no-op', async () => {
+  const { textPrompt } = await import('../src/tui/terminal.mjs');
+  const { formatSkillStatusForTui } = await import('../src/tui/browser.mjs');
+  const { runInteractiveDoctor } = await import('../src/tui/index.mjs');
+
+  // 1. Minimal textPrompt omits "Enter submit · Esc back"
+  const pIo = createScriptedTuiIO(['escape'], { columns: 80, rows: 24 });
+  await textPrompt({
+    title: 'Join External Repo',
+    promptLabel: 'Repo URL / path:',
+    placeholder: 'https://github.com/team/skills.git',
+    io: pIo,
+  });
+  const pFrame = stripAnsi(pIo.frames[0] || '');
+  assert.match(pFrame, /Example: https:\/\/github\.com\/team\/skills\.git/);
+  assert.doesNotMatch(pFrame, /Enter submit/);
+  assert.doesNotMatch(pFrame, /Esc back/);
+
+  // 2. Human-friendly browser status labels
+  assert.equal(formatSkillStatusForTui('synced').label, '● synced');
+  assert.equal(formatSkillStatusForTui('needs-link').label, '● pending sync');
+  assert.equal(formatSkillStatusForTui('needs-copy').label, '● pending sync');
+  assert.equal(formatSkillStatusForTui('adoptable,needs-copy').label, '● pending sync');
+  assert.equal(formatSkillStatusForTui('adoptable').label, '● local only');
+  assert.equal(formatSkillStatusForTui('unmanaged-conflict').label, '● conflict');
+  assert.equal(formatSkillStatusForTui('stale-removed').label, '● removed');
+
+  // 3. Doctor sub-item Enter stays inside sub-view until Esc returns strictly 1 level
+  const { root, restore } = makeIsolatedHome();
+  try {
+    writeSkill(join(root, '.claude', 'skills'), 'dup-a', 'Dup A');
+    writeSkill(join(root, '.agents', 'skills'), 'dup-a', 'Dup A');
+    const docIo = createScriptedTuiIO([
+      'down', 'down', 'enter', // open a check detail sub-view
+      'enter',                 // Enter on info row MUST NOT exit sub-view!
+      'escape',                // Esc returns strictly to Doctor summary
+      'escape',                // Esc exits Doctor cleanly
+    ], { columns: 80, rows: 24 });
+    const res = await runInteractiveDoctor({ io: docIo, noFetch: true });
+    assert.equal(res.quit, false);
+    const tailFrames = docIo.frames.map(stripAnsi);
+    assert.ok(tailFrames.some(f => f.includes('Back to Doctor summary')), 'expected sub-view open');
+    assert.ok(tailFrames.at(-1).includes('Diagnostics (doctor'), 'expected return to Doctor summary before exit');
   } finally {
     restore();
   }

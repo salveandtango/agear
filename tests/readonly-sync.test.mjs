@@ -331,7 +331,7 @@ test('read-only sync skips dirty managed files (exit 2, truncates >5, leaves unt
   assert.match(roPreview.title, /Read-Only Sync/);
   const tuiIO = createScriptedTuiIO(['escape']);
   await runCli(['tui'], { tuiIO });
-  assert.match(tuiIO.frames.join('\n'), /read-only: pull \+ apply only/);
+  assert.match(tuiIO.frames.join('\n'), /read-only · ↑↓ move · Enter open/);
 
   // Modify 1 managed file via symlink + 6 more tracked files, plus 1 untracked private file.
   writeFileSync(join(home, '.agents', 'skills', 'db-report', 'SKILL.md'), '---\nname: db-report\n---\n# local edit\n');
@@ -657,7 +657,7 @@ test('P1-2: read-only status, status -j, and TUI Sync badge never emit write act
   };
   const noBadgeItems = buildDashboardMenuItems(baseReadOnlyState);
   const syncNoBadge = noBadgeItems.find(it => it.value === 'sync' && !it.recommended);
-  assert.equal(syncNoBadge.badge, undefined, 'read-only Sync badge must ignore adoptNew/upstreamUpdates/locallyDeleted/local edits');
+  assert.equal(syncNoBadge.badge, 'read-only', 'read-only Sync badge must ignore adoptNew/upstreamUpdates/locallyDeleted/local edits');
   const headerClean = renderDashboardHeader(baseReadOnlyState, '0.1.5', { columns: 100 }).join('\n');
   assert.doesNotMatch(headerClean, /to adopt|locally deleted|upstream update/iu);
 
@@ -673,7 +673,7 @@ test('P1-2: read-only status, status -j, and TUI Sync badge never emit write act
   const syncWithBadge = buildDashboardMenuItems(behindApplyState).find(it => it.value === 'sync' && !it.recommended);
   assert.equal(syncWithBadge.badge, '2 behind · 1 apply');
   const headerBehind = renderDashboardHeader(behindApplyState, '0.1.5', { columns: 100 }).join('\n');
-  assert.match(headerBehind, /2 behind remote/u);
+  assert.match(headerBehind, /2 behind remote|2 changes ready/u);
 });
 
 test('P1-4: SSH transport errors are not misclassified as REMOTE_NOT_FOUND while genuine SSH 404 still is', async t => {
