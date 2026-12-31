@@ -1591,6 +1591,7 @@ async function dispatchCli(argv, deps = {}) {
         dryRun: Boolean(flags.dryRun),
         interactive: isInteractiveTerminal(deps),
         json: flags.json,
+        usedOptions,
         ...deps,
       });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };

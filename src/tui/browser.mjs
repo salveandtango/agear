@@ -358,6 +358,10 @@ export async function runSkillBrowser({
       }
       const projects = [...new Set(markedItems.filter(it => it.kind === 'project-skill').map(it => it.project))];
       const hasGlobal = markedItems.some(it => it.kind === 'skill');
+      if ((hasGlobal && projects.length > 0) || projects.length > 1) {
+        statusBanner = `${icon.warn()} ${t.warn('Mark skills from a single scope (all global, or one project) before pressing s.')}`;
+        return { quit: false };
+      }
       const preselectedSource = (!hasGlobal && projects.length === 1)
         ? { kind: 'project', project: projects[0] }
         : { kind: 'global' };
@@ -435,10 +439,38 @@ export async function runSkillBrowser({
       try {
         let res;
         if (actionPick.value === 'push') {
-          res = await runSharePush([shareName], { cfg, env: envOpts.env });
+          res = await runSharePush([shareName], {
+            cfg,
+            env: envOpts.env,
+            interactive: true,
+            confirmFn: (ownerRepo) => confirmAction({
+              title: `Create Private Repo: ${ownerRepo}?`,
+              willDo: [`Run gh repo create ${ownerRepo} --private`],
+              willNotTouch: ['Any existing repositories'],
+              confirmLabel: 'Create private repo',
+              cancelLabel: 'Cancel',
+              io,
+            }),
+          });
         } else if (actionPick.value === 'pull') {
           res = await runSharePull([shareName], { cfg, env: envOpts.env });
         } else if (actionPick.value === 'remove') {
+          const okRemove = await confirmAction({
+            title: `Remove Share Config: ${shareName}?`,
+            willDo: [
+              `Delete "${shareName}" from shares.json`,
+              'Remove its local share push cache directory',
+            ],
+            willNotTouch: [
+              'Remote Git repository or its commits',
+              'Your global or project skill files',
+            ],
+            confirmLabel: 'Remove share config',
+            cancelLabel: 'Cancel',
+            dangerous: true,
+            io,
+          });
+          if (!okRemove) continue;
           res = runShareRemove([shareName], { cfg, env: envOpts.env });
         }
         if (res) {

@@ -2,13 +2,11 @@ import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
-  writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { configDir, stateDir } from './config.mjs';
+import { join } from 'node:path';
+import { configDir, stateDir, writeJsonAtomic } from './config.mjs';
 import { isGitRepo, stripUrlCredentials } from './git.mjs';
 import { IGNORED_DIR_NAMES, isValidId, isValidProjectName } from './safety.mjs';
 import { computeSourceId, normalizeExternalRepoUrl, SOURCE_SCHEMA_VERSION } from './sources.mjs';
@@ -30,7 +28,7 @@ export function isValidShareName(name) {
  * the maintainer's own machines; falls back to `<configDir>/shares.json` when uninitialized.
  */
 export function sharesFilePath(cfg, { env } = {}) {
-  if (cfg?.repoPath && isGitRepo(cfg.repoPath, { env })) {
+  if (cfg?.syncMode !== 'read-only' && cfg?.repoPath && isGitRepo(cfg.repoPath, { env })) {
     return join(cfg.repoPath, SHARES_FILE_NAME);
   }
   return join(configDir(), SHARES_FILE_NAME);
@@ -77,8 +75,8 @@ export function loadShares(cfg, { env } = {}) {
  * Persist `shares.json` to personal repo (when initialized) or config dir fallback.
  */
 export function saveShares(cfg, data, { env } = {}) {
+  const inRepo = Boolean(cfg?.syncMode !== 'read-only' && cfg?.repoPath && isGitRepo(cfg.repoPath, { env }));
   const filePath = sharesFilePath(cfg, { env });
-  mkdirSync(dirname(filePath), { recursive: true });
   const normalized = {
     schema_version: SHARES_SCHEMA_VERSION,
     shares: {},
@@ -94,7 +92,7 @@ export function saveShares(cfg, data, { env } = {}) {
       lastPushedAt: entry.lastPushedAt || null,
     };
   }
-  writeFileSync(filePath, JSON.stringify(normalized, null, 2) + '\n', 'utf8');
+  writeJsonAtomic(filePath, normalized, inRepo ? 0o644 : 0o600);
   return { filePath, data: normalized };
 }
 

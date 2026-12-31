@@ -4,14 +4,16 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { loadConfig, skillsTargetDir } from '../core/config.mjs';
+import { expandHome, loadApplied, loadConfig, skillsTargetDir } from '../core/config.mjs';
 import { AgearError, EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
 import { prepareCommandSpawn } from '../core/exec.mjs';
 import {
@@ -20,6 +22,7 @@ import {
   fetchRemoteAsync,
   getRemoteUrl,
   hasHead,
+  isGitAuthError,
   isGitRepo,
   pushBranchAsync,
   remoteRefExists,
@@ -62,7 +65,56 @@ import { resolveProjectSkillTargets } from '../hosts/projects.mjs';
 
 const execFileAsync = promisify(execFile);
 
-const REMOTE_NOT_FOUND_RE = /(?:repository not found|does not appear to be a git repository|not found|could not read from remote repository|repository '.*' not found)/iu;
+const REMOTE_NOT_FOUND_RE = /(?:repository\s+['"][^'"]+['"]\s+not\s+found|remote:\s*repository\s+not\s+found|error:\s*repository\s+not\s+found|does\s+not\s+appear\s+to\s+be\s+a\s+git\s+repository)/iu;
+const NETWORK_ERROR_RE = /(?:permission\s+denied|authentication\s+failed|could\s+not\s+resolve\s+host|timed\s+out|connection\s+refused|network\s+is\s+unreachable|403\s+forbidden|401\s+unauthorized)/iu;
+
+export const SHARE_SUBCOMMAND_ALLOWED_FLAGS = Object.freeze({
+  '': ['json'],
+  create: ['project', 'skills', 'branch', 'createRepo', 'dryRun', 'json'],
+  push: ['skills', 'all', 'createRepo', 'dryRun', 'json'],
+  pull: ['dryRun', 'json'],
+  list: ['json'],
+  remove: ['dryRun', 'json'],
+});
+
+function isLocalFilesystemRepo(repoUrl) {
+  const s = String(repoUrl ?? '').trim();
+  if (!s) return false;
+  if (s.startsWith('file://')) return true;
+  if (s.startsWith('./') || s.startsWith('../') || s.startsWith('/') || s.startsWith('~/') || s === '~') return true;
+  if (/^[A-Za-z]:[\\/]/u.test(s)) return true;
+  return false;
+}
+
+function localRepoPathFromUrl(repoUrl) {
+  const s = String(repoUrl ?? '').trim();
+  if (s.startsWith('file://')) {
+    try {
+      let p = decodeURIComponent(new URL(s).pathname);
+      if (process.platform === 'win32' && /^\/[A-Za-z]:/u.test(p)) p = p.slice(1);
+      return resolve(p);
+    } catch {
+      return resolve(s.slice('file://'.length));
+    }
+  }
+  return resolve(expandHome(s));
+}
+
+function assertShareSubcommandFlags(sub, usedOptions) {
+  if (!Array.isArray(usedOptions) || !usedOptions.length) return;
+  const allowed = SHARE_SUBCOMMAND_ALLOWED_FLAGS[sub];
+  if (!allowed) return;
+  for (const opt of usedOptions) {
+    if (!opt?.key || opt.key === 'help') continue;
+    if (!allowed.includes(opt.key)) {
+      const label = sub ? `share ${sub}` : 'share';
+      throw new AgearError(`Option ${opt.flag || `--${opt.key}`} is not supported for \`agear ${label}\`.`, {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'UNSUPPORTED_OPTION',
+      });
+    }
+  }
+}
 
 function copyTreeFiltered(src, dest) {
   if (existsSync(dest)) {
@@ -259,10 +311,16 @@ function scanResolvedSkillsForSecrets(resolvedSkills) {
 /**
  * Probe remote repository existence purely via `git ls-remote <url>`.
  * Never calls `gh` when the remote exists (including empty repos).
+ * Classifies auth/network errors as `notFound: false` so callers fail closed.
  */
-export async function probeRemoteRepo(repoUrl, { env } = {}) {
+export async function probeRemoteRepo(repoUrl, { env, checkGhAuth } = {}) {
+  if (isLocalFilesystemRepo(repoUrl) && !existsSync(localRepoPathFromUrl(repoUrl))) {
+    return { exists: false, notFound: true, stderr: `Local repository path does not exist: ${repoUrl}` };
+  }
   const res = await runGitAsync(['ls-remote', '--heads', repoUrl], {
     env,
+    checkGhAuth,
+    targetUrl: repoUrl,
     allowFailure: true,
     timeout: 30_000,
   });
@@ -270,6 +328,9 @@ export async function probeRemoteRepo(repoUrl, { env } = {}) {
     return { exists: true, notFound: false, stderr: '' };
   }
   const stderr = (res.stderr || res.stdout || '').trim();
+  if (isGitAuthError(stderr, repoUrl) || NETWORK_ERROR_RE.test(stderr)) {
+    return { exists: false, notFound: false, stderr };
+  }
   const notFound = REMOTE_NOT_FOUND_RE.test(stderr);
   return { exists: false, notFound, stderr };
 }
@@ -329,7 +390,7 @@ function buildRemoteNotFoundError(repoUrl, ownerRepo) {
 /**
  * Prepare a local Git working tree for pushing to the share target repo.
  */
-function prepareSharePushCache(cacheDir, repoUrl, branch, { env, existingRemote = true } = {}) {
+function prepareSharePushCache(cacheDir, repoUrl, branch, { env, checkGhAuth, existingRemote = true } = {}) {
   mkdirSync(dirname(cacheDir), { recursive: true });
   if (existsSync(cacheDir) && isGitRepo(cacheDir, { env })) {
     const curRemote = getRemoteUrl(cacheDir, 'origin', { env });
@@ -337,7 +398,7 @@ function prepareSharePushCache(cacheDir, repoUrl, branch, { env, existingRemote 
       runGit(['remote', curRemote ? 'set-url' : 'add', 'origin', repoUrl], { cwd: cacheDir, env, allowFailure: true });
     }
     if (existingRemote) {
-      runGit(['fetch', 'origin'], { cwd: cacheDir, env, allowFailure: true });
+      runGit(['fetch', 'origin'], { cwd: cacheDir, env, checkGhAuth, targetUrl: repoUrl, allowFailure: true });
       if (remoteRefExists(cacheDir, 'origin', branch, { env })) {
         runGit(['checkout', '-B', branch, `origin/${branch}`], { cwd: cacheDir, env, allowFailure: true });
       }
@@ -349,10 +410,20 @@ function prepareSharePushCache(cacheDir, repoUrl, branch, { env, existingRemote 
     removeDirWithRetry(cacheDir);
   }
   if (existingRemote) {
-    const cloneRes = runGit(['clone', '--branch', branch, repoUrl, cacheDir], { env, allowFailure: true });
+    const cloneRes = runGit(['clone', '--branch', branch, repoUrl, cacheDir], {
+      env,
+      checkGhAuth,
+      targetUrl: repoUrl,
+      allowFailure: true,
+    });
     if (cloneRes.status === 0) return { cloned: true };
     removeDirWithRetry(cacheDir);
-    const fallback = runGit(['clone', repoUrl, cacheDir], { env, allowFailure: true });
+    const fallback = runGit(['clone', repoUrl, cacheDir], {
+      env,
+      checkGhAuth,
+      targetUrl: repoUrl,
+      allowFailure: true,
+    });
     if (fallback.status === 0) {
       if (hasHead(cacheDir, { env })) {
         const cur = currentBranch(cacheDir, { env });
@@ -496,8 +567,17 @@ async function executeSharePush(name, share, cfg, sharesData, opts = {}) {
   }
 
   // 3. Probe target remote purely via git ls-remote.
-  const probe = await probeRemoteRepo(repoUrl, { env });
+  const probe = await probeRemoteRepo(repoUrl, { env, checkGhAuth: opts.checkGhAuth });
   let createdRepo = false;
+  if (!probe.exists && !probe.notFound) {
+    throw new AgearError(
+      `Cannot reach share remote "${repoUrl}": ${probe.stderr || 'git ls-remote failed'}`,
+      {
+        exitCode: EXIT_CODES.ACTION_REQUIRED,
+        code: 'SHARE_REMOTE_UNREACHABLE',
+      },
+    );
+  }
   if (!probe.exists && probe.notFound) {
     const ownerRepo = parseGitHubOwnerRepo(repoUrl);
     const ghAuthed = ownerRepo ? await isGhAuthenticated({ env }) : false;
@@ -507,6 +587,24 @@ async function executeSharePush(name, share, cfg, sharesData, opts = {}) {
         shouldCreate = true;
       } else if (interactive && typeof confirmFn === 'function') {
         shouldCreate = await confirmFn(ownerRepo);
+      } else if (interactive && !json) {
+        const { confirmAction, createTuiIO } = await import('../tui/terminal.mjs');
+        const io = createTuiIO();
+        try {
+          io.enterRaw?.();
+          shouldCreate = await confirmAction({
+            title: `Create Private Repo: ${ownerRepo}?`,
+            willDo: [`Run gh repo create ${ownerRepo} --private`],
+            willNotTouch: ['Any existing repositories'],
+            confirmLabel: 'Create private repo',
+            cancelLabel: 'Cancel',
+            io,
+          });
+        } finally {
+          io.exitRaw?.();
+          io.clear?.();
+          io.close?.();
+        }
       }
     }
     if (!shouldCreate) {
@@ -519,7 +617,7 @@ async function executeSharePush(name, share, cfg, sharesData, opts = {}) {
   // 4. Prepare push cache, compute diff & update target repo layout.
   const hadCache = existsSync(cacheDir);
   try {
-    prepareSharePushCache(cacheDir, repoUrl, branch, { env, existingRemote: probe.exists && !createdRepo });
+    prepareSharePushCache(cacheDir, repoUrl, branch, { env, checkGhAuth: opts.checkGhAuth, existingRemote: probe.exists && !createdRepo });
     const diff = computeShareDiff(cacheDir, resolved, normalizedShare.skills);
     const nowIso = new Date().toISOString();
 
@@ -579,7 +677,7 @@ async function executeSharePush(name, share, cfg, sharesData, opts = {}) {
       commit(cacheDir, `chore(share): update ${name} (${summary})`, { env });
     }
 
-    await pushBranchAsync(cacheDir, 'origin', branch, { env, setUpstream: true });
+    await pushBranchAsync(cacheDir, 'origin', branch, { env, checkGhAuth: opts.checkGhAuth, targetUrl: repoUrl, setUpstream: true });
 
     const savedShare = { ...normalizedShare, lastPushedAt: nowIso };
     sharesData.shares[name] = savedShare;
@@ -687,7 +785,16 @@ export async function runSharePush(args = [], opts = {}) {
     });
   }
 
-  const overrideSkills = skills ? parseCsvSkills(skills) : null;
+  let overrideSkills = null;
+  if (skills !== undefined && skills !== null) {
+    overrideSkills = parseCsvSkills(skills);
+    if (!overrideSkills.length) {
+      throw new AgearError('`--skills` cannot be empty. Specify one or more comma-separated skill IDs.', {
+        exitCode: EXIT_CODES.ERROR,
+        code: 'USAGE_ERROR',
+      });
+    }
+  }
   if (targets.length === 1) {
     const name = targets[0];
     const base = sharesData.shares[name];
@@ -718,6 +825,13 @@ export async function runSharePush(args = [], opts = {}) {
 export async function runSharePull(args = [], opts = {}) {
   const cfg = opts.cfg ?? loadConfig();
   const { env, dryRun = false, json = false } = opts;
+  const hasPersonalRepo = Boolean(cfg?.repoPath && isGitRepo(cfg.repoPath, { env }));
+  if (cfg?.syncMode === 'read-only' && hasPersonalRepo) {
+    throw new AgearError('Cannot pull share updates into a read-only personal workspace.', {
+      exitCode: EXIT_CODES.ACTION_REQUIRED,
+      code: 'READ_ONLY_MODE',
+    });
+  }
   const name = args[0];
   const filterSkills = args.slice(1).filter(Boolean);
   const sharesData = loadShares(cfg, { env });
@@ -737,113 +851,156 @@ export async function runSharePull(args = [], opts = {}) {
   const repoUrl = normalizeShareRepoUrl(share.repo);
   const branch = share.branch || 'main';
   const cacheId = computeShareCacheId(name, repoUrl, branch);
-  const cacheDir = shareCacheDir(cacheId);
+  const permanentCacheDir = shareCacheDir(cacheId);
+  let tempRoot = null;
+  const cacheDir = dryRun
+    ? ((tempRoot = mkdtempSync(join(tmpdir(), 'agear-share-pull-dry-'))), join(tempRoot, 'repo'))
+    : permanentCacheDir;
 
-  prepareSharePushCache(cacheDir, repoUrl, branch, { env, existingRemote: true });
   try {
-    await fetchRemoteAsync(cacheDir, 'origin', { env, targetUrl: repoUrl });
-    if (remoteRefExists(cacheDir, 'origin', branch, { env })) {
-      await runGitAsync(['merge', '--ff-only', `origin/${branch}`], { cwd: cacheDir, env, allowFailure: true });
+    prepareSharePushCache(cacheDir, repoUrl, branch, { env, checkGhAuth: opts.checkGhAuth, existingRemote: true });
+    try {
+      await fetchRemoteAsync(cacheDir, 'origin', { env, checkGhAuth: opts.checkGhAuth, targetUrl: repoUrl });
+      if (remoteRefExists(cacheDir, 'origin', branch, { env })) {
+        await runGitAsync(['merge', '--ff-only', `origin/${branch}`], { cwd: cacheDir, env, allowFailure: true });
+      }
+    } catch (err) {
+      throw new AgearError(`Failed to pull share "${name}" from ${repoUrl}: ${err.message}`, {
+        exitCode: EXIT_CODES.ACTION_REQUIRED,
+        code: 'SHARE_REMOTE_UNREACHABLE',
+      });
     }
-  } catch (err) {
-    throw new AgearError(`Failed to pull share "${name}" from ${repoUrl}: ${err.message}`, {
-      exitCode: EXIT_CODES.ACTION_REQUIRED,
-      code: 'SHARE_REMOTE_UNREACHABLE',
-    });
-  }
 
-  const manifest = readSourceManifest(cacheDir);
-  const remoteSkillIds = manifest?.skills?.length ? manifest.skills : listSkillsInSourceDir(cacheDir);
-  const targetSkillIds = filterSkills.length
-    ? remoteSkillIds.filter(id => filterSkills.includes(id))
-    : remoteSkillIds;
+    const manifest = readSourceManifest(cacheDir);
+    const remoteSkillIds = manifest?.skills?.length ? manifest.skills : listSkillsInSourceDir(cacheDir);
+    const targetSkillIds = filterSkills.length
+      ? remoteSkillIds.filter(id => filterSkills.includes(id))
+      : remoteSkillIds;
 
-  // MANDATORY pre-import secret scan with EMPTY personal allow-list!
-  const scanEntries = [];
-  for (const id of targetSkillIds) {
-    const srcDir = join(cacheDir, 'skills', id);
-    if (existsSync(srcDir)) {
-      collectMappedFiles(srcDir, `skills/${id}`, scanEntries);
+    // MANDATORY pre-import secret scan with EMPTY personal allow-list!
+    const scanEntries = [];
+    for (const id of targetSkillIds) {
+      const srcDir = join(cacheDir, 'skills', id);
+      if (existsSync(srcDir)) {
+        collectMappedFiles(srcDir, `skills/${id}`, scanEntries);
+      }
     }
-  }
-  const findings = scanMappedFilesForSecrets(scanEntries, []);
-  if (findings.length > 0) {
-    throw createSecretBlockError(findings);
-  }
+    const findings = scanMappedFilesForSecrets(scanEntries, []);
+    if (findings.length > 0) {
+      throw createSecretBlockError(findings);
+    }
 
-  // Resolve destination directory in personal repo (or fallback global/local dir).
-  const { primaryDir } = resolveShareSourceDirs(cfg, share.source, { env });
-  const destRoot = primaryDir
-    ?? (share.source.kind === 'project' && cfg?.repoPath
-      ? join(cfg.repoPath, 'projects', share.source.project, 'skills')
-      : (cfg?.repoPath && isGitRepo(cfg.repoPath, { env }) ? join(cfg.repoPath, 'skills') : skillsTargetDir()));
+    // Resolve destination directory in personal repo (or fallback global/local dir).
+    const { primaryDir, localDirs } = resolveShareSourceDirs(cfg, share.source, { env });
+    const destRoot = primaryDir
+      ?? (share.source.kind === 'project' && hasPersonalRepo
+        ? join(cfg.repoPath, 'projects', share.source.project, 'skills')
+        : (hasPersonalRepo ? join(cfg.repoPath, 'skills') : skillsTargetDir()));
+    const applied = loadApplied();
 
-  const imported = [];
-  const unchanged = [];
-  const skippedDiverged = [];
-  const warnings = [];
+    const imported = [];
+    const unchanged = [];
+    const skippedDiverged = [];
+    const warnings = [];
 
-  for (const id of targetSkillIds) {
-    const srcDir = join(cacheDir, 'skills', id);
-    if (!existsSync(join(srcDir, 'SKILL.md'))) continue;
-    const dstDir = join(destRoot, id);
-    const srcHash = directoryHash(srcDir);
-    if (!existsSync(dstDir)) {
+    for (const id of targetSkillIds) {
+      const srcDir = join(cacheDir, 'skills', id);
+      if (!existsSync(join(srcDir, 'SKILL.md'))) continue;
+      const dstDir = join(destRoot, id);
+      const srcHash = directoryHash(srcDir);
+
+      // Protect unharvested dirty local edits in bound project dirs against ledger baseline hash.
+      let boundDirty = false;
+      if (share.source.kind === 'project' && localDirs.length > 0) {
+        const projLedgerSkills = applied?.projects?.[share.source.project]?.skills ?? {};
+        for (const ld of localDirs) {
+          const localCopy = join(ld, id);
+          if (!existsSync(localCopy)) continue;
+          const localHash = directoryHash(localCopy);
+          const rec = projLedgerSkills[`${ld}:${id}`];
+          if (rec?.hash && localHash !== rec.hash) {
+            boundDirty = true;
+            break;
+          }
+          if (!rec?.hash && existsSync(dstDir) && localHash !== directoryHash(dstDir)) {
+            boundDirty = true;
+            break;
+          }
+        }
+      }
+      if (boundDirty) {
+        skippedDiverged.push(id);
+        warnings.push(`Skipped "${id}" because bound project copy has unharvested local edits.`);
+        continue;
+      }
+
+      if (!existsSync(dstDir)) {
+        if (!dryRun) copyTreeFiltered(srcDir, dstDir);
+        imported.push(id);
+        continue;
+      }
+      const dstHash = directoryHash(dstDir);
+      if (srcHash === dstHash) {
+        unchanged.push(id);
+        continue;
+      }
+
+      // Warn if local copy has uncommitted edits in personal repo or diverges from ledger in direct mode.
+      let localDirty = false;
+      if (hasPersonalRepo) {
+        const relPath = share.source.kind === 'project'
+          ? `projects/${share.source.project}/skills/${id}`
+          : `skills/${id}`;
+        const st = runGit(['status', '--porcelain', '--', relPath], { cwd: cfg.repoPath, env, allowFailure: true });
+        if (st.status === 0 && st.stdout?.trim()) localDirty = true;
+      } else {
+        const globalRec = applied?.skills?.[destRoot]?.[id];
+        if (!globalRec?.treeHash || dstHash !== globalRec.treeHash) {
+          localDirty = true;
+        }
+      }
+      if (localDirty) {
+        skippedDiverged.push(id);
+        warnings.push(`Skipped "${id}" because local uncommitted edits diverge at ${dstDir}.`);
+        continue;
+      }
       if (!dryRun) copyTreeFiltered(srcDir, dstDir);
       imported.push(id);
-      continue;
     }
-    const dstHash = directoryHash(dstDir);
-    if (srcHash === dstHash) {
-      unchanged.push(id);
-      continue;
-    }
-    // Warn if local copy has uncommitted edits in personal repo rather than silently clobbering.
-    let localDirty = false;
-    if (cfg?.repoPath && isGitRepo(cfg.repoPath, { env })) {
-      const relPath = share.source.kind === 'project'
-        ? `projects/${share.source.project}/skills/${id}`
-        : `skills/${id}`;
-      const st = runGit(['status', '--porcelain', '--', relPath], { cwd: cfg.repoPath, env, allowFailure: true });
-      if (st.status === 0 && st.stdout?.trim()) localDirty = true;
-    }
-    if (localDirty) {
-      skippedDiverged.push(id);
-      warnings.push(`Skipped "${id}" because local uncommitted edits diverge at ${dstDir}.`);
-      continue;
-    }
-    if (!dryRun) copyTreeFiltered(srcDir, dstDir);
-    imported.push(id);
-  }
 
-  const data = {
-    action: 'pull',
-    name,
-    repo: repoUrl,
-    source: share.source,
-    dry_run: dryRun,
-    imported,
-    unchanged,
-    skipped_diverged: skippedDiverged,
-  };
-  if (json) {
-    return {
-      text: JSON.stringify(jsonEnvelope(data, { ok: true, warnings }), null, 2),
-      exitCode: EXIT_CODES.OK,
-      data,
+    const data = {
+      action: 'pull',
+      name,
+      repo: repoUrl,
+      source: share.source,
+      dry_run: dryRun,
+      imported,
+      unchanged,
+      skipped_diverged: skippedDiverged,
     };
+    if (json) {
+      return {
+        text: JSON.stringify(jsonEnvelope(data, { ok: true, warnings }), null, 2),
+        exitCode: EXIT_CODES.OK,
+        data,
+      };
+    }
+    const lines = [
+      dryRun
+        ? `${icon.info()} ${style.bold(`Dry run: pull share "${name}"`)}`
+        : `${icon.ok()} ${style.green(`Pulled share "${name}"`)}`,
+      `  Imported/updated: ${imported.length ? imported.join(', ') : '(none)'}`,
+      `  Unchanged: ${unchanged.length}`,
+    ];
+    if (skippedDiverged.length) {
+      lines.push(`  ${icon.warn()} Skipped (local uncommitted edits): ${skippedDiverged.join(', ')}`);
+    }
+    return { text: lines.join('\n'), exitCode: EXIT_CODES.OK, data };
+  } finally {
+    if (tempRoot && existsSync(tempRoot)) {
+      removeDirWithRetry(tempRoot);
+    }
   }
-  const lines = [
-    dryRun
-      ? `${icon.info()} ${style.bold(`Dry run: pull share "${name}"`)}`
-      : `${icon.ok()} ${style.green(`Pulled share "${name}"`)}`,
-    `  Imported/updated: ${imported.length ? imported.join(', ') : '(none)'}`,
-    `  Unchanged: ${unchanged.length}`,
-  ];
-  if (skippedDiverged.length) {
-    lines.push(`  ${icon.warn()} Skipped (local uncommitted edits): ${skippedDiverged.join(', ')}`);
-  }
-  return { text: lines.join('\n'), exitCode: EXIT_CODES.OK, data };
 }
 
 export function runShareList(args = [], opts = {}) {
@@ -889,10 +1046,10 @@ export function runShareList(args = [], opts = {}) {
 
 export function runShareRemove(args = [], opts = {}) {
   const cfg = opts.cfg ?? loadConfig();
-  const { env, json = false } = opts;
+  const { env, dryRun = false, json = false } = opts;
   const name = args[0];
   if (!name) {
-    throw new AgearError('Usage: agear share remove <name> [-j]', {
+    throw new AgearError('Usage: agear share remove <name> [--dry-run] [-j]', {
       exitCode: EXIT_CODES.ERROR,
       code: 'USAGE_ERROR',
     });
@@ -907,14 +1064,22 @@ export function runShareRemove(args = [], opts = {}) {
   }
   const cacheId = computeShareCacheId(name, normalizeShareRepoUrl(existing.repo), existing.branch || 'main');
   const cacheDir = shareCacheDir(cacheId);
-  const removedCache = existsSync(cacheDir);
-  if (removedCache) {
-    removeDirWithRetry(cacheDir);
+  const hasCache = existsSync(cacheDir);
+  if (!dryRun) {
+    if (hasCache) {
+      removeDirWithRetry(cacheDir);
+    }
+    delete sharesData.shares[name];
+    saveShares(cfg, sharesData, { env });
   }
-  delete sharesData.shares[name];
-  saveShares(cfg, sharesData, { env });
 
-  const data = { action: 'remove', name, removed_cache: removedCache, remote_untouched: true };
+  const data = {
+    action: 'remove',
+    name,
+    dry_run: dryRun,
+    removed_cache: hasCache,
+    remote_untouched: true,
+  };
   if (json) {
     return {
       text: JSON.stringify(jsonEnvelope(data), null, 2),
@@ -922,8 +1087,15 @@ export function runShareRemove(args = [], opts = {}) {
       data,
     };
   }
+  if (dryRun) {
+    return {
+      text: `${icon.info()} Dry run: would remove share "${name}" from shares.json${hasCache ? ` and delete local cache ${cacheDir}` : ''}.\n${style.dim('Remote Git repository would not be modified.')}`,
+      exitCode: EXIT_CODES.OK,
+      data,
+    };
+  }
   return {
-    text: `${icon.ok()} Removed share "${name}" from shares.json${removedCache ? ' and cleaned local cache' : ''}.\n${style.dim('Remote Git repository was not modified.')}`,
+    text: `${icon.ok()} Removed share "${name}" from shares.json${hasCache ? ' and cleaned local cache' : ''}.\n${style.dim('Remote Git repository was not modified.')}`,
     exitCode: EXIT_CODES.OK,
     data,
   };
@@ -967,7 +1139,7 @@ export async function runShareWizard({
         footerHint: '↑/↓ Move · Enter Select · Esc Cancel',
         io,
       });
-      if (pick.type === 'quit' || pick.type === 'escape' || pick.value === '__cancel__') {
+      if (pick.type !== 'select' || pick.value === '__cancel__') {
         return { cancelled: true, quit: pick.type === 'quit' };
       }
       source = pick.value === 'global'
@@ -1110,15 +1282,29 @@ export async function runShareWizard({
 }
 
 export async function runShare(args = [], opts = {}) {
-  const sub = args[0] ?? '';
-  if (!sub && opts.interactive && opts.tuiIO) {
-    const wiz = await runShareWizard({ io: opts.tuiIO, env: opts.env });
-    if (wiz.cancelled) {
-      return { text: 'Share cancelled.', exitCode: EXIT_CODES.OK, data: { cancelled: true } };
+  const rawSub = args[0] ?? '';
+  const canonicalSub = rawSub === 'ls' ? 'list' : (rawSub === 'rm' ? 'remove' : rawSub);
+  assertShareSubcommandFlags(canonicalSub, opts.usedOptions);
+
+  if (!rawSub && opts.interactive && !opts.json) {
+    let ownedIo = null;
+    try {
+      const io = opts.tuiIO || (ownedIo = (await import('../tui/terminal.mjs')).createTuiIO());
+      if (ownedIo) ownedIo.enterRaw?.();
+      const wiz = await runShareWizard({ io, env: opts.env });
+      if (wiz.cancelled) {
+        return { text: 'Share cancelled.', exitCode: EXIT_CODES.OK, data: { cancelled: true } };
+      }
+      return wiz.result;
+    } finally {
+      if (ownedIo) {
+        ownedIo.exitRaw?.();
+        ownedIo.clear?.();
+        ownedIo.close?.();
+      }
     }
-    return wiz.result;
   }
-  switch (sub) {
+  switch (rawSub) {
     case 'create':
       return runShareCreate(args.slice(1), opts);
     case 'push':
@@ -1135,7 +1321,7 @@ export async function runShare(args = [], opts = {}) {
       return runShareList([], opts);
     default:
       throw new AgearError(
-        `Unknown share subcommand "${sub}". Use: create, push, pull, list, or remove.`,
+        `Unknown share subcommand "${rawSub}". Use: create, push, pull, list, or remove.`,
         { exitCode: EXIT_CODES.ERROR, code: 'UNKNOWN_SUBCOMMAND' },
       );
   }

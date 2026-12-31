@@ -1245,6 +1245,28 @@ export function getCompletions({ shell: _shell = '', cword, words = [], env = pr
       if (prev === '--host') return filterAndRank(toItems(HOST_VALUES), current);
       if (prev === '--hosts') return filterAndRank(completeCommaSeparated(toItems(MCP_HOST_VALUES), current), current);
       if (prev === '--delivery') return filterAndRank(toItems(DELIVERY_VALUES), current);
+      if (prev === '--skills' && canonical === 'share') {
+        const posForShare = extractPositionals(argsBefore);
+        const shareSub = SUBCOMMAND_ALIASES.share[posForShare[0]] || posForShare[0];
+        let projName = null;
+        for (let i = 0; i < argsBefore.length; i++) {
+          const tok = argsBefore[i];
+          if (tok === '--project' && i + 1 < argsBefore.length) {
+            projName = argsBefore[i + 1];
+          } else if (tok.startsWith('--project=')) {
+            projName = tok.slice('--project='.length);
+          }
+        }
+        if (!projName && shareSub === 'push' && posForShare[1]) {
+          const shareItem = listShareEntriesFast(state, env).find(s => s.value === posForShare[1]);
+          const scopeMatch = shareItem?.description?.match(/^project\/([^ ]+)/u);
+          if (scopeMatch) projName = scopeMatch[1];
+        }
+        const candidates = projName
+          ? listProjectSkills(state.repoPath, projName)
+          : listGlobalSkills(state.repoPath);
+        return filterAndRank(completeCommaSeparated(candidates, current), current);
+      }
       return [];
     }
 

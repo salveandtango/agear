@@ -428,3 +428,165 @@ test('demo-v030-sandbox share --setup-only builds isolated owner & colleague san
   assert.ok(existsSync(info.sandboxRoot));
   rmSync(info.sandboxRoot, { recursive: true, force: true });
 });
+
+test('P0-1: Share Skills Wizard Step 1/4 Esc returns 1 level without crashing', async t => {
+  const owner = createInitializedOwner(t);
+  await withEnv(owner.env, async () => {
+    const io = createScriptedIO(['s', 'enter', 'escape', 'escape', 'escape'], { columns: 80, rows: 24 });
+    const res = await runSkillBrowser({ io, envOpts: { env: owner.env } });
+    assert.equal(res.quit, false);
+    assert.ok(io.frames.some(f => f.includes('Share Skills Wizard')), 'expected Step 1/4 Scope wizard');
+    assert.ok(io.frames.some(f => f.includes('Create new share')), 'expected return to Shares menu');
+    assert.ok(io.frames.at(-1).includes('Browse Skills'), 'expected return to Skills browser');
+  });
+});
+
+test('P0-2: UNSUPPORTED_OPTION allowlist, share remove --dry-run, and share push --skills "" guard', async t => {
+  const owner = createInitializedOwner(t);
+  await withEnv(owner.env, async () => {
+    await runShare(['create', 'team', owner.shareBare], { skills: 'alpha,beta', env: owner.env });
+    const cacheDir = shareCacheDir(computeShareCacheId('team', owner.shareBare, 'main'));
+    assert.equal(existsSync(cacheDir), true);
+
+    // 1. share remove --dry-run leaves shares.json and cache intact
+    const dryRm = await runShare(['remove', 'team'], { dryRun: true, json: true, env: owner.env });
+    assert.equal(dryRm.exitCode, EXIT_CODES.OK);
+    assert.equal(JSON.parse(dryRm.text).dry_run, true);
+    assert.equal(existsSync(cacheDir), true);
+    assert.ok(loadShares(owner.cfg, { env: owner.env }).shares.team);
+
+    // 2. share list --create-repo throws UNSUPPORTED_OPTION exit 1
+    const badFlag = spawnSync(process.execPath, [BIN, 'share', 'list', '--create-repo', '-j'], {
+      env: owner.env,
+      encoding: 'utf8',
+    });
+    assert.equal(badFlag.status, EXIT_CODES.ERROR);
+    const badJson = JSON.parse(badFlag.stdout || badFlag.stderr);
+    assert.equal(badJson.code, 'UNSUPPORTED_OPTION');
+
+    // 3. share push team --skills "" throws USAGE_ERROR exit 1 and leaves remote intact
+    await assert.rejects(
+      () => runShare(['push', 'team'], { skills: '', env: owner.env }),
+      err => err.exitCode === EXIT_CODES.ERROR && err.code === 'USAGE_ERROR',
+    );
+    await assert.rejects(
+      () => runShare(['push', 'team'], { skills: ' , ', env: owner.env }),
+      err => err.exitCode === EXIT_CODES.ERROR && err.code === 'USAGE_ERROR',
+    );
+    const verifyDir = join(owner.root, 'verify-p02');
+    git(['clone', owner.shareBare, verifyDir], owner.root, owner.env);
+    assert.deepEqual(readSourceManifest(verifyDir).skills, ['alpha', 'beta']);
+  });
+});
+
+test('P0-3: read-only guard, bound-project dirty protection, and zero-side-effect pull --dry-run', async t => {
+  const owner = createInitializedOwner(t);
+  const projDir = join(owner.home, 'FWDProject');
+  mkdirSync(projDir, { recursive: true });
+  writeSkill(join(owner.repoDir, 'projects', 'FWDProject', 'skills'), 'proj-a', 'Project skill A', 'v1');
+  writeSkill(join(projDir, '.agents', 'skills'), 'proj-a', 'Project skill A', 'v1');
+  git(['add', '.'], owner.repoDir, owner.env);
+  git(['commit', '-m', 'seed proj-a'], owner.repoDir, owner.env);
+  owner.cfg.projects.FWDProject = projDir;
+  withEnv(owner.env, () => saveConfig(owner.cfg));
+
+  await withEnv(owner.env, async () => {
+    // 1. sharesFilePath falls back to configDir in read-only mode
+    assert.equal(
+      sharesFilePath({ ...owner.cfg, syncMode: 'read-only' }, { env: owner.env }),
+      join(owner.xdgConfig, 'agear', 'shares.json'),
+    );
+
+    // 2. read-only mode blocks share pull with READ_ONLY_MODE (exit 2)
+    await runShare(['create', 'proj-team', owner.shareBare], { project: 'FWDProject', skills: 'proj-a', env: owner.env });
+    await assert.rejects(
+      () => runShare(['pull', 'proj-team'], { cfg: { ...owner.cfg, syncMode: 'read-only' }, env: owner.env }),
+      err => err.exitCode === EXIT_CODES.ACTION_REQUIRED && err.code === 'READ_ONLY_MODE',
+    );
+
+    // 3. share pull --dry-run does not create or mutate permanent share cache
+    const rmCache = shareCacheDir(computeShareCacheId('proj-team', owner.shareBare, 'main'));
+    rmSync(rmCache, { recursive: true, force: true });
+    assert.equal(existsSync(rmCache), false);
+    const collab = join(owner.root, 'collab-p03');
+    git(['clone', owner.shareBare, collab], owner.root, owner.env);
+    writeSkill(join(collab, 'skills'), 'proj-a', 'Project skill A', 'v2 from remote');
+    git(['add', '.'], collab, owner.env);
+    git(['commit', '-m', 'remote v2'], collab, owner.env);
+    git(['push'], collab, owner.env);
+    const dryPull = await runShare(['pull', 'proj-team'], { dryRun: true, json: true, env: owner.env });
+    assert.equal(dryPull.exitCode, EXIT_CODES.OK);
+    assert.equal(existsSync(rmCache), false, 'dry-run must not populate permanent share cache');
+    assert.deepEqual(JSON.parse(dryPull.text).imported, ['proj-a']);
+
+    // 4. unharvested dirty local bound-project edit is preserved (skipped_diverged)
+    writeSkill(join(projDir, '.agents', 'skills'), 'proj-a', 'Project skill A', 'dirty local draft');
+    const dirtyPull = await runShare(['pull', 'proj-team'], { json: true, env: owner.env });
+    const dpJson = JSON.parse(dirtyPull.text);
+    assert.deepEqual(dpJson.skipped_diverged, ['proj-a']);
+    assert.match(readFileSync(join(projDir, '.agents', 'skills', 'proj-a', 'SKILL.md'), 'utf8'), /dirty local draft/);
+  });
+});
+
+test('P1-2: probeRemoteRepo fails closed on SSH/network/403 errors with SHARE_REMOTE_UNREACHABLE', async t => {
+  const owner = createInitializedOwner(t);
+  const { probeRemoteRepo } = await import('../src/commands/share.mjs');
+  const fakeBinDir = join(owner.root, 'fake-git-bin');
+  mkdirSync(fakeBinDir, { recursive: true });
+  const fakeGit = join(fakeBinDir, 'git');
+  const cases = [
+    ['Permission denied (publickey).', 'SSH auth error'],
+    ['fatal: Could not resolve host: github.com', 'DNS/network error'],
+    ['remote: error: 403 Forbidden', 'HTTP 403'],
+  ];
+  const pathKey = Object.keys(owner.env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  for (const [stderrMsg, label] of cases) {
+    if (process.platform === 'win32') continue;
+    writeFileSync(fakeGit, `#!/bin/sh\necho ${JSON.stringify(stderrMsg)} >&2\nexit 128\n`, { mode: 0o755 });
+    const envWithFake = { ...owner.env, [pathKey]: `${fakeBinDir}:${owner.env[pathKey] || ''}` };
+    const probe = await probeRemoteRepo('https://github.com/acme/private-repo.git', { env: envWithFake });
+    assert.equal(probe.exists, false, `${label}: exists`);
+    assert.equal(probe.notFound, false, `${label}: must not be classified as notFound`);
+  }
+});
+
+test('P1-3 & P2-2: TUI cross-scope marking guard and confirm before Share remove', async t => {
+  const owner = createInitializedOwner(t);
+  const projDir = join(owner.home, 'FWDProject');
+  mkdirSync(projDir, { recursive: true });
+  writeSkill(join(owner.repoDir, 'projects', 'FWDProject', 'skills'), 'proj-a', 'Project skill A');
+  owner.cfg.projects.FWDProject = projDir;
+  withEnv(owner.env, () => saveConfig(owner.cfg));
+
+  await withEnv(owner.env, async () => {
+    // 1. P1-3: mark alpha (global) + proj-a (project) across tabs -> press s -> warning banner, marks preserved
+    const crossIo = createScriptedIO([
+      'space',                    // mark skill/alpha
+      'right', 'right', 'right',  // switch to Projects tab
+      'space',                    // mark project/FWDProject/proj-a
+      's',                        // attempt share across scopes
+      'escape',
+    ], { columns: 80, rows: 24 });
+    await runSkillBrowser({ io: crossIo, envOpts: { env: owner.env } });
+    assert.ok(
+      crossIo.frames.some(f => f.includes('Mark skills from a single scope')),
+      'expected cross-scope warning banner',
+    );
+
+    // 2. P2-2: Shares -> team -> Remove share config asks confirmation (Esc cancels safely)
+    await runShare(['create', 'team', owner.shareBare], { skills: 'alpha', env: owner.env });
+    const rmCancelIo = createScriptedIO([
+      's',                // open Shares menu
+      'down', 'enter',    // select team
+      'down', 'down', 'enter', // select Remove share config
+      'escape',           // cancel confirmAction
+      'escape', 'escape', 'escape',
+    ], { columns: 80, rows: 24 });
+    await runSkillBrowser({ io: rmCancelIo, envOpts: { env: owner.env } });
+    assert.ok(
+      rmCancelIo.frames.some(f => f.includes('Remove Share Config: team')),
+      'expected confirmation dialog before removing share config',
+    );
+    assert.ok(loadShares(owner.cfg, { env: owner.env }).shares.team, 'Esc on confirm must preserve share config');
+  });
+});
