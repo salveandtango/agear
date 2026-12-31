@@ -383,7 +383,7 @@ test('agear __complete fast path resolves dynamic contexts accurately across all
     'init', 'status', 'diff', 'sync', 'resolve', 'apply', 'add', 'update',
     'list', 'search', 'remove', 'eject', 'unlink', 'project', 'mcp', 'ignore',
     'unignore', 'upstream', 'env', 'run', 'config', 'doctor', 'path',
-    'upgrade', 'self-update', 'tui', 'completion',
+    'upgrade', 'self-update', 'tui', 'completion', 'join', 'leave', 'share',
   ]) {
     assert.ok(topVals.includes(cmd), `missing top-level command: ${cmd}`);
   }
@@ -673,4 +673,46 @@ test('shouldSkipUpdateCheck skips doctor, completion, and __complete superset', 
       { skip: true, reason: `command:${cmd}` },
     );
   }
+});
+
+test('agear __complete completes comma-separated --skills for share create/push', t => {
+  const fx = createFixtureWorkspace(t);
+  mkdirSync(join(fx.repoPath, '.git'), { recursive: true });
+  mkdirSync(join(fx.repoPath, 'projects', 'alpha-app', 'skills', 'proj-one'), { recursive: true });
+  writeFileSync(
+    join(fx.repoPath, 'projects', 'alpha-app', 'skills', 'proj-one', 'SKILL.md'),
+    '---\nname: proj-one\ndescription: Project skill one\n---\n',
+    'utf8',
+  );
+  writeFileSync(
+    join(fx.repoPath, 'shares.json'),
+    JSON.stringify({
+      schema_version: 1,
+      shares: {
+        'proj-share': {
+          repo: 'https://github.com/acme/proj-share.git',
+          branch: 'main',
+          source: { kind: 'project', project: 'alpha-app' },
+          skills: ['proj-one'],
+          lastPushedAt: null,
+        },
+      },
+    }, null, 2) + '\n',
+    'utf8',
+  );
+
+  // 1. share create --skills alpha-helper,<TAB> (global scope)
+  const createGlobal = parseLines(runCompleteBin(
+    ['--shell', 'zsh', '--cword', '6', '--', 'agear', 'share', 'create', 'team', 'https://example.com/r.git', '--skills', 'alpha-helper,'],
+    fx.env,
+  ).stdout);
+  assert.ok(createGlobal.some(i => i.value === 'alpha-helper,beta-lint'), `expected comma-separated global skill, got: ${JSON.stringify(createGlobal)}`);
+  assert.ok(!createGlobal.some(i => i.value === 'alpha-helper,alpha-helper'));
+
+  // 2. share push proj-share --skills <TAB> (project scope inferred from shares.json)
+  const pushProj = parseLines(runCompleteBin(
+    ['--shell', 'zsh', '--cword', '5', '--', 'agear', 'share', 'push', 'proj-share', '--skills', ''],
+    fx.env,
+  ).stdout);
+  assert.ok(pushProj.some(i => i.value === 'proj-one'), `expected project skill from shares.json, got: ${JSON.stringify(pushProj)}`);
 });

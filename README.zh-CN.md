@@ -142,6 +142,7 @@ agear sync                    # 纳入、确认、同步并应用
 | `agear eject [--restore-copies] [--dry-run] [-j]` | 将本机所有受管技能软链接/Junction 无损还原为独立实体目录并清理本机状态账本（默认保留同步仓库；别名：`agear unlink`） |
 | `agear join <repo-url> [--project [dir]] [--read-write] [-b <branch>] [-j]` | 加入共享/团队或独立项目技能仓库，无需先执行 `agear init`（默认只读消费模式） |
 | `agear leave <source-id\|repo\|project> [-j]` | 退出已加入的外部源，仅清理未修改的受管投影与 `.git/info/exclude` 条目 |
+| `agear share [create\|push\|pull\|list\|remove]` | 将全局或项目的精选子集技能发布到外部 Git 仓库（推送前秘密扫描、支持弃用墓碑，可直接 `agear join`） |
 | `agear project detach <project> <repo-url> [--read-only] [--no-pointer] [-b <branch>] [--dry-run] [-j]` | 将内嵌项目拆分到独立 Git 仓库（先推送外部仓库，写入 `source.json` 迁移指针） |
 | `agear import skills\|extension ...` | 高级用法：把任意目录中的本地技能或宿主扩展复制进仓库 |
 | `agear project [list\|add\|bind\|targets\|import\|move\|rename\|unbind\|remove]` | 管理绑定项目、项目内技能目录，以及技能在全局与项目间的双向无损迁移 |

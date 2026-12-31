@@ -852,6 +852,7 @@ async function runSyncInner(opts = {}) {
             apply: applyResult?.data ?? null,
             duplicateWorkspaceSkills,
             ...(hasApplyConflicts ? { conflicts: applyConflicts } : {}),
+            ...(externalSourcesSummary.length ? { externalSources: externalSourcesSummary } : {}),
           },
           {
             ok: !hasApplyConflicts,

@@ -32,6 +32,7 @@ export function renderMainHelp() {
     row('remove <id...>', 'Cleanly remove skill(s), project skill(s), or extension(s) (alias: rm)'),
     row('join <url> [--project]', 'Join a shared/team or standalone project repo (works without init)'),
     row('leave <source>', 'Leave a joined external source (preserves dirty local copies)'),
+    row('share [create|push|pull|...]', 'Publish a selective skill subset to an external Git repo'),
     row('list [scope] [query]', 'List or search skills, extensions & project skills (also: search / find)'),
     row('status', 'Show Git sync state, AI tools health, new/deleted skills & updates'),
     row('project [add|list|...]', 'Declare a project with one path (`project add .`) and manage its skills'),
@@ -487,6 +488,50 @@ Options:
   -j, --json                Output structured JSON (schema_version: 1)
   -h, --help                Show this help`,
 
+  share: `Usage: agear share [create|push|pull|list|remove] [args] [options]
+
+Publish a selective subset of global or project skills to an external Git repository
+so teammates can subscribe with \`agear join <repo>\`. Running \`agear share\` with no
+subcommand launches the interactive wizard in a TTY (or lists shares otherwise).
+
+Subcommands:
+  create <name> <repo>      Create and push a new selective skill share
+  push [name]               Push updates for a share (or --all) with secret scanning
+  pull <name> [skill...]    Pull remote share changes back (secret-scanned before import)
+  list                      List configured shares from shares.json
+  remove <name>             Remove share config and local cache (never touches remote)
+
+Options:
+  --project <name>          Share from project/<name> instead of global skills
+  --skills <a,b>            Comma-separated skill IDs to include in the share
+  -b, --branch <name>       Target branch name (default: main)
+  --all                     Push all configured shares (with \`share push\`)
+  --create-repo             Create missing private GitHub repo via \`gh\` (non-TTY)
+  --dry-run                 Preview diff without touching remote or local files
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  'share create': `Usage: agear share create <name> <repo> [--project <proj>] [--skills <a,b>] [-b <branch>] [--create-repo] [--dry-run] [-j]
+
+Create a share definition in shares.json and push selected skills to <repo>
+with unified \`agear-source.json\` manifest and \`README.md\`.`,
+
+  'share push': `Usage: agear share push [name] [--skills <a,b>] [--all] [--dry-run] [--create-repo] [-j]
+
+Scan selected skills for secrets (exit 3 on hit), generate deprecated tombstones for
+deselected skills, and push updates to the target Git repository.`,
+
+  'share pull': `Usage: agear share pull <name> [skill...] [--dry-run] [-j]
+
+Pull changes from the target share repository, run a mandatory pre-import secret scan
+(exit 3 on hit), and copy updated skills back into your global or project directory.`,
+
+  'share list': `Usage: agear share list [-j]
+List all configured shares from shares.json.`,
+
+  'share remove': `Usage: agear share remove <name> [-j]
+Remove <name> from shares.json and delete its local push cache. Never touches the remote repo.`,
+
   status: `Usage: agear status [options]
 
 Show local vs remote Git sync state, current project context, dangling env checks, local projections,
@@ -843,6 +888,7 @@ const COMMAND_FLAG_KEYS = Object.freeze({
   project: ['name', 'skillDirs', 'importProjectSkills', 'noImport', 'overwrite', 'noApply', 'dryRun', 'toGlobal', 'yes', 'readOnly', 'noPointer', 'branch', 'noPush', 'json'],
   join: ['project', 'readWrite', 'branch', 'json'],
   leave: ['json'],
+  share: ['project', 'skills', 'branch', 'all', 'createRepo', 'dryRun', 'json'],
   env: ['json', 'all', 'stdin', 'dryRun', 'overwrite', 'skill', 'project', 'profiles'],
   status: ['noFetch', 'host', 'json'],
   diff: ['json'],
@@ -958,6 +1004,7 @@ const LONG_VALUE_FLAGS = new Set([
   '--env',
   '--delivery',
   '--hosts',
+  '--skills',
 ]);
 
 const BOOLEAN_LONG_FLAGS = new Set([
@@ -990,6 +1037,7 @@ const BOOLEAN_LONG_FLAGS = new Set([
   '--no-apply',
   '--read-only',
   '--read-write',
+  '--create-repo',
   '--no-pointer',
   '--pull-only',
   '--no-agear-skill',
@@ -1122,6 +1170,12 @@ function parseFlags(argv) {
     } else if (arg === '--skill' || arg === '-s') {
       flags.skill = valueFor(arg);
       mark(arg, 'skill');
+    } else if (arg === '--skills') {
+      flags.skills = valueFor(arg);
+      mark(arg, 'skills');
+    } else if (arg === '--create-repo') {
+      flags.createRepo = true;
+      mark(arg, 'createRepo');
     } else if (arg === '-a' || arg === '--agent') {
       flags.agent = valueFor(arg);
       mark(arg, 'agent');
@@ -1522,6 +1576,22 @@ async function dispatchCli(argv, deps = {}) {
       const { runLeave } = await import('./commands/sources.mjs');
       res = runLeave(rest, {
         json: flags.json,
+        ...deps,
+      });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    }
+    case 'share': {
+      const { runShare } = await import('./commands/share.mjs');
+      res = await runShare(rest, {
+        project: flags.project,
+        skills: flags.skills,
+        branch: flags.branch,
+        all: Boolean(flags.all),
+        createRepo: Boolean(flags.createRepo),
+        dryRun: Boolean(flags.dryRun),
+        interactive: isInteractiveTerminal(deps),
+        json: flags.json,
+        usedOptions,
         ...deps,
       });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
