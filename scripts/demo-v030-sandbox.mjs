@@ -18,7 +18,7 @@ const REPO_ROOT = resolve(__dirname, '..');
 const AGEAR_BIN = join(REPO_ROOT, 'bin', 'agear.mjs');
 
 const DEMO_SECRET = 'sk-proj-demo0000000000000000000000000000000000000000';
-const SCENARIOS = ['first-run', 'dashboard', 'conflict', 'secret', 'detach-join'];
+const SCENARIOS = ['first-run', 'dashboard', 'conflict', 'secret', 'detach-join', 'share'];
 
 function git(args, cwd, env) {
   const res = spawnSync('git', args, {
@@ -437,6 +437,45 @@ function setupDetachJoin(root, envCtx) {
   };
 }
 
+function setupShare(root, envCtx) {
+  const { home, xdgConfig, env } = envCtx;
+  const { repoDir } = initBareAndRepo(root, env);
+  const vendorBare = join(root, 'vendor-skills.git');
+  mkdirSync(vendorBare, { recursive: true });
+  git(['init', '--bare', '-b', 'main'], vendorBare, env);
+
+  // Global skills (1 clean + 1 with clearly fake demo secret to demonstrate exit-3 push block)
+  writeSkill(join(repoDir, 'skills'), 'code-review', 'Review PRs concisely and accurately.');
+  writeSkill(join(repoDir, 'skills'), 'tailwind-v4', 'Tailwind v4 theme and token conventions.');
+  const leakyDir = writeSkill(join(repoDir, 'skills'), 'leaky-demo', 'Demo skill carrying a fake secret for push block.');
+  writeFileSync(join(leakyDir, 'demo-config.js'), `export const apiKey = '${DEMO_SECRET}';\n`, 'utf8');
+
+  // Bound FWDProject skill
+  const fwdSkills = join(repoDir, 'projects', 'FWDProject', 'skills');
+  writeSkill(fwdSkills, 'fwd-lint', 'FWDProject linting rules.');
+  git(['add', '.'], repoDir, env);
+  git(['commit', '-m', 'chore: seed owner share sandbox'], repoDir, env);
+  git(['push', '-u', 'origin', 'main'], repoDir, env);
+
+  const projDir = join(home, 'FWDProject');
+  mkdirSync(join(projDir, '.agents', 'skills'), { recursive: true });
+  writeSkill(join(projDir, '.agents', 'skills'), 'fwd-lint', 'FWDProject linting rules.');
+  writeAgearConfig(xdgConfig, { repoDir, home, projects: { FWDProject: projDir } });
+
+  // Colleague sandbox: fresh HOME with NO `agear init`, ready for `agear join` & tombstone tests.
+  const homeColleague = join(root, 'home-colleague');
+  mkdirSync(join(homeColleague, '.agents', 'skills'), { recursive: true });
+
+  return {
+    scenario: 'share',
+    sandboxRoot: root,
+    home,
+    repoDir,
+    vendorRemote: vendorBare,
+    colleague: { home: homeColleague },
+  };
+}
+
 export function setupSandbox(scenario, { withMockAi = false } = {}) {
   if (!SCENARIOS.includes(scenario)) {
     throw new Error(`Unknown scenario "${scenario}". Expected one of: ${SCENARIOS.join(', ')}.`);
@@ -448,6 +487,7 @@ export function setupSandbox(scenario, { withMockAi = false } = {}) {
   else if (scenario === 'dashboard') info = setupDashboard(root, envCtx);
   else if (scenario === 'conflict') info = setupConflict(root, envCtx);
   else if (scenario === 'detach-join') info = setupDetachJoin(root, envCtx);
+  else if (scenario === 'share') info = setupShare(root, envCtx);
   else info = setupSecret(root, envCtx);
   return { ...info, env: envCtx.env, secretsFile: envCtx.secretsFile };
 }
@@ -461,9 +501,10 @@ async function promptScenario() {
     console.log('  [3] conflict   — Real 2-sided SKILL.md merge conflict (test [a] AI / [e] / [o])');
     console.log('  [4] secret     — Fake demo secret in skill script (test [a] zero-egress AI refactor)');
     console.log('  [5] detach-join — Machine A detach, Machine B dirty draft auto-switch & colleague join');
+    console.log('  [6] share       — Selective subset share, fake-secret push block & colleague join/tombstone');
     console.log('');
-    const ans = (await rl.question('Choose scenario [1-5]: ')).trim();
-    const map = { '1': 'first-run', '2': 'dashboard', '3': 'conflict', '4': 'secret', '5': 'detach-join' };
+    const ans = (await rl.question('Choose scenario [1-6]: ')).trim();
+    const map = { '1': 'first-run', '2': 'dashboard', '3': 'conflict', '4': 'secret', '5': 'detach-join', '6': 'share' };
     return map[ans] || (SCENARIOS.includes(ans) ? ans : null);
   } finally {
     rl.close();

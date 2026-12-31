@@ -383,7 +383,7 @@ test('agear __complete fast path resolves dynamic contexts accurately across all
     'init', 'status', 'diff', 'sync', 'resolve', 'apply', 'add', 'update',
     'list', 'search', 'remove', 'eject', 'unlink', 'project', 'mcp', 'ignore',
     'unignore', 'upstream', 'env', 'run', 'config', 'doctor', 'path',
-    'upgrade', 'self-update', 'tui', 'completion',
+    'upgrade', 'self-update', 'tui', 'completion', 'join', 'leave', 'share',
   ]) {
     assert.ok(topVals.includes(cmd), `missing top-level command: ${cmd}`);
   }

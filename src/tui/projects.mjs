@@ -736,7 +736,7 @@ export async function runProjectsManager({ io, envOpts = {} }) {
         subtitle: 'Enter the local project root where these external skills will be mounted.',
         promptLabel: 'Project dir:',
         placeholder: process.cwd(),
-        initialValue: process.cwd(),
+        defaultValue: process.cwd(),
         allowEmpty: false,
         io,
       });

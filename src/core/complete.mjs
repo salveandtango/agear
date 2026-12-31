@@ -40,6 +40,7 @@ const TOP_LEVEL_COMMANDS = Object.freeze([
   ['search', 'Search managed skills, extensions & project skills'],
   ['self-update', 'Check for or install the latest agear CLI'],
   ['setup', 'Alias for onboard'],
+  ['share', 'Publish a selective skill subset to an external Git repo'],
   ['status', 'Show Git sync state, tools health & pending changes'],
   ['sync', 'Adopt, harvest, scan secrets, commit, merge, push & apply'],
   ['tui', 'Launch the interactive TUI control center'],
@@ -225,7 +226,7 @@ const VALUE_FLAGS = new Set([
   '-m', '--message', '--path', '-b', '--branch', '--host', '--project',
   '--skill-dirs', '--targets', '-p', '--profile', '-s', '--skill',
   '-a', '--agent', '--subpath', '--name', '--ref', '--exclude',
-  '--command', '--arg', '--url', '--header', '--env', '--delivery', '--hosts',
+  '--command', '--arg', '--url', '--header', '--env', '--delivery', '--hosts', '--skills',
 ]);
 
 const REPEATABLE_FLAGS = new Set(['-p', '--profile', '--arg', '--header', '--env', '--hosts', '--exclude']);
@@ -429,6 +430,50 @@ const COMMAND_FLAGS = Object.freeze({
     ['-h', 'Show help'],
   ],
   leave: JSON_HELP_FLAGS,
+  share: [
+    ['--project', 'Share from a project instead of global skills'],
+    ['--skills', 'Comma-separated skill IDs to include'],
+    ['--branch', 'Target branch name (default: main)'],
+    ['-b', 'Target branch name (default: main)'],
+    ['--all', 'Push all configured shares'],
+    ['--create-repo', 'Create missing private GitHub repo via gh'],
+    ['--dry-run', 'Preview diff without modifying remote'],
+    ['--json', 'Output structured JSON'],
+    ['-j', 'Output structured JSON'],
+    ['--help', 'Show help'],
+    ['-h', 'Show help'],
+  ],
+  'share create': [
+    ['--project', 'Share from a project instead of global skills'],
+    ['--skills', 'Comma-separated skill IDs to include'],
+    ['--branch', 'Target branch name (default: main)'],
+    ['-b', 'Target branch name (default: main)'],
+    ['--create-repo', 'Create missing private GitHub repo via gh'],
+    ['--dry-run', 'Preview diff without modifying remote'],
+    ['--json', 'Output structured JSON'],
+    ['-j', 'Output structured JSON'],
+    ['--help', 'Show help'],
+    ['-h', 'Show help'],
+  ],
+  'share push': [
+    ['--skills', 'Override comma-separated skill IDs'],
+    ['--all', 'Push all configured shares'],
+    ['--create-repo', 'Create missing private GitHub repo via gh'],
+    ['--dry-run', 'Preview diff without modifying remote'],
+    ['--json', 'Output structured JSON'],
+    ['-j', 'Output structured JSON'],
+    ['--help', 'Show help'],
+    ['-h', 'Show help'],
+  ],
+  'share pull': [
+    ['--dry-run', 'Preview import without modifying files'],
+    ['--json', 'Output structured JSON'],
+    ['-j', 'Output structured JSON'],
+    ['--help', 'Show help'],
+    ['-h', 'Show help'],
+  ],
+  'share list': JSON_HELP_FLAGS,
+  'share remove': JSON_HELP_FLAGS,
   mcp: [
     ['--dry-run', 'Preview changes without writing files'],
     ['--force', 'Overwrite conflicting local MCP entries'],
@@ -639,11 +684,54 @@ const COMMAND_ALIASES = Object.freeze({
   unlink: 'eject',
 });
 
+const SHARE_SUBCOMMANDS = Object.freeze([
+  ['create', 'Create and push a selective skill share'],
+  ['push', 'Push updates for a share (or --all)'],
+  ['pull', 'Pull remote share changes back locally'],
+  ['list', 'List configured shares from shares.json'],
+  ['remove', 'Remove share config and local cache'],
+]);
+
 const SUBCOMMAND_ALIASES = Object.freeze({
   project: Object.freeze({ ls: 'list', mv: 'rename', rm: 'remove', 'skill-dirs': 'targets' }),
   mcp: Object.freeze({ ls: 'list', rm: 'remove' }),
   env: Object.freeze({ ls: 'list', rm: 'unset' }),
+  share: Object.freeze({ ls: 'list', rm: 'remove' }),
 });
+
+function listShareEntriesFast(state, env = process.env) {
+  const candidates = [];
+  if (state.repoPath && existsSync(join(state.repoPath, '.git'))) {
+    candidates.push(join(state.repoPath, 'shares.json'));
+  }
+  const home = resolveHome(env);
+  if (home || env?.AGEAR_CONFIG_DIR || env?.XDG_CONFIG_HOME) {
+    const cfgDir = env?.AGEAR_CONFIG_DIR
+      ? resolve(expandHome(env.AGEAR_CONFIG_DIR, home))
+      : join(env?.XDG_CONFIG_HOME ? resolve(expandHome(env.XDG_CONFIG_HOME, home)) : join(home, '.config'), 'agear');
+    candidates.push(join(cfgDir, 'shares.json'));
+  }
+  for (const file of candidates) {
+    try {
+      if (!existsSync(file)) continue;
+      const raw = readSmallRegularFile(file);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (!parsed?.shares || typeof parsed.shares !== 'object' || Array.isArray(parsed.shares)) continue;
+      return Object.entries(parsed.shares).sort(([a], [b]) => a.localeCompare(b)).map(([name, entry]) => {
+        const scope = entry?.source?.kind === 'project' ? `project/${entry.source.project}` : 'global';
+        const count = Array.isArray(entry?.skills) ? entry.skills.length : 0;
+        return {
+          value: sanitizeValue(name),
+          description: sanitizeText(`${scope} · ${count} skill(s) · ${entry?.repo || ''}`),
+        };
+      });
+    } catch {
+      // try next candidate
+    }
+  }
+  return [];
+}
 
 function readSmallRegularFile(filePath) {
   const info = statSync(filePath);
@@ -1247,6 +1335,19 @@ export function getCompletions({ shell: _shell = '', cword, words = [], env = pr
           description: sanitizeText(`${entry.mode || 'read-only'} · ${entry.scope || 'global'} · ${entry.repo || ''}`),
         }));
         return filterAndRank(sourceItems, current);
+      }
+      return [];
+    }
+
+    // Handle `share`
+    if (canonical === 'share') {
+      if (pos.length === 0) {
+        return filterAndRank(toItems(SHARE_SUBCOMMANDS), current);
+      }
+      const sub = SUBCOMMAND_ALIASES.share[pos[0]] || pos[0];
+      if (['push', 'pull', 'remove'].includes(sub) && pos.length === 1) {
+        const shareItems = listShareEntriesFast(state, env);
+        return filterAndRank(shareItems, current);
       }
       return [];
     }

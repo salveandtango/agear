@@ -142,6 +142,7 @@ Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](h
 | `agear eject [--restore-copies] [--dry-run] [-j]` | Restore all managed skill links/junctions to standalone local folders and clear local state (preserves sync repo; alias: `agear unlink`) |
 | `agear join <repo-url> [--project [dir]] [--read-write] [-b <branch>] [-j]` | Join a shared/team or standalone project skills repo without requiring `agear init` (read-only consumer mode by default) |
 | `agear leave <source-id\|repo\|project> [-j]` | Leave a joined external source, removing only unmodified managed projections and `.git/info/exclude` entries |
+| `agear share [create\|push\|pull\|list\|remove]` | Publish a selective subset of global or project skills to an external Git repo (secret-scanned, tombstone-aware, ready for `agear join`) |
 | `agear project detach <project> <repo-url> [--read-only] [--no-pointer] [-b <branch>] [--dry-run] [-j]` | Detach an embedded project into its own standalone Git repo (pushes external repo first, writes `source.json` migration pointer) |
 | `agear import skills\|extension ...` | Advanced: copy local skills or host extensions into the repo |
 | `agear project [list\|add\|bind\|targets\|import\|move\|rename\|unbind\|remove]` | Manage bound projects, per-project skill directories, and lossless skill moves between global and projects |

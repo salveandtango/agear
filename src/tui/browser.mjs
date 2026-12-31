@@ -4,8 +4,10 @@ import { runDiff } from '../commands/inspect.mjs';
 import { runList } from '../commands/list.mjs';
 import { runProjectMove } from '../commands/project-move.mjs';
 import { runRemove } from '../commands/remove.mjs';
+import { runSharePull, runSharePush, runShareRemove, runShareWizard } from '../commands/share.mjs';
 import { runUpdateSkills } from '../commands/update.mjs';
 import { loadConfig } from '../core/config.mjs';
+import { loadShares } from '../core/shares.mjs';
 import { loadAllowSecretRules, scanBufferForSecrets } from '../core/safety.mjs';
 import { estimateSkillMetadataTokens, parseSkillFrontmatterMeta } from '../core/skill-meta.mjs';
 import {
@@ -346,6 +348,112 @@ export async function runSkillBrowser({
     });
   }
 
+  async function runShareMenuFlow() {
+    const cfg = loadConfig();
+    if (marked.size > 0) {
+      const markedItems = allItems.filter(it => marked.has(it.label) && (it.kind === 'skill' || it.kind === 'project-skill'));
+      if (!markedItems.length) {
+        statusBanner = `${icon.warn()} ${t.warn('Only skills and project skills can be shared.')}`;
+        return { quit: false };
+      }
+      const projects = [...new Set(markedItems.filter(it => it.kind === 'project-skill').map(it => it.project))];
+      const hasGlobal = markedItems.some(it => it.kind === 'skill');
+      const preselectedSource = (!hasGlobal && projects.length === 1)
+        ? { kind: 'project', project: projects[0] }
+        : { kind: 'global' };
+      const preselectedSkills = [...new Set(markedItems.map(it => it.id))].sort();
+      const wiz = await runShareWizard({
+        io,
+        env: envOpts.env,
+        cfg,
+        preselectedSkills,
+        preselectedSource,
+      });
+      if (wiz.quit) return { quit: true };
+      if (!wiz.cancelled && wiz.result) {
+        marked.clear();
+        needsReload = true;
+        if (onMutated) onMutated();
+        const v = await outputViewer({ title: 'Share Published', content: wiz.result.text, tone: 'ok', backLabel: 'Back to skills', io });
+        if (v.action === 'quit') return { quit: true };
+        statusBanner = `${icon.ok()} ${t.ok(`Shared ${wiz.result.data?.name || 'skills'}`)}`;
+      }
+      return { quit: false };
+    }
+
+    while (true) {
+      const sharesData = loadShares(cfg, { env: envOpts.env });
+      const names = Object.keys(sharesData.shares).sort();
+      const menuItems = [
+        { value: '__create__', label: 'Create new share…', mode: 'confirm', description: 'Select scope, skills, name, and target Git repository.' },
+        ...names.map(name => {
+          const s = sharesData.shares[name];
+          const scope = s.source.kind === 'project' ? `project/${s.source.project}` : 'global';
+          return {
+            value: `share:${name}`,
+            label: `${name} (${s.skills.length} · ${scope})`,
+            mode: 'confirm',
+            description: s.repo,
+          };
+        }),
+        { value: '__back__', label: 'Back to skills', mode: 'read-only', pinned: true },
+      ];
+      const pick = await selectMenu({
+        headerLines: [`  ${t.heading('Shares')}`, `  ${t.muted('Publish selective subsets for teammates via `agear join`.')}`],
+        items: menuItems,
+        footerHint: '↑/↓ Move · Enter Select · Esc Back',
+        io,
+      });
+      if (pick.type === 'quit') return { quit: true };
+      if (pick.type !== 'select' || pick.value === '__back__') return { quit: false };
+
+      if (pick.value === '__create__') {
+        const wiz = await runShareWizard({ io, env: envOpts.env, cfg });
+        if (wiz.quit) return { quit: true };
+        if (!wiz.cancelled && wiz.result) {
+          const v = await outputViewer({ title: 'Share Published', content: wiz.result.text, tone: 'ok', backLabel: 'Back to shares', io });
+          if (v.action === 'quit') return { quit: true };
+        }
+        continue;
+      }
+
+      const shareName = pick.value.slice('share:'.length);
+      const actionPick = await selectMenu({
+        headerLines: [`  ${t.heading(`Share: ${shareName}`)}`, `  ${t.muted(sharesData.shares[shareName]?.repo || '')}`],
+        items: [
+          { value: 'push', label: 'Push updates', mode: 'confirm', description: 'Secret-scan and push selected skills & tombstones.' },
+          { value: 'pull', label: 'Pull remote changes', mode: 'confirm', description: 'Pull and secret-scan updates back into local scope.' },
+          { value: 'remove', label: 'Remove share config', mode: 'confirm', description: 'Delete from shares.json and clean local cache (remote untouched).' },
+          { value: 'back', label: 'Back', mode: 'read-only', pinned: true },
+        ],
+        footerHint: '↑/↓ Move · Enter Select · Esc Back',
+        io,
+      });
+      if (actionPick.type === 'quit') return { quit: true };
+      if (actionPick.type !== 'select' || actionPick.value === 'back') continue;
+
+      try {
+        let res;
+        if (actionPick.value === 'push') {
+          res = await runSharePush([shareName], { cfg, env: envOpts.env });
+        } else if (actionPick.value === 'pull') {
+          res = await runSharePull([shareName], { cfg, env: envOpts.env });
+        } else if (actionPick.value === 'remove') {
+          res = runShareRemove([shareName], { cfg, env: envOpts.env });
+        }
+        if (res) {
+          needsReload = true;
+          if (onMutated) onMutated();
+          const v = await outputViewer({ title: `Share ${actionPick.value}: ${shareName}`, content: res.text, tone: 'ok', backLabel: 'Back to shares', io });
+          if (v.action === 'quit') return { quit: true };
+        }
+      } catch (err) {
+        const v = await outputViewer({ title: `Share ${actionPick.value} failed`, content: err.message, tone: 'err', backLabel: 'Back to shares', io });
+        if (v.action === 'quit') return { quit: true };
+      }
+    }
+  }
+
   while (true) {
     const mode = FILTER_MODES[filterIdx];
     if (needsReload) {
@@ -495,25 +603,10 @@ export async function runSkillBrowser({
       + `   ${t.muted('Marked')}  ${markCountText}`;
 
     const footerHint = searching
-      ? 'Type to filter · ↓/Enter Focus list · Tab Category · Backspace Delete · Esc Leave search'
+      ? 'Type to filter · ↓/Enter Focus list · Tab Category · Esc Leave'
       : marked.size > 0
-        ? [
-            '↑/↓ Move',
-            'Space Mark',
-            'a All',
-            'u Unmark',
-            `Enter Delete ${marked.size} marked`,
-            'Esc Back',
-          ].join(' · ')
-        : [
-            '↑/↓ Move',
-            'a Add',
-            'e Edit',
-            'o Open',
-            'm Move',
-            '/ Search',
-            'Esc Back',
-          ].join(' · ');
+        ? `Space Mark · a All · u Unmark · s Share · Enter Del ${marked.size}`
+        : 'a Add · e Edit · o Open · m Move · s Share · / · Esc';
 
     const clippedDetails = (io.rows <= 15 ? detailLines.slice(0, 2) : detailLines)
       .map(l => `  ${visibleLength(l) > maxWidth ? clipVisible(l, maxWidth) : l}`);
@@ -668,6 +761,11 @@ export async function runSkillBrowser({
     }
     if (key.name === 'char' && key.char === 'm' && current) {
       const res = await runMoveSkillFlow(current);
+      if (res.quit) return { quit: true };
+      continue;
+    }
+    if (key.name === 'char' && key.char === 's') {
+      const res = await runShareMenuFlow();
       if (res.quit) return { quit: true };
       continue;
     }
