@@ -580,8 +580,13 @@ test('TUI secret recovery AI assist enforces zero-egress stdin and applies refac
     assert.ok(readFileSync(secretsFile, 'utf8').includes(FAKE_OPENAI_KEY));
     const profiles = JSON.parse(readFileSync(join(repoPath, 'env-profiles.json'), 'utf8'));
     assert.deepEqual(profiles.profiles['secret-demo'].keys, ['OPENAI_API_KEY']);
-    assert.match(ioApply.frames.join('\n'), /1 env mapped/);
-    assert.doesNotMatch(ioApply.frames.join('\n'), /2 env mapped/);
+    const secretFrames = ioApply.frames.join('\n');
+    assert.match(secretFrames, /1 env mapped/);
+    assert.doesNotMatch(secretFrames, /2 env mapped/);
+    const previewFrame = ioApply.frames.find(f => f.includes('AI Secret Refactor Preview')) || '';
+    assert.doesNotMatch(previewFrame, /^(?:│\s+)?(?:---|\+\+\+|@@)\s/mu, 'Diff headers must be stripped in AI Secret Refactor Preview');
+    assert.match(previewFrame, /-\s*const token =/u, 'Removed line must be visible in AI Secret Refactor Preview');
+    assert.match(previewFrame, /\+\s*const token = process\.env\.OPENAI_API_KEY/u, 'Added line must be visible in AI Secret Refactor Preview');
   });
 });
 

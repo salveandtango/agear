@@ -760,7 +760,7 @@ export async function runTui(opts = {}) {
                   return wrapped.map((w, idx) => (idx === 0 ? `    ${icon.warn()} ${t.warn(w)}` : `      ${t.warn(w)}`));
                 })] : []),
                 ...(compactPreviewLines.length
-                  ? ['', ...callout('Preview', compactPreviewLines, 'info').split('\n').map(l => `  ${l}`)]
+                  ? ['', ...callout('Preview', compactPreviewLines, 'info').split('\n').map(l => `  ${l}`), '']
                   : []),
               ],
               items: [

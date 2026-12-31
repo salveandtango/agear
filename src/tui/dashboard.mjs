@@ -480,7 +480,7 @@ export function computeRecommendation(state) {
       + state.counts.adoptableSkills + state.counts.legacySkills + state.counts.projectAdoptable;
     return {
       action: 'apply',
-      label: `Apply ${count} pending projection(s)`,
+      label: `Apply ${count} pending ${count === 1 ? 'projection' : 'projections'}`,
       description: 'Preview exact links/copies first, then project repo skills, extensions, and bound projects.',
       safetyNote: 'Runs dry-run preview and asks confirmation before changing local files.',
       mode: 'confirm',

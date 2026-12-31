@@ -177,7 +177,7 @@ export function buildSyncPreviewPlan(preview, context = {}) {
   } else if (preview.unpushedCount > 0) {
     willDo.push(`Scan outgoing commits for secrets, push to ${remoteName}, and apply to your AI tools`);
   } else if (pendingApplyCount > 0) {
-    willDo.push(`Apply ${pendingApplyCount} pending projection(s) to your local AI tools`);
+    willDo.push(`Apply ${pendingApplyCount} pending ${pendingApplyCount === 1 ? 'projection' : 'projections'} to your local AI tools`);
   } else if (preview.hasRemote) {
     willDo.push(`Fetch/merge from ${remoteName}, push any new commits, and apply to your AI tools`);
   }
@@ -194,7 +194,7 @@ export function buildSyncPreviewPlan(preview, context = {}) {
     notices.push(`Merge in progress (${conflictFiles.join(', ') || 'no unresolved files'}): sync will auto-stage resolved files and finish the merge.`);
   }
   if (totalConflicts > 0) {
-    notices.push(`${totalConflicts} protected unmanaged conflict(s) will remain untouched.`);
+    notices.push(`${totalConflicts} protected unmanaged ${totalConflicts === 1 ? 'conflict' : 'conflicts'} will remain untouched.`);
   }
   if (!mutatesWorkspace && preview.unpushedCount === 0 && pendingApplyCount === 0 && preview.hasRemote) {
     notices.push(`No local code changes detected — sync will still check ${remoteName} for updates from other machines.`);

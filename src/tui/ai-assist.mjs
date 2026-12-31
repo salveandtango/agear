@@ -17,7 +17,7 @@ import { hasConflictMarkers, hasNonSkillMdDivergence, resolveConflictById } from
 import { formatUnifiedDiff } from '../core/diff.mjs';
 import { safeRealpath } from '../hosts/common.mjs';
 import { loadAllowSecretRules, scanBufferForSecrets } from '../core/safety.mjs';
-import { callout, icon, truncateVisible } from '../core/ui.mjs';
+import { callout, icon, stripAnsi, truncateVisible } from '../core/ui.mjs';
 import { editTextWithExternalEditor } from './external-edit.mjs';
 import { runTuiTask, selectMenu } from './terminal.mjs';
 import { t } from './theme.mjs';
@@ -106,18 +106,18 @@ function colorizeDiffLines(beforeText, afterText, { oldLabel = 'before', newLabe
     newLabel,
     context: 2,
   });
-  const rawLines = diff.split('\n');
+  const rawLines = diff
+    .split('\n')
+    .filter(line => !/^(?:---|\+\+\+|@@|diff --git |index )/u.test(stripAnsi(line).trimStart()));
   const rendered = rawLines.slice(0, maxLines).map(raw => {
     const clipped = truncateVisible(raw, maxWidth);
-    if (raw.startsWith('+++') || raw.startsWith('---') || raw.startsWith('@@')) {
-      return t.muted(clipped);
-    }
     if (raw.startsWith('+')) return t.ok(clipped);
     if (raw.startsWith('-')) return t.err(clipped);
     return clipped;
   });
   if (rawLines.length > maxLines) {
-    rendered.push(t.muted(`... (${rawLines.length - maxLines} more diff line(s))`));
+    const more = rawLines.length - maxLines;
+    rendered.push(t.muted(`... (${more} more diff ${more === 1 ? 'line' : 'lines'})`));
   }
   return rendered;
 }
@@ -332,6 +332,7 @@ async function reviewAiCandidateLoop({
       ...renderGateLines(validation.gates, { envCount }),
       '',
       ...callout('Diff Preview', diffLines, validation.ok ? 'info' : 'warn').split('\n').map(l => `  ${l}`),
+      '',
     ];
 
     const items = [

@@ -140,7 +140,7 @@ if (payload.task === 'secret-refactor') {
     return { name, placeholder: p.placeholder, description: 'Demo refactored secret variable' };
   });
   process.stdout.write(JSON.stringify({
-    summary: 'Replaced placeholder secret(s) with process.env lookups.',
+    summary: 'Replaced ' + placeholders.length + ' placeholder ' + (placeholders.length === 1 ? 'secret' : 'secrets') + ' with process.env lookups.',
     refactoredContent: refactored,
     envVars,
   }));
