@@ -55,6 +55,9 @@ function makeEnv(root) {
     GIT_AUTHOR_EMAIL: 'test@agear.local',
     GIT_COMMITTER_NAME: 'Agear Test',
     GIT_COMMITTER_EMAIL: 'test@agear.local',
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'core.autocrlf',
+    GIT_CONFIG_VALUE_0: 'false',
     NO_COLOR: '1',
   };
 }
@@ -74,6 +77,9 @@ function withEnv(env, fn) {
     'GIT_AUTHOR_EMAIL',
     'GIT_COMMITTER_NAME',
     'GIT_COMMITTER_EMAIL',
+    'GIT_CONFIG_COUNT',
+    'GIT_CONFIG_KEY_0',
+    'GIT_CONFIG_VALUE_0',
   ];
   for (const k of keys) {
     saved[k] = process.env[k];
