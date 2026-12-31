@@ -335,6 +335,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
     const pick = await selectMenu({
       headerLines,
       items,
+      hotkeys: { d: 'detach' },
       footerHint: '↑/↓ Move · Enter Select · Esc Back',
       io,
     });
@@ -730,9 +731,23 @@ export async function runProjectsManager({ io, envOpts = {} }) {
         io,
       });
       if (repoPrompt.cancelled) continue;
+      const dirPrompt = await textPrompt({
+        title: 'Local Project Directory',
+        subtitle: 'Enter the local project root where these external skills will be mounted.',
+        promptLabel: 'Project dir:',
+        placeholder: process.cwd(),
+        initialValue: process.cwd(),
+        allowEmpty: false,
+        io,
+      });
+      if (dirPrompt.cancelled) continue;
       const { runJoin } = await import('../commands/sources.mjs');
       try {
-        const res = await runJoin([repoPrompt.value], { env: envOpts?.env, checkGhAuth: envOpts?.checkGhAuth });
+        const res = await runJoin([repoPrompt.value], {
+          project: dirPrompt.value,
+          env: envOpts?.env,
+          checkGhAuth: envOpts?.checkGhAuth,
+        });
         const v = await outputViewer({ title: 'Joined External Source', content: res.text, tone: 'ok', io });
         if (v.action === 'quit') return { quit: true };
         statusBanner = `${icon.ok()} ${t.ok(`Joined external source ${res.sourceId}`)}`;

@@ -19,11 +19,13 @@ import {
   mergeInProgress,
   redactGitCredentials,
   remoteRefExists,
+  runGit,
   runWithGitCache,
   validateGitRemoteUrl,
 } from '../core/git.mjs';
 import { inspectOnboarding } from '../core/onboarding.mjs';
 import { directoryHash, isValidId } from '../core/safety.mjs';
+import { readSourceManifest, sourceCacheDir } from '../core/sources.mjs';
 import { summarizeSkillsTokenFootprint } from '../core/skill-meta.mjs';
 import { callout, formatSampleList, icon, section, stripControlChars, style } from '../core/ui.mjs';
 import {
@@ -343,6 +345,7 @@ function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger =
   const audit = auditLocalSkills(repoLookup, scanTargets, {
     ignoredSkills: cfg.ignoredSkills,
     recordedSkills: ledger?.skills ?? null,
+    externalSources: ledger?.sources ?? null,
     repoSkillIds,
     hashCache,
   });
@@ -991,6 +994,50 @@ function createCheckCollector() {
 /**
  * Run one-shot environment, workspace, remote, host, skill, project, and credential diagnostics.
  */
+function addExternalSourcesCheck(addCheck, cfg, opts = {}) {
+  const entries = Object.values(cfg?.sources ?? {});
+  if (!entries.length) return;
+  const issues = [];
+  for (const s of entries) {
+    const cacheDir = sourceCacheDir(s.id);
+    if (!existsSync(cacheDir)) {
+      issues.push(`${s.id}: cache missing`);
+      continue;
+    }
+    const manifestFile = join(cacheDir, 'agear-source.json');
+    if (existsSync(manifestFile) && !readSourceManifest(cacheDir)) {
+      issues.push(`${s.id}: invalid agear-source.json`);
+    }
+    if (!opts.noFetch && s.repo) {
+      const ls = runGit(['ls-remote', '--heads', s.repo, s.branch || 'main'], {
+        cwd: cacheDir,
+        env: opts.env,
+        timeout: 10_000,
+        allowFailure: true,
+      });
+      if (ls.status !== 0) {
+        issues.push(`${s.id}: remote unreachable`);
+      }
+    }
+  }
+  if (issues.length > 0) {
+    addCheck({
+      id: 'sources.external',
+      title: 'External sources',
+      status: 'warn',
+      detail: `${issues.length}/${entries.length} source(s) have issues: ${issues.join('; ')}`,
+      fix: 'agear update (or verify network/auth and repo URL)',
+    });
+  } else {
+    addCheck({
+      id: 'sources.external',
+      title: 'External sources',
+      status: 'pass',
+      detail: `${entries.length} joined source(s) healthy${opts.noFetch ? ' (offline check, --no-fetch)' : ''}`,
+    });
+  }
+}
+
 export function runDoctor(opts = {}) {
   return runWithGitCache(() => {
     const { checks, addCheck } = createCheckCollector();
@@ -1042,11 +1089,14 @@ export function runDoctor(opts = {}) {
             fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
           });
       if (consumerMode) repoInitialized = true;
-      addHostChecks(addCheck, cfg, null, false);
-      addSkillTargetAndHygieneChecks(addCheck, cfg, false, null, opts, skillInventory, { hashCache });
+      const consumerLedger = consumerMode ? loadApplied() : null;
+      addExternalSourcesCheck(addCheck, cfg, opts);
+      addHostChecks(addCheck, cfg, consumerLedger, false);
+      addSkillTargetAndHygieneChecks(addCheck, cfg, false, consumerLedger, opts, skillInventory, { hashCache });
     } else {
       repoInitialized = true;
       const ledger = loadApplied();
+      addExternalSourcesCheck(addCheck, cfg, opts);
       repoSkills = discoverRepoSkills(cfg.repoPath, { hashCache });
       const repoSkillIds = new Set(repoSkills.map(s => s.id));
       const repoProjects = discoverRepoProjects(cfg.repoPath, { hashCache });
@@ -1154,8 +1204,10 @@ export async function runDoctorAsync(opts = {}) {
               : `Not initialized at ${cfg.repoPath}`,
             fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
           });
-      addHostChecks(addCheck, cfg, null, false);
-      addSkillTargetAndHygieneChecks(addCheck, cfg, false, null, opts, skillInventory, { hashCache });
+      const consumerLedger = consumerMode ? loadApplied() : null;
+      addExternalSourcesCheck(addCheck, cfg, opts);
+      addHostChecks(addCheck, cfg, consumerLedger, false);
+      addSkillTargetAndHygieneChecks(addCheck, cfg, false, consumerLedger, opts, skillInventory, { hashCache });
       return finalizeDoctorResult(checks, cfg, consumerMode, {
         mcpSummary: null,
         skillInventory,
@@ -1241,6 +1293,7 @@ export async function runDoctorAsync(opts = {}) {
       fetchDone: true,
       fetchError,
     });
+    addExternalSourcesCheck(addCheck, cfg, opts);
     checks.push(...localCollector.checks);
 
     return finalizeDoctorResult(checks, cfg, true, {

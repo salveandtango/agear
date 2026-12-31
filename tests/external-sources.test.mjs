@@ -521,3 +521,338 @@ test('completion includes join, leave, and project detach + sandbox detach-join 
   assert.ok(existsSync(parsed.sandboxRoot));
   rmSync(parsed.sandboxRoot, { recursive: true, force: true });
 });
+
+// ── Victor Review Regression Tests (P0-1..P0-4, P1-1..P1-4, P2-1..P2-3) ──
+
+test('P0-1: read-only team pack mounted on existing bound project NEVER leaks into personal repo', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agear-p01-'));
+  const env = makeEnv(root);
+  try {
+    const { work: personalRepo } = initBareAndRepo(root, env, 'personal');
+    const { work: teamWork, bare: teamBare } = initBareAndRepo(root, env, 'team');
+    writeSkill(join(teamWork, 'skills'), 'team-ro-skill', 'Read-only team skill');
+    writeSourceManifest(teamWork, { kind: 'share', name: 'team-pack', skills: ['team-ro-skill'], deprecated: {} });
+    git(['add', '.'], teamWork, env);
+    git(['commit', '-m', 'add team-ro-skill'], teamWork, env);
+    git(['push'], teamWork, env);
+
+    const projDir = join(env.HOME, 'MyApp');
+    writeSkill(join(personalRepo, 'projects', 'MyApp', 'skills'), 'my-own-skill', 'Personal skill');
+    writeSkill(join(projDir, '.agents', 'skills'), 'my-own-skill', 'Personal skill');
+    git(['add', '.'], personalRepo, env);
+    git(['commit', '-m', 'add MyApp'], personalRepo, env);
+    git(['push'], personalRepo, env);
+
+    await withEnv(env, async () => {
+      saveConfig({
+        version: 2,
+        repoPath: personalRepo,
+        remote: 'origin',
+        branch: 'main',
+        skillTargets: [join(env.HOME, '.agents', 'skills')],
+        projects: { MyApp: projDir },
+      });
+      // Mount team pack (manifest.name='team-pack' !== 'MyApp') onto the same project directory!
+      const jRes = await runJoin([teamBare], { project: projDir, env });
+      assert.equal(jRes.exitCode, 0);
+      assert.ok(existsSync(join(projDir, '.agents', 'skills', 'team-ro-skill', 'SKILL.md')));
+
+      const syncRes = await runSync({ env });
+      assert.equal(syncRes.exitCode, 0, syncRes.text);
+      assert.ok(!existsSync(join(personalRepo, 'projects', 'MyApp', 'skills', 'team-ro-skill')),
+        'Read-only team skill leaked into personal repo!');
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('P0-2: sync returns exit 3 on external secret-blocked & project detach --dry-run blocks dirty local secret', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agear-p02-'));
+  const env = makeEnv(root);
+  try {
+    const { work: personalRepo } = initBareAndRepo(root, env, 'personal');
+    const extBare = join(root, 'ext-sec.git');
+    git(['init', '--bare', '--initial-branch=main', extBare], root, env);
+
+    const projDir = join(env.HOME, 'SecApp');
+    writeSkill(join(personalRepo, 'projects', 'SecApp', 'skills'), 'sec-skill', 'Clean skill');
+    writeSkill(join(projDir, '.agents', 'skills'), 'sec-skill', 'Clean skill');
+    git(['add', '.'], personalRepo, env);
+    git(['commit', '-m', 'seed SecApp'], personalRepo, env);
+    git(['push'], personalRepo, env);
+
+    await withEnv(env, async () => {
+      saveConfig({
+        version: 2,
+        repoPath: personalRepo,
+        remote: 'origin',
+        branch: 'main',
+        skillTargets: [join(env.HOME, '.agents', 'skills')],
+        projects: { SecApp: projDir },
+      });
+
+      // Dirty unharvested local secret blocks `project detach --dry-run` with exit 3!
+      writeFileSync(
+        join(projDir, '.agents', 'skills', 'sec-skill', 'leak.env'),
+        'OPENAI_API_KEY=sk-proj-9999999999abcdefghijklmnop9999999999\n',
+        'utf8',
+      );
+      await assert.rejects(
+        () => runProjectDetach(['SecApp', extBare], { dryRun: true, env }),
+        err => err.code === 'SECRET_DETECTED' && err.exitCode === 3,
+      );
+      rmSync(join(projDir, '.agents', 'skills', 'sec-skill', 'leak.env'));
+
+      // Detach cleanly, then inject secret in read-write external project -> `agear sync` returns exit 3!
+      const dRes = await runProjectDetach(['SecApp', extBare], { env });
+      assert.equal(dRes.exitCode, 0);
+      writeFileSync(
+        join(projDir, '.agents', 'skills', 'sec-skill', 'leak2.env'),
+        'OPENAI_API_KEY=sk-proj-8888888888abcdefghijklmnop8888888888\n',
+        'utf8',
+      );
+      const sRes = await runSync({ env, json: true });
+      assert.equal(sRes.exitCode, 3);
+      const parsed = JSON.parse(sRes.text);
+      assert.equal(parsed.code, 'SECRET_DETECTED');
+      assert.ok(Array.isArray(parsed.findings) && parsed.findings.length > 0);
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('P0-3: applyLocalDeletions preserves ledger.sources & ledger.mcp + detach migrates upstreams.json.skills', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agear-p03-'));
+  const env = makeEnv(root);
+  try {
+    const { applyLocalDeletions } = await import('../src/core/deletions.mjs');
+    const { loadUpstreams, saveUpstreams } = await import('../src/core/upstream.mjs');
+    const { work: personalRepo } = initBareAndRepo(root, env, 'personal');
+    const extBare = join(root, 'ext-up.git');
+    git(['init', '--bare', '--initial-branch=main', extBare], root, env);
+
+    const skillDir = writeSkill(join(personalRepo, 'skills'), 'del-me', 'To delete');
+    writeSkill(join(personalRepo, 'projects', 'UpApp', 'skills'), 'up-skill', 'Tracked upstream');
+    saveUpstreams(personalRepo, {
+      version: 1,
+      skills: {
+        'project/UpApp/up-skill': {
+          source: 'acme/up',
+          url: 'https://github.com/acme/up.git',
+          project: 'UpApp',
+          skillId: 'up-skill',
+          commit: 'abc123',
+        },
+      },
+    });
+    git(['add', '.'], personalRepo, env);
+    git(['commit', '-m', 'seed'], personalRepo, env);
+    git(['push'], personalRepo, env);
+
+    await withEnv(env, async () => {
+      saveConfig({
+        version: 2,
+        repoPath: personalRepo,
+        remote: 'origin',
+        branch: 'main',
+        skillTargets: [join(env.HOME, '.agents', 'skills')],
+        projects: {},
+      });
+      const seededLedger = {
+        version: 1,
+        skills: { [join(env.HOME, '.agents', 'skills')]: { 'del-me': { target: skillDir, treeHash: 'h' } } },
+        extensions: {},
+        projects: {},
+        mcp: { claude: { myMcp: { hash: 'm1' } } },
+        sources: { 'src-1': { repo: 'r', scope: 'global', skills: {}, projectItems: { skills: {}, ompExtensions: {}, files: {} } } },
+      };
+      saveApplied(seededLedger);
+      applyLocalDeletions(personalRepo, loadConfig(), seededLedger, [{
+        scope: 'global',
+        id: 'del-me',
+        repoPath: skillDir,
+        stillPresentIn: [],
+        deletedFrom: [join(env.HOME, '.agents', 'skills')],
+      }]);
+      const afterDel = loadApplied();
+      assert.ok(afterDel.mcp?.claude?.myMcp, 'ledger.mcp was wiped!');
+      assert.ok(afterDel.sources?.['src-1'], 'ledger.sources was wiped!');
+
+      // Detach UpApp migrates `upstreams.json.skills['project/UpApp/up-skill']` -> external `<up-skill>`
+      const dRes = await runProjectDetach(['UpApp', extBare], { env });
+      assert.equal(dRes.exitCode, 0);
+      const personalUp = loadUpstreams(personalRepo);
+      assert.equal(personalUp.skills['project/UpApp/up-skill'], undefined);
+      const extUp = loadUpstreams(sourceCacheDir(dRes.sourceId));
+      assert.ok(extUp.skills['up-skill']);
+      assert.equal(extUp.skills['up-skill'].project, undefined);
+      assert.equal(extUp.skills['up-skill'].skillId, 'up-skill');
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('P1-1: detached pointer dir skipped from discoverRepoProjects & agear project bind forwards to join', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agear-p11-'));
+  const env = makeEnv(root);
+  try {
+    const { discoverRepoProjects } = await import('../src/hosts/projects.mjs');
+    const { runProject } = await import('../src/commands/project.mjs');
+    const { work: personalRepo } = initBareAndRepo(root, env, 'personal');
+    const extBare = join(root, 'ext-ptr.git');
+    git(['init', '--bare', '--initial-branch=main', extBare], root, env);
+
+    writeSkill(join(personalRepo, 'projects', 'PtrApp', 'skills'), 'ptr-skill', 'Pointer skill');
+    git(['add', '.'], personalRepo, env);
+    git(['commit', '-m', 'seed PtrApp'], personalRepo, env);
+    git(['push'], personalRepo, env);
+
+    await withEnv(env, async () => {
+      saveConfig({
+        version: 2,
+        repoPath: personalRepo,
+        remote: 'origin',
+        branch: 'main',
+        skillTargets: [join(env.HOME, '.agents', 'skills')],
+        projects: {},
+      });
+      const dRes = await runProjectDetach(['PtrApp', extBare], { env });
+      assert.equal(dRes.exitCode, 0);
+      assert.equal(discoverRepoProjects(personalRepo).some(p => p.name === 'PtrApp'), false);
+
+      // Remove local source & bind on a "fresh" directory -> auto-forwards to `agear join`!
+      runLeave([dRes.sourceId], { env });
+      const freshDir = join(env.HOME, 'PtrAppLocal');
+      mkdirSync(freshDir, { recursive: true });
+      const bRes = await runProject(['bind', 'PtrApp', freshDir], { env });
+      assert.equal(bRes.exitCode, 0);
+      assert.ok(existsSync(join(freshDir, '.agents', 'skills', 'ptr-skill', 'SKILL.md')));
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('P1-2: deleted skill in read-write external repo does NOT zombie-resurrect on Machine B 2nd sync', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agear-p12-'));
+  const envA = makeEnv(join(root, 'a'));
+  const envB = makeEnv(join(root, 'b'));
+  try {
+    const extBare = join(root, 'ext-del.git');
+    const extWork = join(root, 'ext-del-work');
+    git(['init', '--bare', '--initial-branch=main', extBare], root, envA);
+    git(['init', '-b', 'main', extWork], root, envA);
+    git(['remote', 'add', 'origin', extBare], extWork, envA);
+    writeSkill(join(extWork, 'skills'), 'stay-skill', 'Stay');
+    writeSkill(join(extWork, 'skills'), 'gone-skill', 'Gone soon');
+    writeSourceManifest(extWork, { kind: 'project', name: 'DelApp', skills: ['stay-skill', 'gone-skill'], deprecated: {} });
+    git(['add', '.'], extWork, envA);
+    git(['commit', '-m', 'seed'], extWork, envA);
+    git(['push', '-u', 'origin', 'main'], extWork, envA);
+
+    await withEnv(envB, async () => {
+      const projDirB = join(envB.HOME, 'DelApp');
+      mkdirSync(projDirB, { recursive: true });
+      await runJoin([extBare], { project: projDirB, readWrite: true, env: envB });
+      assert.ok(existsSync(join(projDirB, '.agents', 'skills', 'gone-skill', 'SKILL.md')));
+
+      // Machine A deletes `gone-skill` upstream
+      rmSync(join(extWork, 'skills', 'gone-skill'), { recursive: true, force: true });
+      writeSourceManifest(extWork, { kind: 'project', name: 'DelApp', skills: ['stay-skill'], deprecated: {} });
+      git(['add', '-A'], extWork, envA);
+      git(['commit', '-m', 'delete gone-skill'], extWork, envA);
+      git(['push'], extWork, envA);
+
+      // Machine B runs `agear sync` TWICE -> `gone-skill` must be removed and NEVER resurrected!
+      await runSync({ env: envB });
+      assert.ok(!existsSync(join(projDirB, '.agents', 'skills', 'gone-skill')));
+      await runSync({ env: envB });
+      assert.ok(!existsSync(join(projDirB, '.agents', 'skills', 'gone-skill')));
+      assert.ok(existsSync(join(projDirB, '.agents', 'skills', 'stay-skill', 'SKILL.md')));
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('P1-3, P1-4, P2-1, P2-2, P2-3: update with non-empty upstreams, --pull-only, doctor sources.external, leave cache cleanup, eject --dry-run', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agear-p13-'));
+  const env = makeEnv(root);
+  try {
+    const { saveUpstreams } = await import('../src/core/upstream.mjs');
+    const { work: personalRepo } = initBareAndRepo(root, env, 'personal');
+    const { bare: teamBare, work: teamWork } = initBareAndRepo(root, env, 'team');
+    writeSkill(join(teamWork, 'skills'), 't-skill', 'v1');
+    writeSourceManifest(teamWork, { kind: 'share', name: 'team', skills: ['t-skill'], deprecated: {} });
+    git(['add', '.'], teamWork, env);
+    git(['commit', '-m', 'seed'], teamWork, env);
+    git(['push'], teamWork, env);
+
+    saveUpstreams(personalRepo, {
+      version: 1,
+      skills: { agear: { source: 'builtin:agear', archived: true } },
+    });
+    git(['add', '.'], personalRepo, env);
+    git(['commit', '-m', 'add upstreams'], personalRepo, env);
+    git(['push'], personalRepo, env);
+
+    await withEnv(env, async () => {
+      saveConfig({
+        version: 2,
+        repoPath: personalRepo,
+        remote: 'origin',
+        branch: 'main',
+        skillTargets: [join(env.HOME, '.agents', 'skills')],
+        projects: {},
+      });
+      const jRes = await runJoin([teamBare], { env });
+      assert.equal(jRes.exitCode, 0);
+
+      // P2-3: doctor includes `sources.external` pass check
+      const doc = await runDoctorAsync({ noFetch: true, json: true, env });
+      const srcCheck = doc.checks.find(c => c.id === 'sources.external');
+      assert.ok(srcCheck);
+      assert.equal(srcCheck.status, 'pass');
+
+      // P1-3: update with non-empty upstreams.json still updates external sources & tombstones
+      writeSourceManifest(teamWork, {
+        kind: 'share',
+        name: 'team',
+        skills: [],
+        deprecated: { 't-skill': { deprecatedAt: '2026-12-31T00:00:00Z', reason: 'done' } },
+      });
+      git(['add', '.'], teamWork, env);
+      git(['commit', '-m', 'deprecate t-skill'], teamWork, env);
+      git(['push'], teamWork, env);
+
+      const upRes = await runUpdateSkills([], { env });
+      assert.ok(upRes.externalSources?.length === 1);
+      assert.ok(!existsSync(join(env.HOME, '.agents', 'skills', 't-skill')));
+
+      // P2-2: leave removes orphan cache dir
+      const cachePath = sourceCacheDir(jRes.sourceId);
+      assert.ok(existsSync(cachePath));
+      runLeave([jRes.sourceId], { env });
+      assert.ok(!existsSync(cachePath), 'leave did not clean up cache dir!');
+
+      // P2-1: eject --dry-run does NOT remove .git/info/exclude; real eject clears cfg.sources & cache
+      const projDir = join(root, 'ej-proj');
+      mkdirSync(projDir, { recursive: true });
+      git(['init', '-b', 'main', projDir], root, env);
+      const j2 = await runJoin([teamBare], { project: projDir, env });
+      updateGitInfoExclude(projDir, { add: ['.agents/skills/ej-test'], env });
+      const exclPath = resolveGitExcludePath(projDir, { env });
+      runEject({ dryRun: true, env });
+      assert.match(readFileSync(exclPath, 'utf8'), /ej-test/, 'eject --dry-run mutated .git/info/exclude!');
+
+      runEject({ restoreCopies: true, env });
+      assert.equal(Object.keys(loadConfig().sources).length, 0);
+      assert.ok(!existsSync(sourceCacheDir(j2.sourceId)));
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

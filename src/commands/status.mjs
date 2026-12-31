@@ -409,7 +409,7 @@ async function runStatusInner(opts = {}) {
       hostReports[host] = HOST_PROJECTORS[host].inspect(cfg.repoPath, ledger);
     }
     projectReports = inspectProjects(cfg.repoPath, cfg, ledger, { repoProjects, hashCache });
-    projectAudit = auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache });
+    projectAudit = auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache, ledger });
     mcpReport = inspectMcp(cfg.repoPath, cfg, ledger, {
       env: opts.env,
       secretsFile: opts.secretsFile,

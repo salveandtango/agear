@@ -91,7 +91,10 @@ export function planAdoption(repoDir, cfg, { excludeLabels = null, ledger = null
     if (readProjectSourcePointer(repoDir, name)) continue;
     const targetDirs = resolveProjectSkillTargets(localDir, cfg.skillTargets, cfg.projectSkillTargets?.[name]);
     const repoIds = new Set((projectSkillsMap.get(name) ?? []).map(s => s.id));
-    const extProjIds = collectExternalProjectManagedIds(applied, name);
+    const extProjIds = collectExternalProjectManagedIds(applied, name, {
+      projectDir: localDir,
+      cfgSources: cfg.sources,
+    });
     const res = auditProjectSkillsInDir(localDir, targetDirs, repoIds, { hashCache, externalSkillIds: extProjIds });
     for (const u of res.untrackedSkills) {
       if (extProjIds.has(u.id)) continue;

@@ -213,7 +213,7 @@ async function runApplyInner(opts = {}) {
     const repoProjectSkills = opts.host ? null : discoverRepoProjectSkillEntries(cfg.repoPath);
     projectAudit = opts.host
       ? { byProject: {}, untrackedSkills: [], invalidEntries: [] }
-      : auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache });
+      : auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache, ledger: { ...ledger, sources: extResult.nextSources } });
     onboarding = inspectOnboarding(cfg, cfg.repoPath, {
       env: opts.env,
       secretsFile: opts.secretsFile,

@@ -78,6 +78,7 @@ export function discoverRepoProjectNames(repoDir) {
     const dir = join(base, name);
     const stat = safeLstat(dir);
     if (!stat || !stat.isDirectory()) continue;
+    if (readProjectSourcePointer(repoDir, name) !== null) continue;
     projects.push({ name, path: realpathSync(dir) });
   }
   return projects;
@@ -114,6 +115,7 @@ export function discoverRepoProjects(repoDir, { hashCache = null } = {}) {
     const dir = join(base, name);
     const stat = safeLstat(dir);
     if (!stat || !stat.isDirectory()) continue;
+    if (readProjectSourcePointer(repoDir, name) !== null) continue;
 
     const skillsDir = join(dir, 'skills');
     const skills = [];
@@ -596,7 +598,7 @@ export function auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds = new
 /**
  * Audit all bound local project directories for untracked skills and invalid entries.
  */
-export function auditBoundProjects(repoDir, config, { repoProjectSkills = null, hashCache = null } = {}) {
+export function auditBoundProjects(repoDir, config, { repoProjectSkills = null, hashCache = null, ledger = null } = {}) {
   const projectSkillsMap = repoProjectSkills ?? discoverRepoProjectSkillEntries(repoDir);
   const bindings = config.projects ?? {};
   const byProject = {};
@@ -617,7 +619,11 @@ export function auditBoundProjects(repoDir, config, { repoProjectSkills = null, 
     }
     const targetDirs = resolveProjectSkillTargets(localDir, config.skillTargets, config.projectSkillTargets?.[name]);
     const repoSkillIds = new Set((projectSkillsMap.get(name) ?? []).map(s => s.id));
-    const raw = auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds, { hashCache });
+    const externalSkillIds = collectExternalProjectManagedIds(ledger, name, {
+      projectDir: localDir,
+      cfgSources: config.sources,
+    });
+    const raw = auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds, { hashCache, externalSkillIds });
     const ignored = raw.untrackedSkills.filter(u => isSkillIgnored(config.ignoredSkills, { id: u.id, project: name }));
     const res = {
       ...raw,

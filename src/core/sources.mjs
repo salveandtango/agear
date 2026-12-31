@@ -189,21 +189,53 @@ export function collectExternalGlobalManagedIds(ledger) {
 }
 
 /**
- * Collect all project skill IDs managed by external sources for a given project name.
+ * Collect all project skill IDs managed by external sources for a given project name
+ * and/or local project directory (matching EITHER physical `projectDir` OR `project === projectName`,
+ * combining `cfg.sources` and `ledger.sources`).
  */
-export function collectExternalProjectManagedIds(ledger, projectName) {
+export function collectExternalProjectManagedIds(ledger, projectName, { projectDir = null, cfgSources = null, platform = process.platform } = {}) {
   const ids = new Set();
-  const sources = ledger?.sources;
-  if (!sources || typeof sources !== 'object' || !projectName) return ids;
-  for (const srcRec of Object.values(sources)) {
-    if (!srcRec || typeof srcRec !== 'object') continue;
-    if (srcRec.project !== projectName) continue;
-    const projSkills = srcRec.projectItems?.skills;
-    if (!projSkills || typeof projSkills !== 'object') continue;
-    for (const key of Object.keys(projSkills)) {
-      const colonIdx = key.lastIndexOf(':');
-      const id = colonIdx > 0 ? key.slice(colonIdx + 1) : key;
-      if (isValidId(id)) ids.add(id);
+  const targetDirKey = projectDir
+    ? pathKey(safeRealpath(projectDir) ?? resolve(projectDir), { platform })
+    : null;
+  const ledgerSources = ledger?.sources && typeof ledger.sources === 'object' ? ledger.sources : {};
+  const configSources = cfgSources && typeof cfgSources === 'object' ? cfgSources : {};
+  const allIds = new Set([...Object.keys(ledgerSources), ...Object.keys(configSources)]);
+
+  for (const sourceId of allIds) {
+    const srcRec = ledgerSources[sourceId];
+    const srcCfg = configSources[sourceId];
+    const recProject = srcRec?.project ?? srcCfg?.project ?? null;
+    const recDir = srcRec?.projectDir ?? srcCfg?.projectDir ?? null;
+    const recDirKey = recDir
+      ? pathKey(safeRealpath(recDir) ?? resolve(recDir), { platform })
+      : null;
+
+    const matchesProject = Boolean(projectName && recProject === projectName);
+    const matchesDir = Boolean(targetDirKey && recDirKey && targetDirKey === recDirKey);
+    if (!matchesProject && !matchesDir) continue;
+
+    const projSkills = srcRec?.projectItems?.skills;
+    if (projSkills && typeof projSkills === 'object') {
+      for (const key of Object.keys(projSkills)) {
+        const colonIdx = key.lastIndexOf(':');
+        const id = colonIdx > 0 ? key.slice(colonIdx + 1) : key;
+        if (isValidId(id)) ids.add(id);
+      }
+    }
+    // Also check active skills in the external source cache dir so a read-only team pack
+    // mounted onto a personal bound project is never harvested even before ledger sync.
+    const cacheDir = sourceCacheDir(sourceId);
+    if (existsSync(cacheDir)) {
+      const manifest = readSourceManifest(cacheDir);
+      if (manifest?.skills?.length) {
+        for (const id of manifest.skills) {
+          if (isValidId(id)) ids.add(id);
+        }
+      }
+      for (const id of listSkillsInSourceDir(cacheDir)) {
+        if (isValidId(id)) ids.add(id);
+      }
     }
   }
   return ids;

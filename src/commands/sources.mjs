@@ -100,6 +100,7 @@ function emptySourceLedger(sourceEntry) {
     repo: sourceEntry.repo,
     scope: sourceEntry.scope || 'global',
     ...(sourceEntry.project ? { project: sourceEntry.project } : {}),
+    ...(sourceEntry.projectDir ? { projectDir: sourceEntry.projectDir } : {}),
     skills: {},
     projectItems: { skills: {}, ompExtensions: {}, files: {} },
   };
@@ -349,6 +350,7 @@ export function applyExternalSource(sourceEntry, cfg, ledger, {
     repo: sourceEntry.repo,
     scope: sourceEntry.scope || 'global',
     ...(sourceEntry.project ? { project: sourceEntry.project } : {}),
+    ...(sourceEntry.projectDir ? { projectDir: sourceEntry.projectDir } : {}),
     skills: { ...(prevSrc.skills ?? {}) },
     projectItems: {
       skills: { ...(prevSrc.projectItems?.skills ?? {}) },
@@ -410,6 +412,36 @@ export function applyExternalSource(sourceEntry, cfg, ledger, {
       excludeRemove.push(relSub);
       tombstonesRemoved.push({ id, path: destPath, reason: deprecated[id].reason });
       actions.push({ source: sourceEntry.id, id, action: 'tombstone-removed', path: destPath });
+    }
+
+    // 1b. Non-tombstone ledger reconciliation: remove unmodified managed copies deleted upstream
+    // (prevents zombie resurrection on Machine B's 2nd sync). Dirty copies stay preserved & detached.
+    for (const [key, rec] of Object.entries({ ...nextSrc.projectItems.skills })) {
+      const colonIdx = key.lastIndexOf(':');
+      const targetBase = colonIdx > 0 ? key.slice(0, colonIdx) : targetDirs[0];
+      const id = colonIdx > 0 ? key.slice(colonIdx + 1) : key;
+      if (activeSkillMap.has(id) || deprecated[id]) continue;
+      const destPath = join(targetBase, id);
+      const relSub = relative(resolve(localDir), resolve(destPath)).replace(/\\/gu, '/');
+      if (!existsSync(destPath)) {
+        delete nextSrc.projectItems.skills[key];
+        excludeRemove.push(relSub);
+        continue;
+      }
+      const st = safeLstat(destPath);
+      const localHash = st?.isDirectory() ? directoryHash(destPath) : null;
+      if (rec?.hash && localHash && localHash !== rec.hash) {
+        delete nextSrc.projectItems.skills[key];
+        warnings.push(`Skill "${id}" was removed from source "${sourceEntry.id}" but modified locally at ${destPath} — preserved and detached from source.`);
+        actions.push({ source: sourceEntry.id, id, action: 'removed-upstream-dirty-preserved', path: destPath });
+        continue;
+      }
+      if (!dryRun) {
+        removeEntrySync(destPath, ops);
+        delete nextSrc.projectItems.skills[key];
+      }
+      excludeRemove.push(relSub);
+      actions.push({ source: sourceEntry.id, id, action: 'removed-upstream', path: destPath });
     }
 
     // 2. Project active skills as in-workspace managed copies.
@@ -616,19 +648,32 @@ export function applyExternalSource(sourceEntry, cfg, ledger, {
       }
     }
 
-    // 3. Clean stale entries removed from source without being marked deprecated? Keep only if not in active.
+    // 3. Clean stale entries removed from source without being marked deprecated (links & unmodified copies).
     for (const [id, rec] of Object.entries({ ...prevTarget })) {
       if (activeSkillMap.has(id) || deprecated[id]) continue;
-      // Leave alone if still unmanaged or locally modified.
       const linkPath = join(targetBase, id);
-      if (!safeLstat(linkPath)) {
+      const st = safeLstat(linkPath);
+      if (!st) {
         delete prevTarget[id];
-      } else if (safeLstat(linkPath)?.isSymbolicLink() && isLinkPointingToSource(linkPath, sourceEntry.id, rec.target, ops.platform)) {
+      } else if (st.isSymbolicLink() && isLinkPointingToSource(linkPath, sourceEntry.id, rec.target, ops.platform)) {
         if (!dryRun) {
           removeEntrySync(linkPath, ops);
           delete prevTarget[id];
         }
         actions.push({ source: sourceEntry.id, id, action: 'unlinked-stale', path: linkPath });
+      } else if (st.isDirectory() && rec.mode === 'copy' && rec.treeHash) {
+        const localHash = directoryHash(linkPath);
+        if (localHash === rec.treeHash) {
+          if (!dryRun) {
+            removeEntrySync(linkPath, ops);
+            delete prevTarget[id];
+          }
+          actions.push({ source: sourceEntry.id, id, action: 'removed-upstream', path: linkPath });
+        } else {
+          delete prevTarget[id];
+          warnings.push(`Skill "${id}" was removed from source "${sourceEntry.id}" but modified locally at ${linkPath} — preserved and detached from source.`);
+          actions.push({ source: sourceEntry.id, id, action: 'removed-upstream-dirty-preserved', path: linkPath });
+        }
       }
     }
 
@@ -714,8 +759,26 @@ export async function syncExternalSource(sourceEntry, cfg, ledger, opts = {}) {
     const nextProjSkills = { ...(srcLedger.projectItems?.skills ?? {}) };
     const candidateEntries = [];
 
+    // Skip adopting skills that were deleted upstream and intentionally left detached as dirty local copies.
+    const removedUpstreamDirty = new Set();
+    const { skills: activeSrcSkills } = discoverExternalSkills(cacheDir);
+    const activeSrcIds = new Set(activeSrcSkills.map(s => s.id));
+    const managedNow = new Set(Object.keys(nextProjSkills).map(k => {
+      const idx = k.lastIndexOf(':');
+      return idx > 0 ? k.slice(idx + 1) : k;
+    }));
+    const lastHeadCommit = runGit(['log', '--diff-filter=D', '--summary', '--name-only', '-n', '20', '--pretty=format:', '--', 'skills/'], { cwd: cacheDir, env: opts.env, allowFailure: true });
+    if (lastHeadCommit.status === 0 && lastHeadCommit.stdout) {
+      for (const line of lastHeadCommit.stdout.split(/\r?\n/u)) {
+        const m = /^skills\/([^/]+)\/SKILL\.md$/u.exec(line.trim());
+        if (m && !activeSrcIds.has(m[1]) && !managedNow.has(m[1])) {
+          removedUpstreamDirty.add(m[1]);
+        }
+      }
+    }
+
     for (const u of audit.untrackedSkills) {
-      if (u.conflictingSources) continue;
+      if (u.conflictingSources || removedUpstreamDirty.has(u.id)) continue;
       collectFilesRecursively(u.resolvedPath, `skills/${u.id}`, candidateEntries);
     }
 
@@ -723,10 +786,10 @@ export async function syncExternalSource(sourceEntry, cfg, ledger, opts = {}) {
       const findings = scanMappedFilesForSecrets(candidateEntries, loadAllowSecretRules(cacheDir));
       if (findings.length) {
         const err = createSecretBlockError(findings, { repoDir: cacheDir });
-        return { ...summary, status: 'secret-blocked', code: 'SECRET_DETECTED', message: err.message, exitCode: EXIT_CODES.SECRET_BLOCKED };
+        return { ...summary, status: 'secret-blocked', code: 'SECRET_DETECTED', message: err.message, findings, exitCode: EXIT_CODES.SECRET_BLOCKED };
       }
       for (const u of audit.untrackedSkills) {
-        if (u.conflictingSources) continue;
+        if (u.conflictingSources || removedUpstreamDirty.has(u.id)) continue;
         const dest = join(cacheDir, 'skills', u.id);
         copyTreeFiltered(u.resolvedPath, dest);
         const h = directoryHash(dest);
@@ -774,7 +837,7 @@ export async function syncExternalSource(sourceEntry, cfg, ledger, opts = {}) {
       const hFindings = scanMappedFilesForSecrets(hScan, loadAllowSecretRules(cacheDir));
       if (hFindings.length > 0) {
         const err = createSecretBlockError(hFindings, { repoDir: cacheDir });
-        return { ...summary, status: 'secret-blocked', code: 'SECRET_DETECTED', message: err.message, exitCode: EXIT_CODES.SECRET_BLOCKED };
+        return { ...summary, status: 'secret-blocked', code: 'SECRET_DETECTED', message: err.message, findings: hFindings, exitCode: EXIT_CODES.SECRET_BLOCKED };
       }
       for (const hc of harvestCandidates) {
         copyTreeFiltered(hc.destPath, hc.extPath);
@@ -820,7 +883,7 @@ export async function syncExternalSource(sourceEntry, cfg, ledger, opts = {}) {
     const findings = scanFilesForSecrets(cacheDir, dirty, loadAllowSecretRules(cacheDir));
     if (findings.length > 0) {
       const err = createSecretBlockError(findings, { repoDir: cacheDir });
-      return { ...summary, status: 'secret-blocked', code: 'SECRET_DETECTED', message: err.message, exitCode: EXIT_CODES.SECRET_BLOCKED };
+      return { ...summary, status: 'secret-blocked', code: 'SECRET_DETECTED', message: err.message, findings, exitCode: EXIT_CODES.SECRET_BLOCKED };
     }
     stageAll(cacheDir, { env: opts.env });
     // Guard against CRLF-only stat dirtiness where `git add -A` stages nothing on Windows.
@@ -965,6 +1028,7 @@ export function reconcileDetachedProjectPointers(repoDir, cfg, ledger, { env, al
       repo: ptr.repo,
       scope: 'project',
       project: projectName,
+      projectDir: localDir,
       skills: {},
       projectItems: migratedItems,
     };
@@ -1063,8 +1127,23 @@ export async function runProjectDetach(args = [], opts = {}) {
   }
 
   const scanEntries = [];
-  collectFilesRecursively(projInfo.projDir, `projects/${projectName}`, scanEntries);
-  const findings = scanMappedFilesForSecrets(scanEntries, loadAllowSecretRules(repoDir));
+  collectFilesRecursively(projInfo.projDir, '', scanEntries);
+  // Also merge pending unharvested local files from the bound project directory so --dry-run
+  // blocks exit 3 on dirty local secrets without inheriting personal repo path-based allowSecrets.
+  if (localDir && existsSync(localDir)) {
+    const targetDirs = resolveProjectSkillTargets(localDir, cfg.skillTargets, cfg.projectSkillTargets?.[projectName]);
+    for (const tDir of targetDirs) {
+      if (!existsSync(tDir)) continue;
+      for (const name of readdirSync(tDir).sort()) {
+        if (name.startsWith('.') || !isValidId(name)) continue;
+        const skillDir = join(tDir, name);
+        if (safeLstat(skillDir)?.isDirectory() && existsSync(join(skillDir, 'SKILL.md'))) {
+          collectFilesRecursively(skillDir, `skills/${name}`, scanEntries);
+        }
+      }
+    }
+  }
+  const findings = scanMappedFilesForSecrets(scanEntries, []);
   if (findings.length > 0) {
     throw createSecretBlockError(findings, { repoDir });
   }
@@ -1114,21 +1193,26 @@ export async function runProjectDetach(args = [], opts = {}) {
       cpSync(envProfilesFile, join(cacheDir, 'env-profiles.json'), { force: true });
     }
 
-    // Extract & remap upstreams.json (`project/<proj>/<id>` -> `<id>`).
+    // Extract & remap upstreams.json (`skills['project/<proj>/<id>']` -> `skills['<id>']`).
     const personalUpstreams = loadUpstreams(repoDir);
+    const personalSkillsMap = personalUpstreams?.skills && typeof personalUpstreams.skills === 'object'
+      ? personalUpstreams.skills
+      : {};
     const prefix = `project/${projectName}/`;
-    const extUpstreams = {};
-    for (const [k, v] of Object.entries(personalUpstreams)) {
+    const extUpstreamsSkills = {};
+    for (const [k, v] of Object.entries(personalSkillsMap)) {
       if (k.startsWith(prefix)) {
-        extUpstreams[k.slice(prefix.length)] = { ...v };
+        const cleanId = k.slice(prefix.length);
+        const { project: _p, ...rest } = (v && typeof v === 'object' ? v : {});
+        extUpstreamsSkills[cleanId] = { ...rest, skillId: cleanId };
       } else if (v?.project === projectName) {
         const cleanId = v.skillId || k;
         const { project: _p, ...rest } = v;
-        extUpstreams[cleanId] = rest;
+        extUpstreamsSkills[cleanId] = { ...rest, skillId: cleanId };
       }
     }
-    if (Object.keys(extUpstreams).length > 0) {
-      saveUpstreams(cacheDir, extUpstreams);
+    if (Object.keys(extUpstreamsSkills).length > 0) {
+      saveUpstreams(cacheDir, { version: 1, skills: extUpstreamsSkills });
     }
 
     // Write unified manifest `agear-source.json`.
@@ -1171,15 +1255,20 @@ export async function runProjectDetach(args = [], opts = {}) {
 
   // Clean personal upstreams for detached project.
   const latestUpstreams = loadUpstreams(repoDir);
+  const latestSkillsMap = latestUpstreams?.skills && typeof latestUpstreams.skills === 'object'
+    ? latestUpstreams.skills
+    : {};
   const prefix = `project/${projectName}/`;
   let upstreamsChanged = false;
-  for (const [k, v] of Object.entries({ ...latestUpstreams })) {
+  for (const [k, v] of Object.entries({ ...latestSkillsMap })) {
     if (k.startsWith(prefix) || v?.project === projectName) {
-      delete latestUpstreams[k];
+      delete latestSkillsMap[k];
       upstreamsChanged = true;
     }
   }
-  if (upstreamsChanged) saveUpstreams(repoDir, latestUpstreams);
+  if (upstreamsChanged) {
+    saveUpstreams(repoDir, { ...latestUpstreams, skills: latestSkillsMap });
+  }
 
   stageAll(repoDir, { env: opts.env });
   if (dirtyPaths(repoDir, { env: opts.env }).length > 0) {
@@ -1245,6 +1334,7 @@ export async function runProjectDetach(args = [], opts = {}) {
       repo: repoUrl,
       scope: 'project',
       project: projectName,
+      ...(localDir ? { projectDir: localDir } : {}),
       skills: {},
       projectItems: migratedItems,
     },
@@ -1482,6 +1572,9 @@ export function runLeave(args = [], opts = {}) {
   const nextLedgerSources = { ...(ledger.sources ?? {}) };
   delete nextLedgerSources[match.id];
   saveApplied({ ...ledger, sources: nextLedgerSources });
+
+  // Clean up orphan local cache directory.
+  removeDirWithRetry(sourceCacheDir(match.id));
 
   const data = {
     sourceId: match.id,

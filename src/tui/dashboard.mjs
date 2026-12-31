@@ -16,6 +16,7 @@ import { planAdoption } from '../core/adopt.mjs';
 import { planLocalDeletions } from '../core/deletions.mjs';
 import { inspectDanglingProfileSkills, loadAllEnvProfiles } from '../core/env.mjs';
 import { inspectOnboarding } from '../core/onboarding.mjs';
+import { sourceCacheDir } from '../core/sources.mjs';
 import { summarizeSkillsTokenFootprint } from '../core/skill-meta.mjs';
 import { icon, renderAsciiBrandLines, style, SYMBOLS } from '../core/ui.mjs';
 import { getKnownUpstreamUpdates } from '../core/upstream.mjs';
@@ -46,6 +47,31 @@ function buildDashboardStateInner(opts = {}) {
   const onboarding = inspectOnboarding(cfg, cfg.repoPath, { ...envOpts, envProfiles, repoExists: initialized });
 
   if (consumerMode) {
+    const ledger = loadApplied();
+    const skillEntriesMap = new Map();
+    for (const srcRec of Object.values(ledger.sources ?? {})) {
+      if (srcRec?.scope === 'project') {
+        for (const key of Object.keys(srcRec.projectItems?.skills ?? {})) {
+          const idx = key.lastIndexOf(':');
+          const id = idx > 0 ? key.slice(idx + 1) : key;
+          const targetBase = idx > 0 ? key.slice(0, idx) : '';
+          if (id && !skillEntriesMap.has(id)) {
+            skillEntriesMap.set(id, { id, skillDir: targetBase ? `${targetBase}/${id}` : '' });
+          }
+        }
+      } else {
+        for (const [targetBase, targetMap] of Object.entries(srcRec?.skills ?? {})) {
+          for (const [id, rec] of Object.entries(targetMap ?? {})) {
+            if (!skillEntriesMap.has(id)) {
+              skillEntriesMap.set(id, { id, skillDir: rec?.target || `${targetBase}/${id}` });
+            }
+          }
+        }
+      }
+    }
+    const consumerSkillEntries = [...skillEntriesMap.values()].filter(e => e.skillDir);
+    const consumerTokens = summarizeSkillsTokenFootprint(consumerSkillEntries, { scope: 'global-unique' });
+    const extTotalSkills = consumerSkillEntries.length;
     return {
       cfg,
       initialized: true,
@@ -71,8 +97,8 @@ function buildDashboardStateInner(opts = {}) {
       upstreamUpdates: [],
       mcpSummary: { total: 0, missingEnv: 0, conflicts: 0, pending: 0 },
       counts: {
-        totalSkills: 0,
-        syncedSkills: 0,
+        totalSkills: extTotalSkills,
+        syncedSkills: extTotalSkills,
         pendingSkills: 0,
         adoptableSkills: 0,
         legacySkills: 0,
@@ -92,7 +118,7 @@ function buildDashboardStateInner(opts = {}) {
         mcpMissingEnv: 0,
         mcpConflicts: 0,
         mcpPending: 0,
-        estimatedTokens: 0,
+        estimatedTokens: consumerTokens.estimated_metadata_tokens,
         adoptNew: 0,
         locallyDeleted: 0,
         upstreamUpdates: 0,
@@ -186,6 +212,7 @@ function buildDashboardStateInner(opts = {}) {
   const audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, {
     ignoredSkills: cfg.ignoredSkills,
     recordedSkills: ledger.skills,
+    externalSources: ledger.sources,
     repoSkillIds,
     hashCache,
   });
@@ -206,7 +233,7 @@ function buildDashboardStateInner(opts = {}) {
   }
 
   const projectReports = inspectProjects(cfg.repoPath, cfg, ledger, { repoProjects, hashCache });
-  const projectAudit = auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache });
+  const projectAudit = auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache, ledger });
   const totalProjectSkills = repoProjects.reduce((n, p) => n + p.skills.length, 0);
   let projectPending = 0;
   let projectAdoptable = 0;

@@ -540,23 +540,52 @@ export async function runTui(opts = {}) {
         }
         if (action === 'join') {
           cachedState = null;
+          const urlPrompt = await textPrompt({
+            title: 'Join External Skills Repo',
+            subtitle: 'Enter the Git URL or local path of a shared/team or standalone project skills repo.',
+            promptLabel: 'Repo URL / path:',
+            placeholder: 'https://github.com/team/skills.git',
+            allowEmpty: false,
+            io,
+          });
+          if (urlPrompt.cancelled) {
+            if (enteredFromSettings) pendingSubAction = 'settings';
+            continue;
+          }
+          const dirPrompt = await textPrompt({
+            title: 'Optional Project Directory',
+            subtitle: 'Leave blank to join globally, or enter a local project root directory.',
+            promptLabel: 'Project dir (optional):',
+            placeholder: '(blank = global)',
+            allowEmpty: true,
+            io,
+          });
+          if (dirPrompt.cancelled) {
+            if (enteredFromSettings) pendingSubAction = 'settings';
+            continue;
+          }
           const { runJoin } = await import('../commands/sources.mjs');
           try {
-            const jRes = await runJoin([], { interactive: true, env: opts.env, checkGhAuth: opts.checkGhAuth });
+            const jRes = await runJoin([urlPrompt.value], {
+              project: dirPrompt.value.trim() || undefined,
+              env: opts.env,
+              checkGhAuth: opts.checkGhAuth,
+            });
             await outputViewer({
               title: 'Join External Repo',
               content: jRes.text,
-              backLabel: 'Back to dashboard',
+              backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
               io,
             });
           } catch (err) {
             await outputViewer({
               title: 'Join External Repo',
               content: `Error: ${err.message}`,
-              backLabel: 'Back to dashboard',
+              backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
               io,
             });
           }
+          if (enteredFromSettings) pendingSubAction = 'settings';
           continue;
         }
         if (action === 'joined-sources') {

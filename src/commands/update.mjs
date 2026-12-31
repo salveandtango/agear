@@ -662,10 +662,44 @@ export async function runUpdateSkills(args, opts = {}) {
     };
   }
 
+  // Allow `agear update <sourceId>` when a positional arg matches a joined external source.
+  const cfgSources = cfg.sources ?? {};
+  const matchedSourceIds = args.filter(id => Object.hasOwn(cfgSources, id));
+  const upstreamArgs = args.filter(id => !Object.hasOwn(cfgSources, id));
+  if (matchedSourceIds.length > 0 && upstreamArgs.length === 0 && !opts.check) {
+    const filteredCfg = {
+      ...cfg,
+      sources: Object.fromEntries(matchedSourceIds.map(id => [id, cfgSources[id]])),
+    };
+    const extRes = await updateAllExternalSources(filteredCfg, loadApplied(), {
+      env: opts.env,
+      checkGhAuth: opts.checkGhAuth,
+      platform: opts.platform,
+      linkOps: opts.linkOps,
+    });
+    const hasErr = extRes.results.some(r => r.status === 'error');
+    const lines = [
+      `${hasErr ? icon.warn() : icon.ok()} ${style.white(`Updated ${extRes.results.length} external source(s):`)}`,
+      ...extRes.results.map(r => `  ${icon.bullet()} ${style.white(r.id)}: ${r.status}${r.message ? ` — ${r.message}` : ''}`),
+      ...extRes.warnings.map(w => `  ${icon.warn()} ${style.yellow(w)}`),
+    ];
+    return {
+      text: lines.join('\n'),
+      externalSources: extRes.results,
+      tombstonesRemoved: extRes.tombstonesRemoved,
+      tombstonesDirty: extRes.tombstonesDirty,
+      warnings: extRes.warnings,
+      updated: [],
+      upToDate: [],
+      errors: extRes.results.filter(r => r.status === 'error').map(r => `${r.id}: ${r.message}`),
+      exitCode: hasErr ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK,
+    };
+  }
+
   let selected;
-  if (args.length > 0) {
+  if (upstreamArgs.length > 0) {
     selected = [];
-    for (const id of args) {
+    for (const id of upstreamArgs) {
       if (!Object.hasOwn(upstreams.skills, id)) {
         throw new Error(`Skill "${id}" is not tracked in upstreams.json. Run \`agear upstream list\` to see tracked skills.`);
       }
@@ -1012,6 +1046,34 @@ export async function runUpdateSkills(args, opts = {}) {
         code = 'UPSTREAM_UPDATE_FAILED';
       }
     }
+    // Always update joined external sources alongside upstreams.json when running bare `agear update`.
+    let extSummary = null;
+    if (!opts.check && !opts.fromSync && hasExternalSources && (args.length === 0 || matchedSourceIds.length > 0)) {
+      const targetCfg = matchedSourceIds.length > 0
+        ? { ...cfg, sources: Object.fromEntries(matchedSourceIds.map(id => [id, cfgSources[id]])) }
+        : cfg;
+      extSummary = await updateAllExternalSources(targetCfg, loadApplied(), {
+        env: opts.env,
+        checkGhAuth: opts.checkGhAuth,
+        platform: opts.platform,
+        linkOps: opts.linkOps,
+      });
+      const hasExtErr = extSummary.results.some(r => r.status === 'error');
+      lines.push(
+        '',
+        `${hasExtErr ? icon.warn() : icon.ok()} ${style.white(`External sources (${extSummary.results.length}):`)}`,
+        ...extSummary.results.map(r => `  ${icon.bullet()} ${style.white(r.id)}: ${r.status}${r.message ? ` — ${r.message}` : ''}`),
+        ...extSummary.warnings.map(w => `  ${icon.warn()} ${style.yellow(w)}`),
+      );
+      for (const r of extSummary.results) {
+        if (r.status === 'error') errors.push(`${r.id}: ${r.message}`);
+      }
+      if (hasExtErr && exitCode === EXIT_CODES.OK) {
+        exitCode = EXIT_CODES.ACTION_REQUIRED;
+        code = 'EXTERNAL_SOURCE_UNREACHABLE';
+      }
+    }
+
     return {
       text: lines.join('\n'),
       updated,
@@ -1019,6 +1081,14 @@ export async function runUpdateSkills(args, opts = {}) {
       available,
       skippedModified,
       errors,
+      ...(extSummary
+        ? {
+            externalSources: extSummary.results,
+            tombstonesRemoved: extSummary.tombstonesRemoved,
+            tombstonesDirty: extSummary.tombstonesDirty,
+            warnings: extSummary.warnings,
+          }
+        : {}),
       ...(exitCode !== EXIT_CODES.OK ? { exitCode, ...(code ? { code } : {}), ...(nextActions.length ? { nextActions } : {}) } : {}),
     };
   } finally {

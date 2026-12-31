@@ -116,8 +116,8 @@ const COMMAND_FLAG_CASES = {
     illegal: [['--dry-run'], ['--force'], ['--no-fetch']],
   },
   project: {
-    legal: ['--name', 'n', '--skill-dirs', 'agents', '--targets', 'agents', '--import', '--no-import', '--overwrite', '--force', '--no-apply', '--dry-run', '--to-global', '-y', '--yes', '-j'],
-    illegal: [['--project', 'p'], ['--host', 'omp'], ['--no-fetch'], ['--no-push']],
+    legal: ['--name', 'n', '--skill-dirs', 'agents', '--targets', 'agents', '--import', '--no-import', '--overwrite', '--force', '--no-apply', '--dry-run', '--to-global', '-y', '--yes', '--no-push', '-j'],
+    illegal: [['--project', 'p'], ['--host', 'omp'], ['--no-fetch']],
   },
   env: {
     legal: ['--all', '--stdin', '--dry-run', '--force', '--overwrite', '--skill', 's', '--project', 'p', '-p', 'prof', '--profile', 'prof', '-j'],

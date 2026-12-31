@@ -1,10 +1,10 @@
 import { existsSync, readdirSync, readlinkSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { appliedFile, configFile, loadApplied, loadConfig, skillsTargetDir } from '../core/config.mjs';
+import { appliedFile, configFile, loadApplied, loadConfig, saveConfig, skillsTargetDir } from '../core/config.mjs';
 import { EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
 import { isValidId } from '../core/safety.mjs';
 import { secretsEnvFile } from '../core/secret-store.mjs';
-import { removeGitInfoExclude, sourceCacheDir } from '../core/sources.mjs';
+import { removeDirWithRetry, removeGitInfoExclude, sourceCacheDir } from '../core/sources.mjs';
 import { callout, formatActionTag, icon, style } from '../core/ui.mjs';
 import { safeLstat, safeRealpath } from '../hosts/common.mjs';
 import {
@@ -396,14 +396,15 @@ export function runEject(opts = {}) {
 
   // Phases A & B: pre-resolve every global, project, and external source link before writing anything.
   const sourceActions = [];
+  const excludeCleanupDirs = [];
   for (const [sourceId, srcRec] of Object.entries(ledger.sources ?? {})) {
     const srcCfg = cfg.sources?.[sourceId];
     const cacheDir = sourceCacheDir(sourceId);
     const cacheReal = safeRealpath(cacheDir);
     if (srcRec?.scope === 'project') {
-      const localDir = srcCfg?.projectDir ?? null;
-      if (localDir && existsSync(localDir) && !dryRun) {
-        removeGitInfoExclude(localDir, { env: opts.env });
+      const localDir = srcCfg?.projectDir ?? srcRec?.projectDir ?? null;
+      if (localDir && existsSync(localDir)) {
+        excludeCleanupDirs.push(localDir);
       }
       for (const [key, rec] of Object.entries(srcRec.projectItems?.skills ?? {})) {
         const parsed = splitProjectSkillLedgerKey(key);
@@ -474,8 +475,23 @@ export function runEject(opts = {}) {
   }
 
   // Phase D: clear local projection state ledger (never delete repoPath, configFile, or secrets.env).
-  if (!dryRun && hasAppliedFile) {
-    rmSync(appliedPath, { force: true });
+  if (!dryRun) {
+    for (const localDir of excludeCleanupDirs) {
+      removeGitInfoExclude(localDir, { env: opts.env });
+    }
+    const sourceIdsToClear = new Set([
+      ...Object.keys(cfg.sources ?? {}),
+      ...Object.keys(ledger.sources ?? {}),
+    ]);
+    for (const sourceId of sourceIdsToClear) {
+      removeDirWithRetry(sourceCacheDir(sourceId));
+    }
+    if (Object.keys(cfg.sources ?? {}).length > 0) {
+      saveConfig({ ...cfg, sources: {} });
+    }
+    if (hasAppliedFile) {
+      rmSync(appliedPath, { force: true });
+    }
   }
 
   const restored = actions.filter(a => a.action === 'restore-copy');

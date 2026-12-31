@@ -69,7 +69,7 @@ import { harvestProjects, inspectProjects } from '../hosts/projects.mjs';
 import { inspectSkills } from '../hosts/skills.mjs';
 import { listLocalProjectSourcePointers, listRemoteProjectSourcePointers } from '../core/sources.mjs';
 import { runApply } from './apply.mjs';
-import { reconcileDetachedProjectPointers, syncExternalSource } from './sources.mjs';
+import { pullExternalSource, reconcileDetachedProjectPointers, syncExternalSource } from './sources.mjs';
 import { groupPathsByUnit } from './status.mjs';
 
 function assertNoSecrets(repoDir, paths) {
@@ -752,6 +752,35 @@ async function runSyncInner(opts = {}) {
         }
       }
 
+      // Reconcile detached project pointers and pull external sources in read-only / --pull-only mode.
+      const roPtrRes = reconcileDetachedProjectPointers(repoDir, activeCfg, loadApplied(), {
+        env: opts.env,
+        alreadyFetched: Boolean(remoteUrl),
+        remoteRef: remoteUrl ? `${remoteName}/${branch}` : null,
+      });
+      activeCfg = roPtrRes.cfg;
+      if (roPtrRes.switched.length > 0) {
+        logLines.push(...roPtrRes.switched.map(s =>
+          `${icon.ok()} ${style.green(`Switched project "${s.project}" to external repo:`)} ${style.white(s.repo)} (${s.mode})`,
+        ));
+      }
+      if (roPtrRes.errors.length > 0) {
+        externalSourcesSummary.push(...roPtrRes.errors);
+      }
+      for (const srcEntry of Object.values(activeCfg.sources ?? {})) {
+        if (roPtrRes.errors.some(e => e.id === srcEntry.id)) continue;
+        const pRes = await pullExternalSource(srcEntry, { env: opts.env, checkGhAuth: checkGhAuthAsync });
+        externalSourcesSummary.push({
+          id: srcEntry.id,
+          project: srcEntry.project ?? null,
+          repo: srcEntry.repo,
+          mode: srcEntry.mode,
+          status: pRes.ok ? (pRes.pulled ? 'pulled' : 'up-to-date') : 'error',
+          code: pRes.ok ? 'OK' : pRes.code,
+          message: pRes.ok ? (pRes.pulled ? 'Pulled latest changes.' : 'Up to date.') : pRes.message,
+        });
+      }
+
       let applyResult = null;
       if (!opts.noApply) {
         applyResult = await runApply({
@@ -1274,6 +1303,8 @@ async function runSyncInner(opts = {}) {
     // 3c. Chained sync of external sources in independent try/catch
     let extHasFailure = ptrRes.errors.length > 0;
     let extHasConflict = false;
+    let extHasSecret = false;
+    const extSecretFindings = [];
     const extEntries = Object.values(activeCfg.sources ?? {});
     for (const srcEntry of extEntries) {
       if (ptrRes.errors.some(e => e.id === srcEntry.id)) continue;
@@ -1284,8 +1315,14 @@ async function runSyncInner(opts = {}) {
           checkGhAuth: checkGhAuthAsync,
         });
         externalSourcesSummary.push(sRes);
-        if (sRes.status === 'conflict') extHasConflict = true;
-        else if (sRes.status === 'error' || sRes.status === 'secret-blocked') extHasFailure = true;
+        if (sRes.status === 'secret-blocked') {
+          extHasSecret = true;
+          if (Array.isArray(sRes.findings)) extSecretFindings.push(...sRes.findings);
+        } else if (sRes.status === 'conflict') {
+          extHasConflict = true;
+        } else if (sRes.status === 'error') {
+          extHasFailure = true;
+        }
         if (sRes.status !== 'up-to-date' && sRes.status !== 'synced') {
           logLines.push(`${sRes.status === 'pulled' ? icon.ok() : icon.warn()} External source ${style.white(srcEntry.id)}: ${sRes.status}${sRes.message ? ` — ${sRes.message}` : ''}`);
         }
@@ -1325,17 +1362,52 @@ async function runSyncInner(opts = {}) {
     }
 
     const applyConflicts = applyResult?.conflicts ?? [];
+    const extConflicts = externalSourcesSummary
+      .filter(s => s.status === 'conflict')
+      .map(s => ({
+        id: `source:${s.id}`,
+        kind: 'external-source',
+        source: s.id,
+        ...(s.project ? { project: s.project } : {}),
+        message: s.message,
+        ...(s.conflicts ? { files: s.conflicts } : {}),
+      }));
+    const allConflicts = [...applyConflicts, ...extConflicts];
     const hasApplyConflicts = applyConflicts.length > 0;
+    const hasAnyConflict = allConflicts.length > 0;
     const hasUnreachablePtr = ptrRes.errors.length > 0;
-    const exitCode = (hasApplyConflicts || extHasFailure || extHasConflict) ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK;
-    const resultCode = hasApplyConflicts || extHasConflict
-      ? 'CONFLICTS_FOUND'
-      : hasUnreachablePtr
-        ? 'EXTERNAL_SOURCE_UNREACHABLE'
-        : extHasFailure
-          ? 'EXTERNAL_SOURCE_SYNC_PARTIAL'
-          : 'OK';
+    const exitCode = extHasSecret
+      ? EXIT_CODES.SECRET_BLOCKED
+      : (hasAnyConflict || extHasFailure)
+        ? EXIT_CODES.ACTION_REQUIRED
+        : EXIT_CODES.OK;
+    const resultCode = extHasSecret
+      ? 'SECRET_DETECTED'
+      : hasAnyConflict
+        ? 'CONFLICTS_FOUND'
+        : hasUnreachablePtr
+          ? 'EXTERNAL_SOURCE_UNREACHABLE'
+          : extHasFailure
+            ? 'EXTERNAL_SOURCE_SYNC_PARTIAL'
+            : 'OK';
     const allWarnings = [...upstreamErrors, ...duplicateWarnings, ...(applyResult?.mcpWarnings ?? [])];
+    const nextActions = [
+      ...(extHasSecret
+        ? [
+            { command: 'agear env add <skill> <VAR>', reason: 'Move secret into local secrets.env instead of committing it' },
+            { command: 'agear sync', reason: 'Retry sync after removing detected secret(s)' },
+          ]
+        : []),
+      ...(hasApplyConflicts ? buildApplyConflictNextActions(applyConflicts, { readOnly: false }) : []),
+      ...extConflicts.map(c => ({
+        command: `agear status`,
+        reason: `Inspect conflict in external source ${c.source}: ${c.message || 'two-sided edit'}`,
+      })),
+      ...externalSourcesSummary.filter(s => s.status === 'error').map(s => ({
+        command: 'agear sync',
+        reason: `Retry external source ${s.id} (${s.code})`,
+      })),
+    ];
 
     if (!opts.json && dupText) {
       logLines.push('', dupText);
@@ -1344,7 +1416,11 @@ async function runSyncInner(opts = {}) {
     if (opts.json) {
       const payload = jsonEnvelope(
         {
-          status: hasApplyConflicts || extHasConflict ? 'conflicts' : (extHasFailure ? 'partial' : 'synced'),
+          status: extHasSecret
+            ? 'secret-blocked'
+            : hasAnyConflict
+              ? 'conflicts'
+              : (extHasFailure ? 'partial' : 'synced'),
           sync_mode: effectiveSyncMode,
           ...(isPullOnly ? { pull_only: true } : {}),
           branch,
@@ -1357,27 +1433,24 @@ async function runSyncInner(opts = {}) {
           ...(skippedUpstreams.length ? { skippedUpstreams } : {}),
           ...(upstreamErrors.length ? { upstreamErrors } : {}),
           ...(externalSourcesSummary.length ? { externalSources: externalSourcesSummary } : {}),
+          ...(extSecretFindings.length ? { findings: extSecretFindings } : {}),
           apply: applyResult?.data ?? null,
           duplicateWorkspaceSkills,
-          ...(hasApplyConflicts ? { conflicts: applyConflicts } : {}),
+          ...(hasAnyConflict ? { conflicts: allConflicts } : {}),
         },
         {
           ok: exitCode === EXIT_CODES.OK,
           code: resultCode,
           ...(allWarnings.length ? { warnings: allWarnings } : {}),
-          nextActions: hasApplyConflicts
-            ? buildApplyConflictNextActions(applyConflicts, { readOnly: false })
-            : externalSourcesSummary.filter(s => s.status === 'error' || s.status === 'secret-blocked').map(s => ({
-                command: 'agear sync',
-                reason: `Retry external source ${s.id} (${s.code})`,
-              })),
+          nextActions,
         },
       );
       return {
         text: JSON.stringify(payload, null, 2),
         status: payload.status,
-        conflicts: applyConflicts,
+        conflicts: allConflicts,
         externalSources: externalSourcesSummary,
+        ...(extSecretFindings.length ? { findings: extSecretFindings } : {}),
         applyResult,
         duplicateWorkspaceSkills,
         exitCode,
@@ -1386,9 +1459,14 @@ async function runSyncInner(opts = {}) {
 
     return {
       text: logLines.join('\n'),
-      status: hasApplyConflicts || extHasConflict ? 'conflicts' : (extHasFailure ? 'partial' : 'synced'),
-      conflicts: applyConflicts,
+      status: extHasSecret
+        ? 'secret-blocked'
+        : hasAnyConflict
+          ? 'conflicts'
+          : (extHasFailure ? 'partial' : 'synced'),
+      conflicts: allConflicts,
       externalSources: externalSourcesSummary,
+      ...(extSecretFindings.length ? { findings: extSecretFindings } : {}),
       applyResult,
       adoptResult,
       deletedFromRepo,

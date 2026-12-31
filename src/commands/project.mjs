@@ -27,9 +27,10 @@ import {
   knownProjectSkillTargets,
 } from '../hosts/projects.mjs';
 import { discoverRepoSkillIds } from '../hosts/skills.mjs';
+import { readProjectSourcePointer } from '../core/sources.mjs';
 import { runProjectMove } from './project-move.mjs';
 import { removeWholeProject } from './remove.mjs';
-import { runProjectDetach } from './sources.mjs';
+import { runJoin, runProjectDetach } from './sources.mjs';
 
 function formatProjectImportSummary(projectName, result, cfg, opts = {}) {
   const width = getTerminalWidth({ columns: opts.columns });
@@ -368,6 +369,19 @@ export async function runProject(args, opts = {}) {
     const localDir = resolvePathArg(dirArg);
     if (!existsSync(localDir) || !lstatSync(localDir).isDirectory()) {
       throw new Error(`Local project directory does not exist: ${localDir}`);
+    }
+
+    // Forward detached projects (with `projects/<name>/source.json`) straight to `agear join`.
+    const sourcePtr = readProjectSourcePointer(cfg.repoPath, name);
+    if (sourcePtr) {
+      return await runJoin([sourcePtr.repo], {
+        project: localDir,
+        readWrite: sourcePtr.mode === 'read-write',
+        branch: sourcePtr.branch,
+        json: Boolean(opts.json),
+        env: opts.env,
+        checkGhAuth: opts.checkGhAuth,
+      });
     }
 
     const nextSkillTargets = { ...(cfg.projectSkillTargets ?? {}) };
