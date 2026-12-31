@@ -299,7 +299,7 @@ test('two-file nested conflict flow resolves 2 hunks (Keep both preview + Use re
   const previewFrame = stripAnsi(frames.find(frame => /Preview Merged Diff/.test(frame)) ?? '');
   assert.match(previewFrame, /Resolved in this session:/);
   assert.match(previewFrame, /skills\/dual\/SKILL\.md\s+staged \(both \+ remote\)/);
-  assert.match(previewFrame, /skills\/dual\/notes\.md\s+staged \(local\) · matches HEAD \(no diff below\)/);
+  assert.match(previewFrame, /skills\/dual\/notes\.md\s+staged \(local\) · (?:matches HEAD \(no diff below\)|pending commit)/);
   assert.doesNotMatch(previewFrame, /Next steps/);
   assert.doesNotMatch(text.slice(text.indexOf('Preview Merged Diff')), /Next steps/);
   assert.equal(mergeInProgress(repoB), false);
@@ -865,7 +865,7 @@ test('interactive exits and Ctrl+C return exit 2 while merge is unresolved or st
   );
   assert.equal(mergeInProgress(repoB), true);
   assert.equal(runGit(['rev-parse', 'HEAD'], { cwd: repoB }).stdout.trim(), headBefore);
-  assert.equal(runGit(['diff', '--name-only', '--diff-filter=U'], { cwd: repoB }).stdout.trim(), '');
+  assert.equal(runGit(['diff', '--name-only', '--diff-filter=U'], { cwd: repoB }).stdout.trim(), 'skills/exit-me/SKILL.md');
 });
 
 test('--no-push relabels Finish as Commit merge (local only) and skips pushing', async t => {

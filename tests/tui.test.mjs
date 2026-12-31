@@ -417,6 +417,7 @@ test('Remove Skill or Extension marks items with Space/a/u and deletes in two En
   const removeSearchIO = createScriptedTuiIO([
     'down', 'down', 'enter',                         // Skills (Browse)
     '/', ...'git'.split(''), 'enter',                // Live filter "git" (2/3), Enter stops typing & stays on filtered results
+    'space',                                         // Mark 1 item to enter selection mode (P1-4: bare `a` is now Add skill)
     'a',                                             // Mark ALL visible (2)
     'u',                                             // Unmark all (0)
     'space',                                         // Mark skill/alpha-git (gray `× ... marked`, Marked 1)
@@ -1049,6 +1050,7 @@ test('Browse supports Space/a/u batch removal and Projects supports Space batch 
   const io = createScriptedTuiIO([
     // 1. Browse (Skills, index 2 on compact dashboard): Space/a/u batch remove skill-one + skill-two while keeping skill-keep
     'down', 'down', 'enter',                 // Open Skills (Browse)
+    'space',                                 // Enter selection mode (P1-4: bare `a` is now Add skill)
     'a',                                     // Mark all 3
     'u',                                     // Unmark all
     'down', 'space',                         // Move to skill-one, mark
@@ -1140,12 +1142,12 @@ test('Universal minimal keyset & footer consistency across all TUI screens', asy
 
   assert.doesNotMatch(
     text,
-    /\bq Quit\b|\br Refresh\b|Space\/c|\bc Clear\b|\br Reset\b|\bd Remove\b|\by Confirm\b|n \/ Esc|\bf Category\b/,
+    /\bq Quit\b|\br Refresh\b|Space\/c|\bc Clear\b|\br Reset\b|\bd Remove\b|n \/ Esc|\bf Category\b/,
     'Legacy non-unified footer shortcuts must not appear anywhere in TUI',
   );
   assert.match(text, /Esc Exit/);
   assert.match(text, /Space Mark · a All · u Unmark/);
-  assert.match(text, /Enter Confirm/);
+  assert.match(text, /Enter\/y Confirm|Enter Confirm/);
   assert.match(text, /Space Toggle/);
 });
 

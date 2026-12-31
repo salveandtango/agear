@@ -140,19 +140,30 @@ export function createTuiIO({ stdin = process.stdin, stdout = process.stdout } =
     if (pendingEscTimer) {
       clearTimeout(pendingEscTimer);
       pendingEscTimer = null;
+      // Coalesce consecutive bare ESC bytes arriving in the same window into a single 'escape'.
+      if (/^\x1b+$/u.test(str)) {
+        dispatch({ name: 'escape', raw: '\x1b' });
+        return;
+      }
       const combined = `\x1b${str}`;
       const events = parseKeyChunk(combined);
       for (const ev of events) dispatch(ev);
       return;
     }
-    // A lone ESC byte might be the start of a split arrow/CSI sequence; wait briefly before emitting escape.
-    if (str === '\x1b') {
+    // A lone ESC (or rapid repeated bare ESC bytes) waits briefly so split CSI sequences combine
+    // and rapid double-taps coalesce into a single escape.
+    if (/^\x1b+$/u.test(str)) {
       pendingEscTimer = setTimeout(flushPendingEsc, 35);
       if (pendingEscTimer.unref) pendingEscTimer.unref();
       return;
     }
     const events = parseKeyChunk(str);
-    for (const ev of events) dispatch(ev);
+    // Coalesce adjacent bare escape events within the same chunk (e.g. '\x1b\x1b').
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      if (ev.name === 'escape' && events[i - 1]?.name === 'escape') continue;
+      dispatch(ev);
+    }
   };
 
   return {
@@ -541,7 +552,10 @@ export async function selectMenu({
       activeHeaderLines = [...activeHeaderLines, ...(statusBanner ? [] : ['']), searchBar];
     }
 
-    const reservedLines = activeHeaderLines.length + detailLines.length + 7;
+    const compactRows = io.rows <= 25;
+    const screenDetail = (compactRows ? detailLines.slice(0, 2) : detailLines)
+      .map(l => `  ${visibleLength(l) > maxWidth ? clipVisible(l, maxWidth) : l}`);
+    const reservedLines = activeHeaderLines.length + screenDetail.length + (compactRows ? 4 : 7);
     const viewportHeight = Math.max(3, io.rows - reservedLines);
 
     // Keep cursor visible inside scrollable window
@@ -635,16 +649,14 @@ export async function selectMenu({
         : `${effectiveFooter} · / Search`;
     }
 
-    const screenDetail = (io.rows <= 15 ? detailLines.slice(0, 2) : detailLines)
-      .map(l => `  ${visibleLength(l) > maxWidth ? clipVisible(l, maxWidth) : l}`);
     const screen = [
       ...activeHeaderLines.map(l => (visibleLength(l) > maxWidth + 2 ? clipVisible(l, maxWidth + 2) : l)),
-      '',
+      ...(compactRows ? [] : ['']),
       ...bodyLines,
       '',
       `  ${divider(Math.max(4, maxWidth - 2))}`,
       ...screenDetail,
-      '',
+      ...(compactRows ? [] : ['']),
       `  ${t.muted(visibleLength(effectiveFooter) > maxWidth ? clipVisible(effectiveFooter, maxWidth) : effectiveFooter)}`,
     ].join('\n');
 
@@ -1053,7 +1065,7 @@ export async function confirmAction({
       `  ${okBtn}`,
       `  ${cancelBtn}`,
       '',
-      `  ${t.muted('Enter Confirm · ↑/↓ Switch · Esc Cancel')}`
+      `  ${t.muted(choice === 1 ? 'Enter/y Confirm · ↑/↓ Switch · n/Esc Cancel' : 'Enter/n Cancel · ↑/↓ Switch · y Confirm')}`
     );
 
     io.render(lines.join('\n'));

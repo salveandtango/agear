@@ -666,9 +666,10 @@ export function renderDashboardHeader(state, version, opts = {}) {
     statusValue = `${mark} ${shown.join(dot)}`;
   }
 
+  const compact = Number(opts.rows) > 0 && Number(opts.rows) <= 25;
   return [
     ...brandLines,
-    '',
+    ...(compact ? [] : ['']),
     row('Repo', `${repoName}  ${t.muted(repoMeta)}${modeBadge}`),
     row('Overview', overview),
     row('Status', statusValue),

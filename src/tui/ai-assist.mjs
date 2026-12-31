@@ -545,11 +545,15 @@ export function buildAiSecretAction({
   const clis = detectLocalAiClis({ env, platform, whichFn, preferredCli });
   if (!clis.length) return [];
   const lead = clis[0];
+  const hasPreferred = Boolean(clis.find(c => c.preferred));
+  const secretLabel = clis.length > 1 && !hasPreferred
+    ? `[a] Ask local AI CLI to assist (${lead.label}…)`
+    : `[a] Ask ${lead.label} to refactor secrets (zero-egress)`;
 
   return [{
     value: 'ai-secret-refactor',
     hotkey: 'a',
-    label: `[a] Ask ${lead.label} to refactor secrets (zero-egress)`,
+    label: secretLabel,
     description: 'Replace detected secrets locally with placeholders first; never sends real secret characters.',
     safetyNote: 'Zero real secret chars leave Node.js; asks consent with redacted snippet first.',
     async onSelect(actionCtx) {

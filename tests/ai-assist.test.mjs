@@ -430,22 +430,25 @@ test('TUI git-hunk AI assist supports consent [N], consent [Y] + apply [Y], and 
     await runConflictResolver({ io: ioDecline, extraConflictActions });
     assert.equal(invokeCalls, 0);
 
-    // 2. Consent [Y], tweak [E], then apply [Y] stages the tweaked merged content.
+    // 2. Consent [Y], tweak [E], then apply [Y] records the tweaked merge in memory until Finish.
     const ioApply = createScriptedTuiIO([
       'enter', // open conflict
       'a',     // trigger AI assist
       'y',     // consent Yes
       'e',     // tweak in editor first
-      'y',     // confirm & apply
-      'escape', // exit resolver
+      'y',     // confirm & apply (stored in memory)
+      'down',  // move to Preview merged diff (__preview__)
+      'enter', // open preview
+      'escape', // close preview
+      'escape', // exit resolver WITHOUT committing
     ], { columns: 100, rows: 30 });
     await runConflictResolver({ io: ioApply, extraConflictActions });
     assert.equal(invokeCalls, 1);
-    const merged = readFileSync(notePath, 'utf8');
-    assert.match(merged, /Local line\./);
-    assert.match(merged, /Remote line\./);
-    assert.match(merged, /Tweaked by editor\./);
-    assert.equal(merged.includes('<<<<<<<'), false);
+    const out = stripAnsi(ioApply.frames.join('\n'));
+    assert.match(out, /Tweaked by editor\./);
+    assert.match(out, /1\/1 staged/);
+    // File on disk MUST remain untouched because user exited without committing (Delta P1-1).
+    assert.equal(readFileSync(notePath, 'utf8').includes('<<<<<<<'), true);
     assert.ok(root);
   });
 });
@@ -919,6 +922,7 @@ test('Owner Fix 5 & 7: compact Home has <= 10 rows, no duplicate Attention for l
     hasAdoptOrLegacy: false,
     onboarding: { unenabledTargets: [], unboundProjects: [], missingEnvProfiles: [] },
     danglingEnvProfiles: [],
+    audit: { invalidEntries: [] },
     counts: {
       totalSkills: 2,
       syncedSkills: 2,
@@ -947,4 +951,177 @@ test('Owner Fix 5 & 7: compact Home has <= 10 rows, no duplicate Attention for l
   assert.equal(values.filter(v => v === 'sync').length, 1, 'Ordinary local changes must not duplicate Sync row');
   const syncItem = items.find(i => i.value === 'sync');
   assert.match(syncItem.badge || '', /1 local/u);
+});
+
+import { EventEmitter } from 'node:events';
+import { splitDoctorDetailItems, runTui } from '../src/tui/index.mjs';
+import { renderDashboardHeader } from '../src/tui/dashboard.mjs';
+import { runSkillBrowser } from '../src/tui/browser.mjs';
+import { createTuiIO, selectMenu } from '../src/tui/terminal.mjs';
+
+test('Delta P1-1: git merge resolution is deferred in memory so Esc before Commit leaves file & index untouched', async () => {
+  await withIsolatedHome(async ({ home, xdgState }) => {
+    const repoPath = join(xdgState, 'agear', 'repo');
+    mkdirSync(repoPath, { recursive: true });
+    git(['init', '-b', 'main'], repoPath);
+    const notePath = join(repoPath, 'notes.md');
+    writeFileSync(notePath, '# Notes\n\nBase.\n', 'utf8');
+    git(['add', '.'], repoPath);
+    git(['commit', '-m', 'base'], repoPath);
+    git(['checkout', '-b', 'remote'], repoPath);
+    writeFileSync(notePath, '# Notes\n\nRemote.\n', 'utf8');
+    git(['commit', '-am', 'remote'], repoPath);
+    git(['checkout', 'main'], repoPath);
+    writeFileSync(notePath, '# Notes\n\nLocal.\n', 'utf8');
+    git(['commit', '-am', 'local'], repoPath);
+    try { git(['merge', 'remote'], repoPath); } catch { /* expected */ }
+
+    const conflictedBefore = readFileSync(notePath, 'utf8');
+    const unmergedBefore = git(['diff', '--name-only', '--diff-filter=U'], repoPath).trim();
+    assert.equal(unmergedBefore, 'notes.md');
+
+    saveConfig({
+      repoPath,
+      remote: 'origin',
+      branch: 'main',
+      syncMode: 'read-write',
+      hosts: 'auto',
+      skillTargets: [join(home, '.agents', 'skills')],
+      projects: {},
+    });
+    saveApplied({ version: 1, skills: {}, extensions: {}, projects: {}, mcp: {} });
+
+    const io = createScriptedTuiIO([
+      'enter',  // open notes.md
+      '1',      // Keep local (in memory only!)
+      'escape', // leave resolver WITHOUT committing
+    ], { columns: 100, rows: 30 });
+    await runConflictResolver({ io });
+
+    assert.equal(readFileSync(notePath, 'utf8'), conflictedBefore);
+    assert.equal(git(['diff', '--name-only', '--diff-filter=U'], repoPath).trim(), 'notes.md');
+  });
+});
+
+test('Delta P1-2: 10-item Home dashboard fits completely inside 80x24 with zero more-below truncation', async () => {
+  const conflictState = {
+    initialized: true,
+    cfg: { syncMode: 'read-write', repoPath: '/tmp/demo' },
+    remoteUrl: 'https://github.com/acme/skills.git',
+    branch: 'main',
+    merging: true,
+    conflicts: ['skills/a/SKILL.md'],
+    totalConflicts: 1,
+    localUnits: ['skills/b/SKILL.md'],
+    hasPendingSync: true,
+    hasPendingApply: false,
+    hasAdoptOrLegacy: false,
+    onboarding: { unenabledTargets: [], unboundProjects: [], missingEnvProfiles: [] },
+    danglingEnvProfiles: [],
+    audit: { invalidEntries: [] },
+    counts: {
+      totalSkills: 2,
+      syncedSkills: 2,
+      totalProjectSkills: 1,
+      boundProjects: 1,
+      projectLocalModified: 0,
+      locallyDeleted: 0,
+      adoptNew: 0,
+      upstreamUpdates: 0,
+      projectUntrackedSkills: 0,
+      mcpServers: 3,
+      mcpMissingEnv: 1,
+      mcpConflicts: 0,
+      mcpPending: 0,
+      danglingEnvProfiles: 0,
+      hostCount: 3,
+      estimatedTokens: 120,
+    },
+  };
+  const headerLines = renderDashboardHeader(conflictState, '0.2.1', { columns: 80, rows: 24 });
+  const items = buildDashboardMenuItems(conflictState);
+  assert.equal(items.length, 10);
+
+  const io = createScriptedTuiIO(['escape'], { columns: 80, rows: 24 });
+  await selectMenu({
+    headerLines,
+    items,
+    footerHint: '↑/↓ Move · Enter Select · Esc Exit',
+    io,
+  });
+  const frame = stripAnsi(io.frames[0]);
+  assert.match(frame, /Resolve merge conflicts/);
+  assert.match(frame, /Settings ›/);
+  assert.match(frame, /Exit/);
+  assert.doesNotMatch(frame, /↓ \d+ more below/);
+});
+
+test('Delta P1-3: splitDoctorDetailItems preserves parenthesized commas', () => {
+  assert.deepEqual(
+    splitDoctorDetailItems('Git ok (offline check, --no-fetch), Node ok'),
+    ['Git ok (offline check, --no-fetch)', 'Node ok'],
+  );
+  assert.deepEqual(
+    splitDoctorDetailItems('Single item (a, b)'),
+    [],
+  );
+});
+
+test('Delta P1-4: Settings Esc chain returns to Settings, rapid double ESC coalesces, and Skills [a] navigates to add', async () => {
+  // 1. Rapid double \x1b\x1b chunk emits a single escape key.
+  const stdin = new EventEmitter();
+  stdin.isTTY = true;
+  stdin.isRaw = false;
+  stdin.setRawMode = () => {};
+  stdin.resume = () => {};
+  stdin.pause = () => {};
+  const stdout = { isTTY: true, columns: 80, rows: 24, write: () => {} };
+  const rawIo = createTuiIO({ stdin, stdout });
+  rawIo.enterRaw();
+  const received = [];
+  const p = rawIo.readKey().then(k => received.push(k));
+  stdin.emit('data', '\x1b\x1b');
+  await p;
+  await new Promise(r => setTimeout(r, 60));
+  rawIo.exitRaw();
+  assert.equal(received.length, 1);
+  assert.equal(received[0].name, 'escape');
+
+  // 2. Skills Browser normal mode pressing `a` returns navigateTo: 'add' (does NOT mark all).
+  await withIsolatedHome(async ({ home, xdgState }) => {
+    const repoPath = join(xdgState, 'agear', 'repo');
+    const skillDir = join(repoPath, 'skills', 'alpha');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: alpha\ndescription: A\n---\n', 'utf8');
+    git(['init', '-b', 'main'], repoPath);
+    saveConfig({
+      repoPath,
+      remote: 'origin',
+      branch: 'main',
+      syncMode: 'read-write',
+      hosts: 'auto',
+      skillTargets: [join(home, '.agents', 'skills')],
+      projects: {},
+    });
+    saveApplied({ version: 1, skills: {}, extensions: {}, projects: {}, mcp: {} });
+
+    const browserIo = createScriptedTuiIO(['a'], { columns: 100, rows: 28 });
+    const browseRes = await runSkillBrowser({ io: browserIo });
+    assert.equal(browseRes.navigateTo, 'add');
+
+    // 3. Settings › -> AI tools -> Esc returns to Settings ›; Shell completion -> Esc returns to Settings ›.
+    const tuiIo = createScriptedTuiIO([
+      'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Settings › (index 7)
+      'enter',  // AI tools (index 0)
+      'escape', // cancel AI tools -> MUST land back on Settings ›
+      'down', 'down', 'enter', // Shell completion (index 2 inside Settings)
+      'escape', // close completion viewer -> MUST land back on Settings ›
+      'escape', // exit Settings › -> Home
+      'escape', // exit Home
+    ], { columns: 100, rows: 30 });
+    await runTui({ io: tuiIo, checkGhAuth: false, updateCheck: { skip: true } });
+    const allOut = stripAnsi(tuiIo.frames.join('\n'));
+    assert.match(allOut, /Shell Completion Setup/);
+    assert.match(allOut, /Back to settings/);
+  });
 });
