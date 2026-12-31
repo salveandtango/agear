@@ -18,7 +18,7 @@ const REPO_ROOT = resolve(__dirname, '..');
 const AGEAR_BIN = join(REPO_ROOT, 'bin', 'agear.mjs');
 
 const DEMO_SECRET = 'sk-proj-demo0000000000000000000000000000000000000000';
-const SCENARIOS = ['first-run', 'dashboard', 'conflict', 'secret'];
+const SCENARIOS = ['first-run', 'dashboard', 'conflict', 'secret', 'detach-join'];
 
 function git(args, cwd, env) {
   const res = spawnSync('git', args, {
@@ -391,6 +391,52 @@ function setupSecret(root, envCtx) {
   return { scenario: 'secret', sandboxRoot: root, home, repoDir, demoSecret: DEMO_SECRET };
 }
 
+function setupDetachJoin(root, envCtx) {
+  const { home, xdgConfig, env } = envCtx;
+  const { bareDir, repoDir } = initBareAndRepo(root, env);
+  const extBare = join(root, 'external-project-remote.git');
+  git(['init', '--bare', '--initial-branch=main', extBare], root, env);
+
+  // Machine A: personal repo with embedded FWDProject ready to detach.
+  const fwdSkills = join(repoDir, 'projects', 'FWDProject', 'skills');
+  writeSkill(fwdSkills, 'fwd-lint', 'FWDProject linting rules.', 'Run lint checks.');
+  git(['add', '.'], repoDir, env);
+  git(['commit', '-m', 'chore: seed FWDProject in personal repo'], repoDir, env);
+  git(['push', '-u', 'origin', 'main'], repoDir, env);
+
+  const projDirA = join(home, 'FWDProject');
+  mkdirSync(join(projDirA, '.agents', 'skills'), { recursive: true });
+  writeSkill(join(projDirA, '.agents', 'skills'), 'fwd-lint', 'FWDProject linting rules.', 'Run lint checks.');
+  writeAgearConfig(xdgConfig, { repoDir, home, projects: { FWDProject: projDirA } });
+
+  // Machine B: separate HOME + repo clone with an unpushed local draft ready to auto-switch on `agear sync`.
+  const homeB = join(root, 'home-b');
+  const xdgConfigB = join(homeB, '.config');
+  const repoB = join(root, 'repo-b');
+  mkdirSync(xdgConfigB, { recursive: true });
+  git(['clone', bareDir, repoB], root, env);
+  const projDirB = join(homeB, 'FWDProject');
+  mkdirSync(join(projDirB, '.agents', 'skills'), { recursive: true });
+  writeSkill(join(projDirB, '.agents', 'skills'), 'fwd-lint', 'FWDProject linting rules.', 'Run lint checks + local Machine B draft.');
+  writeAgearConfig(xdgConfigB, { repoDir: repoB, home: homeB, projects: { FWDProject: projDirB } });
+
+  // Colleague sandbox: fresh HOME with NO `agear init` ready for `agear join`.
+  const homeColleague = join(root, 'home-colleague');
+  const projDirC = join(homeColleague, 'FWDProject');
+  mkdirSync(projDirC, { recursive: true });
+  mkdirSync(join(homeColleague, '.agents', 'skills'), { recursive: true });
+
+  return {
+    scenario: 'detach-join',
+    sandboxRoot: root,
+    home,
+    repoDir,
+    externalRemote: extBare,
+    machineB: { home: homeB, repoDir: repoB, projectDir: projDirB },
+    colleague: { home: homeColleague, projectDir: projDirC },
+  };
+}
+
 export function setupSandbox(scenario, { withMockAi = false } = {}) {
   if (!SCENARIOS.includes(scenario)) {
     throw new Error(`Unknown scenario "${scenario}". Expected one of: ${SCENARIOS.join(', ')}.`);
@@ -401,6 +447,7 @@ export function setupSandbox(scenario, { withMockAi = false } = {}) {
   if (scenario === 'first-run') info = setupFirstRun(root, envCtx);
   else if (scenario === 'dashboard') info = setupDashboard(root, envCtx);
   else if (scenario === 'conflict') info = setupConflict(root, envCtx);
+  else if (scenario === 'detach-join') info = setupDetachJoin(root, envCtx);
   else info = setupSecret(root, envCtx);
   return { ...info, env: envCtx.env, secretsFile: envCtx.secretsFile };
 }
@@ -413,9 +460,10 @@ async function promptScenario() {
     console.log('  [2] dashboard  — Bare Git remote, bound FWDProject, 3 MCPs, 1 conflict, 1 missing secret');
     console.log('  [3] conflict   — Real 2-sided SKILL.md merge conflict (test [a] AI / [e] / [o])');
     console.log('  [4] secret     — Fake demo secret in skill script (test [a] zero-egress AI refactor)');
+    console.log('  [5] detach-join — Machine A detach, Machine B dirty draft auto-switch & colleague join');
     console.log('');
-    const ans = (await rl.question('Choose scenario [1-4]: ')).trim();
-    const map = { '1': 'first-run', '2': 'dashboard', '3': 'conflict', '4': 'secret' };
+    const ans = (await rl.question('Choose scenario [1-5]: ')).trim();
+    const map = { '1': 'first-run', '2': 'dashboard', '3': 'conflict', '4': 'secret', '5': 'detach-join' };
     return map[ans] || (SCENARIOS.includes(ans) ? ans : null);
   } finally {
     rl.close();

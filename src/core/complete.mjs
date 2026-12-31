@@ -25,6 +25,8 @@ const TOP_LEVEL_COMMANDS = Object.freeze([
   ['ignore', 'Never auto-adopt specific local skills on this machine'],
   ['import', 'Import local skills or host extensions into the repo'],
   ['init', 'Clone or initialize sync workspace & auto-detect tools'],
+  ['join', 'Join a shared/team or standalone project skills repo'],
+  ['leave', 'Leave a joined external skills source'],
   ['list', 'List managed skills, extensions & project skills'],
   ['ls', 'Alias for list'],
   ['mcp', 'Manage & project canonical MCP server templates'],
@@ -55,6 +57,7 @@ const PROJECT_SUBCOMMANDS = Object.freeze([
   ['targets', 'View or set project skill subdirectories'],
   ['import', 'Import local skills into a repo project'],
   ['move', 'Move skills between global and project scope'],
+  ['detach', 'Detach an embedded project into a standalone repo'],
   ['rename', 'Rename a project across repo, bindings & ledger'],
   ['unbind', 'Remove the local binding for a project'],
   ['remove', 'Remove a project from repo and local bindings'],
@@ -404,6 +407,28 @@ const COMMAND_FLAGS = Object.freeze({
     ['--help', 'Show help'],
     ['-h', 'Show help'],
   ],
+  'project detach': [
+    ['--read-only', 'Register detached source as read-only'],
+    ['--no-pointer', 'Remove project without leaving source.json'],
+    ['--branch', 'Branch name in standalone repo'],
+    ['-b', 'Branch name in standalone repo'],
+    ['--dry-run', 'Preview detach without modifying files'],
+    ['--json', 'Output structured JSON'],
+    ['-j', 'Output structured JSON'],
+    ['--help', 'Show help'],
+    ['-h', 'Show help'],
+  ],
+  join: [
+    ['--project', 'Join as project-scoped source (optional dir)'],
+    ['--read-write', 'Join in read-write mode'],
+    ['--branch', 'Branch name (default: main)'],
+    ['-b', 'Branch name (default: main)'],
+    ['--json', 'Output structured JSON'],
+    ['-j', 'Output structured JSON'],
+    ['--help', 'Show help'],
+    ['-h', 'Show help'],
+  ],
+  leave: JSON_HELP_FLAGS,
   mcp: [
     ['--dry-run', 'Preview changes without writing files'],
     ['--force', 'Overwrite conflicting local MCP entries'],
@@ -723,7 +748,15 @@ function loadFastState(env = process.env) {
     ? raw.ignoredSkills.filter(entry => typeof entry === 'string' && entry.trim()).map(entry => entry.trim())
     : [];
 
-  return { repoPath, projects, ignoredSkills };
+  const sources = Object.create(null);
+  if (raw.sources && typeof raw.sources === 'object' && !Array.isArray(raw.sources)) {
+    for (const [k, v] of Object.entries(raw.sources)) {
+      if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (v && typeof v === 'object') sources[k] = v;
+    }
+  }
+
+  return { repoPath, projects, ignoredSkills, sources };
 }
 
 function isDirectoryEntry(parentDir, dirent) {
@@ -1138,7 +1171,7 @@ export function getCompletions({ shell: _shell = '', cword, words = [], env = pr
     if (canonical === 'project') {
       if (pos.length === 0) return filterAndRank(toItems(PROJECT_SUBCOMMANDS), current);
       const sub = pos[0];
-      if (pos.length === 1 && ['move', 'bind', 'targets', 'import', 'rename', 'unbind', 'remove', 'rm', 'mv', 'skill-dirs'].includes(sub)) {
+      if (pos.length === 1 && ['move', 'detach', 'bind', 'targets', 'import', 'rename', 'unbind', 'remove', 'rm', 'mv', 'skill-dirs'].includes(sub)) {
         return filterAndRank(listProjects(state), current);
       }
       if (sub === 'move' && pos.length >= 2) {
@@ -1204,6 +1237,18 @@ export function getCompletions({ shell: _shell = '', cword, words = [], env = pr
         ...listGlobalSkills(state.repoPath),
         ...listAllProjectSkillRefs(state),
       ], pos), current);
+    }
+
+    // Handle `leave`
+    if (canonical === 'leave') {
+      if (pos.length === 0) {
+        const sourceItems = Object.entries(state.sources ?? {}).map(([id, entry]) => ({
+          value: id,
+          description: sanitizeText(`${entry.mode || 'read-only'} · ${entry.scope || 'global'} · ${entry.repo || ''}`),
+        }));
+        return filterAndRank(sourceItems, current);
+      }
+      return [];
     }
 
     // Handle `ignore` / `unignore`

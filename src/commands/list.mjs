@@ -158,7 +158,42 @@ const LIST_SCOPES = new Set([
 
 export function runList(args = [], opts = {}) {
   const cfg = loadConfig();
-  if (!isGitRepo(cfg.repoPath, { env: opts.env })) {
+  const hasPersonalRepo = isGitRepo(cfg.repoPath, { env: opts.env });
+  const sourceEntries = Object.values(cfg.sources ?? {});
+  if (!hasPersonalRepo && sourceEntries.length > 0) {
+    const sourcesSummary = sourceEntries.map(s => ({
+      id: s.id,
+      repo: s.repo,
+      branch: s.branch,
+      mode: s.mode,
+      scope: s.scope,
+      ...(s.project ? { project: s.project } : {}),
+      ...(s.projectDir ? { projectDir: s.projectDir } : {}),
+    }));
+    if (opts.json) {
+      const payload = {
+        schema_version: SCHEMA_VERSION,
+        ok: true,
+        code: 'OK',
+        initialized: false,
+        consumer_mode: true,
+        sources: sourcesSummary,
+        skills: [],
+        extensions: [],
+        projects: [],
+      };
+      return { text: JSON.stringify(payload, null, 2), exitCode: EXIT_CODES.OK, ...payload };
+    }
+    const lines = [
+      section(`Joined sources (${sourceEntries.length}):`),
+      ...sourceEntries.map(s => {
+        const tag = s.mode === 'read-write' ? '[ext · rw]' : '[ext · ro]';
+        return `  ${icon.bullet()} ${style.white(s.id)} ${style.dim(`${tag} ${s.scope}${s.project ? `:${s.project}` : ''} → ${s.repo}`)}`;
+      }),
+    ];
+    return { text: lines.join('\n'), exitCode: EXIT_CODES.OK, initialized: false, consumer_mode: true, sources: sourcesSummary };
+  }
+  if (!hasPersonalRepo) {
     if (!checkGitInstalled(opts.env)) {
       throw new AgearError('git is required on PATH.', {
         exitCode: EXIT_CODES.ERROR,

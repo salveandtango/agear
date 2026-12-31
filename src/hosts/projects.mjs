@@ -6,6 +6,7 @@ import { formatDirectoryDiff, formatUnifiedDiff } from '../core/diff.mjs';
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import { assertDirectoryHasNoSecrets, deriveProjectName, createSecretBlockError, directoryHash, IGNORED_DIR_NAMES, isBinaryBuffer, isValidId, isValidProjectName, loadAllowSecretRules, scanMappedFilesForSecrets } from '../core/safety.mjs';
 import { inheritProjectUpstreamsFromLock } from '../core/upstream.mjs';
+import { collectExternalProjectManagedIds, readProjectSourcePointer } from '../core/sources.mjs';
 import { copyTreeDereference, safeLstat, safeRealpath } from './common.mjs';
 import { removeEntrySync } from './links.mjs';
 
@@ -77,6 +78,7 @@ export function discoverRepoProjectNames(repoDir) {
     const dir = join(base, name);
     const stat = safeLstat(dir);
     if (!stat || !stat.isDirectory()) continue;
+    if (readProjectSourcePointer(repoDir, name) !== null) continue;
     projects.push({ name, path: realpathSync(dir) });
   }
   return projects;
@@ -113,6 +115,7 @@ export function discoverRepoProjects(repoDir, { hashCache = null } = {}) {
     const dir = join(base, name);
     const stat = safeLstat(dir);
     if (!stat || !stat.isDirectory()) continue;
+    if (readProjectSourcePointer(repoDir, name) !== null) continue;
 
     const skillsDir = join(dir, 'skills');
     const skills = [];
@@ -480,10 +483,11 @@ export function ensureRepoProjectSkillsDir(repoDir, projectName) {
 /**
  * Audit a project's local skill directories for valid untracked skills and invalid/messy entries.
  */
-export function auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds = new Set(), { hashCache = null } = {}) {
+export function auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds = new Set(), { hashCache = null, externalSkillIds = null } = {}) {
   const byId = new Map();
   const invalidEntries = [];
   const seenDirs = new Set();
+  const extSkip = externalSkillIds instanceof Set ? externalSkillIds : new Set();
 
   for (const targetBase of targetDirs) {
     const resolvedArg = resolve(targetBase);
@@ -510,6 +514,7 @@ export function auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds = new
     for (const name of readdirSync(scanRoot).sort()) {
       if (name.startsWith('.')) continue;
       if (repoSkillIds.has(name)) continue;
+      if (extSkip.has(name)) continue;
 
       const entryPath = join(targetBase, name);
       const stat = safeLstat(entryPath);
@@ -593,7 +598,7 @@ export function auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds = new
 /**
  * Audit all bound local project directories for untracked skills and invalid entries.
  */
-export function auditBoundProjects(repoDir, config, { repoProjectSkills = null, hashCache = null } = {}) {
+export function auditBoundProjects(repoDir, config, { repoProjectSkills = null, hashCache = null, ledger = null } = {}) {
   const projectSkillsMap = repoProjectSkills ?? discoverRepoProjectSkillEntries(repoDir);
   const bindings = config.projects ?? {};
   const byProject = {};
@@ -614,7 +619,11 @@ export function auditBoundProjects(repoDir, config, { repoProjectSkills = null, 
     }
     const targetDirs = resolveProjectSkillTargets(localDir, config.skillTargets, config.projectSkillTargets?.[name]);
     const repoSkillIds = new Set((projectSkillsMap.get(name) ?? []).map(s => s.id));
-    const raw = auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds, { hashCache });
+    const externalSkillIds = collectExternalProjectManagedIds(ledger, name, {
+      projectDir: localDir,
+      cfgSources: config.sources,
+    });
+    const raw = auditProjectSkillsInDir(localDir, targetDirs, repoSkillIds, { hashCache, externalSkillIds });
     const ignored = raw.untrackedSkills.filter(u => isSkillIgnored(config.ignoredSkills, { id: u.id, project: name }));
     const res = {
       ...raw,
@@ -1138,16 +1147,34 @@ export function applyProjects(repoDir, config, ledger, { dryRun = false, adopt =
   for (const [name, localDir] of Object.entries(bindings)) {
     if (onlyProject && name !== onlyProject) continue;
     const prevRec = ledger.projects?.[name] ?? { skills: {}, ompExtensions: {}, files: {} };
-    const hasPrevRec = Boolean(
-      Object.keys(prevRec.skills ?? {}).length
-      || Object.keys(prevRec.ompExtensions ?? {}).length
-      || Object.keys(prevRec.files ?? {}).length
-    );
-    const project = discovered.get(name) ?? (hasPrevRec && existsSync(localDir)
-      ? { name, skills: [], ompExtensions: [], files: [] }
-      : null);
+    if (prevRec.pendingExternalPointer) {
+      actions.push({
+        project: name,
+        id: name,
+        action: 'skipped',
+        hint: `external source pointer for "${name}" is currently unreachable (local files kept untouched)`,
+      });
+      continue;
+    }
+    if (readProjectSourcePointer(repoDir, name)) {
+      actions.push({
+        project: name,
+        id: name,
+        action: 'skipped',
+        hint: `project "${name}" has migrated to an external repo (source.json)`,
+      });
+      continue;
+    }
+    const project = discovered.get(name) ?? null;
     if (!project) {
-      actions.push({ project: name, id: name, action: 'skipped', hint: `projects/${name} does not exist in repo` });
+      // Anti-wipe guard: never construct an empty project that wipes local skills when
+      // `projects/<name>` disappears from the personal repo (e.g. after `--no-pointer` detach).
+      actions.push({
+        project: name,
+        id: name,
+        action: 'skipped',
+        hint: `Bound project "${name}" is no longer in your personal repo (local files kept untouched). Run "agear join <repo-url> --project ${localDir}" if detached, or "agear project unbind ${name}" to stop tracking.`,
+      });
       continue;
     }
     if (!existsSync(localDir)) {

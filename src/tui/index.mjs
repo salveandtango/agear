@@ -512,6 +512,14 @@ export async function runTui(opts = {}) {
                 description: `Currently v${pkg.version} — check npm for a newer Agear release.`,
               },
               {
+                value: 'joined-sources',
+                label: 'Joined sources',
+                ...(Object.keys(state.cfg?.sources ?? {}).length > 0
+                  ? { badge: `${Object.keys(state.cfg.sources).length} source${Object.keys(state.cfg.sources).length === 1 ? '' : 's'}`, badgeTone: 'muted' }
+                  : {}),
+                description: 'Inspect joined external team/project repos or leave a source.',
+              },
+              {
                 value: 'back',
                 label: 'Back to dashboard',
                 mode: 'read-only',
@@ -528,6 +536,99 @@ export async function runTui(opts = {}) {
           }
           enteredFromSettings = true;
           pendingSubAction = settingsPick.value;
+          continue;
+        }
+        if (action === 'join') {
+          cachedState = null;
+          const urlPrompt = await textPrompt({
+            title: 'Join External Skills Repo',
+            subtitle: 'Enter the Git URL or local path of a shared/team or standalone project skills repo.',
+            promptLabel: 'Repo URL / path:',
+            placeholder: 'https://github.com/team/skills.git',
+            allowEmpty: false,
+            io,
+          });
+          if (urlPrompt.cancelled) {
+            if (enteredFromSettings) pendingSubAction = 'settings';
+            continue;
+          }
+          const dirPrompt = await textPrompt({
+            title: 'Optional Project Directory',
+            subtitle: 'Leave blank to join globally, or enter a local project root directory.',
+            promptLabel: 'Project dir (optional):',
+            placeholder: '(blank = global)',
+            allowEmpty: true,
+            io,
+          });
+          if (dirPrompt.cancelled) {
+            if (enteredFromSettings) pendingSubAction = 'settings';
+            continue;
+          }
+          const { runJoin } = await import('../commands/sources.mjs');
+          try {
+            const jRes = await runJoin([urlPrompt.value], {
+              project: dirPrompt.value.trim() || undefined,
+              env: opts.env,
+              checkGhAuth: opts.checkGhAuth,
+            });
+            await outputViewer({
+              title: 'Join External Repo',
+              content: jRes.text,
+              backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
+              io,
+            });
+          } catch (err) {
+            await outputViewer({
+              title: 'Join External Repo',
+              content: `Error: ${err.message}`,
+              backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
+              io,
+            });
+          }
+          if (enteredFromSettings) pendingSubAction = 'settings';
+          continue;
+        }
+        if (action === 'joined-sources') {
+          const cfgNow = loadConfig();
+          const entries = Object.values(cfgNow.sources ?? {});
+          const srcPick = await selectMenu({
+            title: `Joined sources (${entries.length})`,
+            headerLines: [
+              entries.length
+                ? `Select a source to leave, or press Esc to go back.`
+                : 'No external sources joined yet. Run `agear join <repo-url>` to join one.',
+            ],
+            items: [
+              ...entries.map(e => ({
+                value: e.id,
+                label: `${e.id}  ${e.mode === 'read-write' ? '[ext · rw]' : '[ext · ro]'}`,
+                description: `${e.scope}${e.project ? `:${e.project}` : ''} → ${e.repo}`,
+              })),
+              { value: 'join', label: 'Join external project/team repo…', description: 'Join a standalone project or team skills repo.' },
+              { value: 'back', label: 'Back', mode: 'read-only' },
+            ],
+            footerHint: '↑/↓ Move · Enter Select · Esc Back',
+            io,
+          });
+          if (srcPick.type === 'quit') return { text: '' };
+          if (srcPick.type === 'select' && srcPick.value === 'join') {
+            pendingSubAction = 'join';
+            continue;
+          }
+          if (srcPick.type === 'select' && srcPick.value !== 'back') {
+            const { runLeave } = await import('../commands/sources.mjs');
+            const lRes = runLeave([srcPick.value], { env: opts.env });
+            cachedState = null;
+            await outputViewer({
+              title: 'Left External Source',
+              content: lRes.text,
+              backLabel: 'Back to settings',
+              io,
+            });
+            pendingSubAction = 'joined-sources';
+            continue;
+          }
+          if (enteredFromSettings) pendingSubAction = 'settings';
           continue;
         }
         if (action === 'onboard') {

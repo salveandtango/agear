@@ -16,6 +16,7 @@ import { planAdoption } from '../core/adopt.mjs';
 import { planLocalDeletions } from '../core/deletions.mjs';
 import { inspectDanglingProfileSkills, loadAllEnvProfiles } from '../core/env.mjs';
 import { inspectOnboarding } from '../core/onboarding.mjs';
+import { sourceCacheDir } from '../core/sources.mjs';
 import { summarizeSkillsTokenFootprint } from '../core/skill-meta.mjs';
 import { icon, renderAsciiBrandLines, style, SYMBOLS } from '../core/ui.mjs';
 import { getKnownUpstreamUpdates } from '../core/upstream.mjs';
@@ -36,11 +37,101 @@ export function buildDashboardState(opts = {}) {
 
 function buildDashboardStateInner(opts = {}) {
   const cfg = loadConfig();
-  const initialized = checkGitInstalled(opts.env) && isGitRepo(cfg.repoPath, { env: opts.env });
+  const hasPersonalRepo = checkGitInstalled(opts.env) && isGitRepo(cfg.repoPath, { env: opts.env });
+  const extSources = Object.values(cfg.sources ?? {});
+  const consumerMode = !hasPersonalRepo && extSources.length > 0;
+  const initialized = hasPersonalRepo;
   const envOpts = { env: opts.env, secretsFile: opts.secretsFile, checkGhAuth: opts.checkGhAuth };
   const hashCache = new Map();
   const envProfiles = loadAllEnvProfiles(cfg.repoPath);
   const onboarding = inspectOnboarding(cfg, cfg.repoPath, { ...envOpts, envProfiles, repoExists: initialized });
+
+  if (consumerMode) {
+    const ledger = loadApplied();
+    const skillEntriesMap = new Map();
+    for (const srcRec of Object.values(ledger.sources ?? {})) {
+      if (srcRec?.scope === 'project') {
+        for (const key of Object.keys(srcRec.projectItems?.skills ?? {})) {
+          const idx = key.lastIndexOf(':');
+          const id = idx > 0 ? key.slice(idx + 1) : key;
+          const targetBase = idx > 0 ? key.slice(0, idx) : '';
+          if (id && !skillEntriesMap.has(id)) {
+            skillEntriesMap.set(id, { id, skillDir: targetBase ? `${targetBase}/${id}` : '' });
+          }
+        }
+      } else {
+        for (const [targetBase, targetMap] of Object.entries(srcRec?.skills ?? {})) {
+          for (const [id, rec] of Object.entries(targetMap ?? {})) {
+            if (!skillEntriesMap.has(id)) {
+              skillEntriesMap.set(id, { id, skillDir: rec?.target || `${targetBase}/${id}` });
+            }
+          }
+        }
+      }
+    }
+    const consumerSkillEntries = [...skillEntriesMap.values()].filter(e => e.skillDir);
+    const consumerTokens = summarizeSkillsTokenFootprint(consumerSkillEntries, { scope: 'global-unique' });
+    const extTotalSkills = consumerSkillEntries.length;
+    return {
+      cfg,
+      initialized: true,
+      consumerMode: true,
+      externalSources: extSources,
+      onboarding,
+      branch: 'consumer',
+      remoteName: null,
+      remoteUrl: null,
+      merging: false,
+      conflicts: [],
+      localDirty: [],
+      localUnits: [],
+      syncCounts: { ahead: 0, behind: 0, hasRemoteBranch: false },
+      skills: [],
+      hosts: activeHosts(cfg),
+      hostReports: {},
+      projectReports: [],
+      projectAudit: { byProject: {}, untrackedSkills: [], invalidEntries: [] },
+      audit: { untrackedSkills: [], invalidEntries: [], ignored: [] },
+      adoptPlan: { global: [], projects: [], conflicts: [], skipped: [], ignored: [] },
+      deletionPlan: { global: [], projects: [] },
+      upstreamUpdates: [],
+      mcpSummary: { total: 0, missingEnv: 0, conflicts: 0, pending: 0 },
+      counts: {
+        totalSkills: extTotalSkills,
+        syncedSkills: extTotalSkills,
+        pendingSkills: 0,
+        adoptableSkills: 0,
+        legacySkills: 0,
+        skillConflicts: 0,
+        hostCount: activeHosts(cfg).length,
+        hostPending: 0,
+        hostConflicts: 0,
+        boundProjects: extSources.filter(s => s.scope === 'project').length,
+        totalProjectSkills: 0,
+        projectPending: 0,
+        projectAdoptable: 0,
+        projectLocalModified: 0,
+        projectConflicts: 0,
+        projectUntrackedSkills: 0,
+        projectInvalidEntries: 0,
+        mcpServers: 0,
+        mcpMissingEnv: 0,
+        mcpConflicts: 0,
+        mcpPending: 0,
+        estimatedTokens: consumerTokens.estimated_metadata_tokens,
+        adoptNew: 0,
+        locallyDeleted: 0,
+        upstreamUpdates: 0,
+        behind: 0,
+        danglingEnvProfiles: 0,
+        joinedSources: extSources.length,
+      },
+      hasPendingSync: false,
+      hasPendingApply: false,
+      hasAdoptOrLegacy: false,
+      totalConflicts: 0,
+    };
+  }
 
   if (!initialized) {
     // Strictly zero-write local discovery reusing doctor's inventory & token estimation.
@@ -121,6 +212,7 @@ function buildDashboardStateInner(opts = {}) {
   const audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, {
     ignoredSkills: cfg.ignoredSkills,
     recordedSkills: ledger.skills,
+    externalSources: ledger.sources,
     repoSkillIds,
     hashCache,
   });
@@ -141,7 +233,7 @@ function buildDashboardStateInner(opts = {}) {
   }
 
   const projectReports = inspectProjects(cfg.repoPath, cfg, ledger, { repoProjects, hashCache });
-  const projectAudit = auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache });
+  const projectAudit = auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache, ledger });
   const totalProjectSkills = repoProjects.reduce((n, p) => n + p.skills.length, 0);
   let projectPending = 0;
   let projectAdoptable = 0;
@@ -560,6 +652,18 @@ export function renderDashboardHeader(state, version, opts = {}) {
     ];
   }
 
+  if (state.consumerMode) {
+    const n = state.externalSources?.length ?? 0;
+    const compact = Number(opts.rows) > 0 && Number(opts.rows) <= 25;
+    return [
+      ...brandLines,
+      ...(compact ? [] : ['']),
+      row('Mode', `Joined sources (${n}) · no personal repo`),
+      row('Status', `${icon.ok()} Consumer mode active`),
+      ...(updateLine ? [updateLine] : []),
+    ];
+  }
+
   const repoName = state.remoteUrl
     ? compactRemote(state.remoteUrl)
     : shortenHome(state.cfg.repoPath);
@@ -703,6 +807,14 @@ export function buildDashboardMenuItems(state) {
         safetyBadge: '[Preview first · confirms before writing]',
         description: 'Launch the 2-step setup wizard to connect a Git repo and choose AI hosts. Cancelable at any step.',
         safetyNote: 'No files are written until you finish setup.',
+      },
+      {
+        value: 'join',
+        label: 'Join a shared/team skills repo',
+        mode: 'wizard',
+        safetyBadge: '[Consumer mode · no personal repo needed]',
+        description: 'Join an external shared/team or standalone project skills repo in read-only consumer mode.',
+        safetyNote: 'No personal Git repo is created or required.',
       },
       {
         value: 'quit',

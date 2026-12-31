@@ -3,7 +3,7 @@ import { basename, join, sep } from 'node:path';
 import { getBuiltinAgearSkill, isBuiltinAgearSpec, isBuiltinSkillMeta } from '../core/builtin-skill.mjs';
 import { assertWorkspaceInitialized, loadApplied, loadConfig, resolvePathArg } from '../core/config.mjs';
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
-import { dirtyPaths } from '../core/git.mjs';
+import { dirtyPaths, isGitRepo } from '../core/git.mjs';
 import {
   assertDirectoryHasNoSecrets,
   directoryHash,
@@ -51,6 +51,7 @@ import { copyTreeDereference, safeLstat, safeRealpath } from '../hosts/common.mj
 import { detectProjectSkillRels, ensureRepoProjectSkillsDir, harvestProjects } from '../hosts/projects.mjs';
 import { runApply } from './apply.mjs';
 import { runProject } from './project.mjs';
+import { updateAllExternalSources } from './sources.mjs';
 import { runSync } from './sync.mjs';
 const DEFAULT_UPDATE_CONCURRENCY = 5;
 
@@ -588,9 +589,62 @@ export async function runAddSkill(args, opts = {}) {
 
 export async function runUpdateSkills(args, opts = {}) {
   const cfg = loadConfig();
+  const hasPersonalRepo = isGitRepo(cfg.repoPath, { env: opts.env });
+  const hasExternalSources = Object.keys(cfg.sources ?? {}).length > 0;
+  if (!hasPersonalRepo && hasExternalSources) {
+    const extRes = await updateAllExternalSources(cfg, loadApplied(), {
+      env: opts.env,
+      checkGhAuth: opts.checkGhAuth,
+      platform: opts.platform,
+      linkOps: opts.linkOps,
+    });
+    const hasErr = extRes.results.some(r => r.status === 'error');
+    const lines = [
+      `${hasErr ? icon.warn() : icon.ok()} ${style.white(`Updated ${extRes.results.length} external source(s) (consumer mode):`)}`,
+      ...extRes.results.map(r => `  ${icon.bullet()} ${style.white(r.id)}: ${r.status}${r.message ? ` — ${r.message}` : ''}`),
+      ...extRes.warnings.map(w => `  ${icon.warn()} ${style.yellow(w)}`),
+    ];
+    return {
+      text: lines.join('\n'),
+      consumer_mode: true,
+      externalSources: extRes.results,
+      tombstonesRemoved: extRes.tombstonesRemoved,
+      tombstonesDirty: extRes.tombstonesDirty,
+      warnings: extRes.warnings,
+      updated: [],
+      upToDate: [],
+      errors: extRes.results.filter(r => r.status === 'error').map(r => `${r.id}: ${r.message}`),
+      exitCode: hasErr ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK,
+    };
+  }
   assertWorkspaceInitialized(cfg.repoPath);
   const upstreams = loadUpstreams(cfg.repoPath);
   const allEntries = Object.entries(upstreams.skills);
+  if (!allEntries.length && hasExternalSources && !opts.fromSync) {
+    const extRes = await updateAllExternalSources(cfg, loadApplied(), {
+      env: opts.env,
+      checkGhAuth: opts.checkGhAuth,
+      platform: opts.platform,
+      linkOps: opts.linkOps,
+    });
+    const hasErr = extRes.results.some(r => r.status === 'error');
+    const lines = [
+      `${hasErr ? icon.warn() : icon.ok()} ${style.white(`Updated ${extRes.results.length} external source(s):`)}`,
+      ...extRes.results.map(r => `  ${icon.bullet()} ${style.white(r.id)}: ${r.status}${r.message ? ` — ${r.message}` : ''}`),
+      ...extRes.warnings.map(w => `  ${icon.warn()} ${style.yellow(w)}`),
+    ];
+    return {
+      text: lines.join('\n'),
+      externalSources: extRes.results,
+      tombstonesRemoved: extRes.tombstonesRemoved,
+      tombstonesDirty: extRes.tombstonesDirty,
+      warnings: extRes.warnings,
+      updated: [],
+      upToDate: [],
+      errors: extRes.results.filter(r => r.status === 'error').map(r => `${r.id}: ${r.message}`),
+      exitCode: hasErr ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK,
+    };
+  }
   if (!allEntries.length) {
     const width = getTerminalWidth({ columns: opts.columns });
     return {
@@ -608,10 +662,44 @@ export async function runUpdateSkills(args, opts = {}) {
     };
   }
 
+  // Allow `agear update <sourceId>` when a positional arg matches a joined external source.
+  const cfgSources = cfg.sources ?? {};
+  const matchedSourceIds = args.filter(id => Object.hasOwn(cfgSources, id));
+  const upstreamArgs = args.filter(id => !Object.hasOwn(cfgSources, id));
+  if (matchedSourceIds.length > 0 && upstreamArgs.length === 0 && !opts.check) {
+    const filteredCfg = {
+      ...cfg,
+      sources: Object.fromEntries(matchedSourceIds.map(id => [id, cfgSources[id]])),
+    };
+    const extRes = await updateAllExternalSources(filteredCfg, loadApplied(), {
+      env: opts.env,
+      checkGhAuth: opts.checkGhAuth,
+      platform: opts.platform,
+      linkOps: opts.linkOps,
+    });
+    const hasErr = extRes.results.some(r => r.status === 'error');
+    const lines = [
+      `${hasErr ? icon.warn() : icon.ok()} ${style.white(`Updated ${extRes.results.length} external source(s):`)}`,
+      ...extRes.results.map(r => `  ${icon.bullet()} ${style.white(r.id)}: ${r.status}${r.message ? ` — ${r.message}` : ''}`),
+      ...extRes.warnings.map(w => `  ${icon.warn()} ${style.yellow(w)}`),
+    ];
+    return {
+      text: lines.join('\n'),
+      externalSources: extRes.results,
+      tombstonesRemoved: extRes.tombstonesRemoved,
+      tombstonesDirty: extRes.tombstonesDirty,
+      warnings: extRes.warnings,
+      updated: [],
+      upToDate: [],
+      errors: extRes.results.filter(r => r.status === 'error').map(r => `${r.id}: ${r.message}`),
+      exitCode: hasErr ? EXIT_CODES.ACTION_REQUIRED : EXIT_CODES.OK,
+    };
+  }
+
   let selected;
-  if (args.length > 0) {
+  if (upstreamArgs.length > 0) {
     selected = [];
-    for (const id of args) {
+    for (const id of upstreamArgs) {
       if (!Object.hasOwn(upstreams.skills, id)) {
         throw new Error(`Skill "${id}" is not tracked in upstreams.json. Run \`agear upstream list\` to see tracked skills.`);
       }
@@ -958,6 +1046,34 @@ export async function runUpdateSkills(args, opts = {}) {
         code = 'UPSTREAM_UPDATE_FAILED';
       }
     }
+    // Always update joined external sources alongside upstreams.json when running bare `agear update`.
+    let extSummary = null;
+    if (!opts.check && !opts.fromSync && hasExternalSources && (args.length === 0 || matchedSourceIds.length > 0)) {
+      const targetCfg = matchedSourceIds.length > 0
+        ? { ...cfg, sources: Object.fromEntries(matchedSourceIds.map(id => [id, cfgSources[id]])) }
+        : cfg;
+      extSummary = await updateAllExternalSources(targetCfg, loadApplied(), {
+        env: opts.env,
+        checkGhAuth: opts.checkGhAuth,
+        platform: opts.platform,
+        linkOps: opts.linkOps,
+      });
+      const hasExtErr = extSummary.results.some(r => r.status === 'error');
+      lines.push(
+        '',
+        `${hasExtErr ? icon.warn() : icon.ok()} ${style.white(`External sources (${extSummary.results.length}):`)}`,
+        ...extSummary.results.map(r => `  ${icon.bullet()} ${style.white(r.id)}: ${r.status}${r.message ? ` — ${r.message}` : ''}`),
+        ...extSummary.warnings.map(w => `  ${icon.warn()} ${style.yellow(w)}`),
+      );
+      for (const r of extSummary.results) {
+        if (r.status === 'error') errors.push(`${r.id}: ${r.message}`);
+      }
+      if (hasExtErr && exitCode === EXIT_CODES.OK) {
+        exitCode = EXIT_CODES.ACTION_REQUIRED;
+        code = 'EXTERNAL_SOURCE_UNREACHABLE';
+      }
+    }
+
     return {
       text: lines.join('\n'),
       updated,
@@ -965,6 +1081,14 @@ export async function runUpdateSkills(args, opts = {}) {
       available,
       skippedModified,
       errors,
+      ...(extSummary
+        ? {
+            externalSources: extSummary.results,
+            tombstonesRemoved: extSummary.tombstonesRemoved,
+            tombstonesDirty: extSummary.tombstonesDirty,
+            warnings: extSummary.warnings,
+          }
+        : {}),
       ...(exitCode !== EXIT_CODES.OK ? { exitCode, ...(code ? { code } : {}), ...(nextActions.length ? { nextActions } : {}) } : {}),
     };
   } finally {

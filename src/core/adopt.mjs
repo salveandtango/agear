@@ -2,6 +2,12 @@ import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { isSkillIgnored, loadApplied, saveApplied } from './config.mjs';
 import { createSecretBlockError, directoryHash, IGNORED_DIR_NAMES, loadAllowSecretRules, scanMappedFilesForSecrets } from './safety.mjs';
+import {
+  collectExternalGlobalManagedIds,
+  collectExternalProjectManagedIds,
+  isPathUnderSourcesDir,
+  readProjectSourcePointer,
+} from './sources.mjs';
 import { inheritProjectUpstreamsFromLock, inheritUpstreamsFromLock } from './upstream.mjs';
 import { copyTreeDereference, safeLstat, safeRealpath } from '../hosts/common.mjs';
 import { removeEntrySync, resolveLinkOps } from '../hosts/links.mjs';
@@ -26,15 +32,19 @@ export function planAdoption(repoDir, cfg, { excludeLabels = null, ledger = null
   const plan = { global: [], projects: [], conflicts: [], skipped: [], ignored: [] };
 
   // ── Global skill targets ──
+  const externalGlobalIds = collectExternalGlobalManagedIds(applied);
   const audit = auditLocalSkills(repoDir, cfg.skillTargets ?? [], {
     recordedSkills: applied?.skills ?? null,
+    externalSources: applied?.sources ?? null,
     repoSkillIds,
     hashCache,
   });
   const byId = new Map();
   for (const u of audit.untrackedSkills) {
+    if (externalGlobalIds.has(u.id)) continue;
     const resolvedPath = safeRealpath(u.path);
     if (!resolvedPath) continue;
+    if (isPathUnderSourcesDir(resolvedPath)) continue;
     if (!byId.has(u.id)) byId.set(u.id, []);
     byId.get(u.id).push({ ...u, resolvedPath, treeHash: directoryHash(resolvedPath, { cache: hashCache }) });
   }
@@ -78,10 +88,17 @@ export function planAdoption(repoDir, cfg, { excludeLabels = null, ledger = null
   const projectSkillsMap = repoProjectSkills ?? discoverRepoProjectSkillEntries(repoDir);
   for (const [name, localDir] of Object.entries(cfg.projects ?? {})) {
     if (!existsSync(localDir) || !safeLstat(localDir)) continue;
+    if (readProjectSourcePointer(repoDir, name)) continue;
     const targetDirs = resolveProjectSkillTargets(localDir, cfg.skillTargets, cfg.projectSkillTargets?.[name]);
     const repoIds = new Set((projectSkillsMap.get(name) ?? []).map(s => s.id));
-    const res = auditProjectSkillsInDir(localDir, targetDirs, repoIds, { hashCache });
+    const extProjIds = collectExternalProjectManagedIds(applied, name, {
+      projectDir: localDir,
+      cfgSources: cfg.sources,
+    });
+    const res = auditProjectSkillsInDir(localDir, targetDirs, repoIds, { hashCache, externalSkillIds: extProjIds });
     for (const u of res.untrackedSkills) {
+      if (extProjIds.has(u.id)) continue;
+      if (u.resolvedPath && isPathUnderSourcesDir(u.resolvedPath)) continue;
       if (excludeLabels?.has(`project/${name}/${u.id}`)) continue;
       const paths = u.sources.map(s => s.path);
       if (isSkillIgnored(ignoredList, { id: u.id, project: name })) {

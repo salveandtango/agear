@@ -140,6 +140,9 @@ Full guides: [For Humans & AI Agents](https://agear.cc/docs) · [中文文档](h
 | `agear list [skills\|extensions\|projects] [query]` | List or filter managed items (also `agear search` / `agear find`) |
 | `agear remove [skill\|extension\|project\|env] <id> [--keep-local]` | Remove an item from the repo, upstreams, hosts, or `secrets.env`; `--keep-local` keeps standalone local skill folders and adds them to `ignoredSkills` (alias: `agear rm`) |
 | `agear eject [--restore-copies] [--dry-run] [-j]` | Restore all managed skill links/junctions to standalone local folders and clear local state (preserves sync repo; alias: `agear unlink`) |
+| `agear join <repo-url> [--project [dir]] [--read-write] [-b <branch>] [-j]` | Join a shared/team or standalone project skills repo without requiring `agear init` (read-only consumer mode by default) |
+| `agear leave <source-id\|repo\|project> [-j]` | Leave a joined external source, removing only unmodified managed projections and `.git/info/exclude` entries |
+| `agear project detach <project> <repo-url> [--read-only] [--no-pointer] [-b <branch>] [--dry-run] [-j]` | Detach an embedded project into its own standalone Git repo (pushes external repo first, writes `source.json` migration pointer) |
 | `agear import skills\|extension ...` | Advanced: copy local skills or host extensions into the repo |
 | `agear project [list\|add\|bind\|targets\|import\|move\|rename\|unbind\|remove]` | Manage bound projects, per-project skill directories, and lossless skill moves between global and projects |
 | `agear mcp [list\|add\|remove\|apply\|import --dry-run]` | Manage canonical `mcp/<id>.json` templates and project into Claude Code, Cursor, and OpenCode |

@@ -1,9 +1,10 @@
 import { existsSync, readdirSync, readlinkSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { appliedFile, configFile, loadApplied, loadConfig, skillsTargetDir } from '../core/config.mjs';
+import { appliedFile, configFile, loadApplied, loadConfig, saveConfig, skillsTargetDir } from '../core/config.mjs';
 import { EXIT_CODES, jsonEnvelope } from '../core/errors.mjs';
 import { isValidId } from '../core/safety.mjs';
 import { secretsEnvFile } from '../core/secret-store.mjs';
+import { removeDirWithRetry, removeGitInfoExclude, sourceCacheDir } from '../core/sources.mjs';
 import { callout, formatActionTag, icon, style } from '../core/ui.mjs';
 import { safeLstat, safeRealpath } from '../hosts/common.mjs';
 import {
@@ -393,10 +394,75 @@ export function runEject(opts = {}) {
   const repoSkillsDir = join(repoPath, 'skills');
   const repoSkillsReal = safeRealpath(repoSkillsDir);
 
-  // Phases A & B: pre-resolve every global and project link before writing anything.
+  // Phases A & B: pre-resolve every global, project, and external source link before writing anything.
+  const sourceActions = [];
+  const excludeCleanupDirs = [];
+  for (const [sourceId, srcRec] of Object.entries(ledger.sources ?? {})) {
+    const srcCfg = cfg.sources?.[sourceId];
+    const cacheDir = sourceCacheDir(sourceId);
+    const cacheReal = safeRealpath(cacheDir);
+    if (srcRec?.scope === 'project') {
+      const localDir = srcCfg?.projectDir ?? srcRec?.projectDir ?? null;
+      if (localDir && existsSync(localDir)) {
+        excludeCleanupDirs.push(localDir);
+      }
+      for (const [key, rec] of Object.entries(srcRec.projectItems?.skills ?? {})) {
+        const parsed = splitProjectSkillLedgerKey(key);
+        if (!parsed) continue;
+        const destPath = join(parsed.targetBase, parsed.id);
+        if (!safeLstat(destPath)) continue;
+        sourceActions.push({
+          scope: 'source',
+          source: sourceId,
+          id: parsed.id,
+          targetDir: parsed.targetBase,
+          path: destPath,
+          action: 'keep-copy',
+          hint: 'external project skill kept as independent local directory',
+        });
+      }
+    } else {
+      for (const [targetBase, targetMap] of Object.entries(srcRec?.skills ?? {})) {
+        for (const [id, rec] of Object.entries(targetMap ?? {})) {
+          const linkPath = join(targetBase, id);
+          const stat = safeLstat(linkPath);
+          if (!stat) continue;
+          if (stat.isSymbolicLink()) {
+            const rawTarget = safeReadlink(linkPath);
+            const resolvedLink = safeRealpath(linkPath);
+            if (isLinkPointingInto(linkPath, rawTarget, resolvedLink, [cacheDir, cacheReal, rec?.target].filter(Boolean), ops.platform)) {
+              const sourcePath = findExistingDir([resolvedLink, rec?.target ? (safeRealpath(rec.target) ?? rec.target) : null]);
+              if (sourcePath) {
+                sourceActions.push({
+                  scope: 'source',
+                  source: sourceId,
+                  id,
+                  targetDir: targetBase,
+                  path: linkPath,
+                  sourcePath,
+                  action: 'restore-copy',
+                });
+              }
+            }
+          } else if (stat.isDirectory()) {
+            sourceActions.push({
+              scope: 'source',
+              source: sourceId,
+              id,
+              targetDir: targetBase,
+              path: linkPath,
+              action: 'keep-copy',
+              hint: 'external skill kept as independent local directory',
+            });
+          }
+        }
+      }
+    }
+  }
   const actions = [
     ...planGlobalActions(cfg, ledger, repoSkillsDir, repoSkillsReal, ops.platform),
     ...planProjectActions(cfg, ledger, repoPath, ops.platform),
+    ...sourceActions,
   ];
 
   // Phase C: restore all managed links/junctions to independent directories before clearing state.
@@ -409,8 +475,23 @@ export function runEject(opts = {}) {
   }
 
   // Phase D: clear local projection state ledger (never delete repoPath, configFile, or secrets.env).
-  if (!dryRun && hasAppliedFile) {
-    rmSync(appliedPath, { force: true });
+  if (!dryRun) {
+    for (const localDir of excludeCleanupDirs) {
+      removeGitInfoExclude(localDir, { env: opts.env });
+    }
+    const sourceIdsToClear = new Set([
+      ...Object.keys(cfg.sources ?? {}),
+      ...Object.keys(ledger.sources ?? {}),
+    ]);
+    for (const sourceId of sourceIdsToClear) {
+      removeDirWithRetry(sourceCacheDir(sourceId));
+    }
+    if (Object.keys(cfg.sources ?? {}).length > 0) {
+      saveConfig({ ...cfg, sources: {} });
+    }
+    if (hasAppliedFile) {
+      rmSync(appliedPath, { force: true });
+    }
   }
 
   const restored = actions.filter(a => a.action === 'restore-copy');
