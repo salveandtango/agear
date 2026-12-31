@@ -29,10 +29,11 @@ import {
   planEnvProfileRemoval,
 } from '../core/env.mjs';
 import { formatSecretFindings, loadAllowSecretRules, scanMappedFilesForSecrets } from '../core/safety.mjs';
-import { formatInlineOrBulletList, icon } from '../core/ui.mjs';
+import { callout, formatInlineOrBulletList, icon, truncateVisible } from '../core/ui.mjs';
 import { checkForStartupUpdate, getCachedUpdate, readUpdateCheckCache, shouldSkipUpdateCheck } from '../core/update-check.mjs';
 import { auditLocalSkills } from '../hosts/skills.mjs';
 import { runSkillBrowser } from './browser.mjs';
+import { buildAiConflictAction, buildAiSecretAction } from './ai-assist.mjs';
 import { runConflictResolver } from './conflict-flow.mjs';
 import {
   buildDashboardMenuItems,
@@ -217,6 +218,172 @@ export async function runSecretRecoveryLoop({
   }
 }
 
+/**
+ * Paren-depth-aware splitter for Doctor check detail strings so e.g.
+ * `(offline check, --no-fetch)` is never split mid-parenthesis.
+ */
+export function splitDoctorDetailItems(detail) {
+  const raw = String(detail ?? '').trim();
+  if (!raw) return [];
+  const parts = [];
+  let current = '';
+  let depth = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    if (depth === 0 && (ch === ';' || ch === ',')) {
+      const trimmed = current.trim();
+      if (trimmed) parts.push(trimmed);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  const tail = current.trim();
+  if (tail) parts.push(tail);
+  return parts.length > 1 ? parts : [];
+}
+
+function doctorStatusGlyph(status) {
+  if (status === 'pass' || status === 'ok') return { text: '✓', tone: 'ok' };
+  if (status === 'fail' || status === 'err') return { text: '×', tone: 'err' };
+  if (status === 'warn') return { text: '!', tone: 'warn' };
+  return { text: '•', tone: 'muted' };
+}
+
+/**
+ * Interactive vertical Doctor summary view (FIX 2 / P1-3).
+ * Uses paren-aware splitting and structured fields from runDoctorAsync for
+ * Context token footprint and Duplicate skills vertical sub-lists.
+ */
+export async function runInteractiveDoctor({
+  io,
+  envOpts = {},
+  noFetch = true,
+  backLabel = 'Back to dashboard',
+} = {}) {
+  const doc = await runDoctorAsync({ noFetch, noExitCode: true, columns: Math.max(40, (io?.columns || 80) - 4), ...envOpts });
+  const checks = Array.isArray(doc?.checks) ? doc.checks : [];
+
+  while (true) {
+    const summaryText = `Pass: ${doc.summary?.pass ?? 0} · Warn: ${doc.summary?.warn ?? 0} · Fail: ${doc.summary?.fail ?? 0}`;
+    const items = checks.map((chk, idx) => {
+      const glyph = doctorStatusGlyph(chk.status);
+      const subItems = splitDoctorDetailItems(chk.detail);
+      const badgeText = subItems.length > 1
+        ? `${subItems.length} items ›`
+        : truncateVisible(String(chk.detail || ''), 48);
+      return {
+        value: `chk:${idx}`,
+        label: `${glyph.text} ${chk.title}`,
+        badge: badgeText,
+        badgeTone: glyph.tone,
+        description: subItems.length > 1
+          ? `Press Enter to view all ${subItems.length} items vertically.`
+          : (chk.detail || chk.title),
+        ...(chk.fix ? { safetyNote: `Fix: ${chk.fix}` } : {}),
+        subItems,
+        check: chk,
+      };
+    });
+
+    // Structured sub-view: Duplicate skills (when present)
+    const dupGroups = [
+      ...(Array.isArray(doc.duplicateWorkspaceSkills) ? doc.duplicateWorkspaceSkills : []),
+      ...(Array.isArray(doc.shadowedGlobalSkills) ? doc.shadowedGlobalSkills : []),
+    ];
+    if (dupGroups.length > 0) {
+      const dupRows = dupGroups.map(g => {
+        if (typeof g === 'string') return g;
+        const id = g.id || g.skill || 'skill';
+        const where = Array.isArray(g.paths) ? g.paths.join(' · ') : (g.locations || g.project || '');
+        return where ? `${id} — ${where}` : id;
+      });
+      items.push({
+        value: 'dups',
+        label: '! Duplicate skills',
+        badge: `${dupRows.length} group${dupRows.length === 1 ? '' : 's'} ›`,
+        badgeTone: 'warn',
+        description: `Press Enter to view all ${dupRows.length} duplicate group(s) vertically.`,
+        subItems: dupRows,
+        check: { title: 'Duplicate skills', status: 'warn', detail: `${dupRows.length} duplicate group(s)` },
+      });
+    }
+
+    // Structured sub-view: Context token footprint
+    const tokenEst = doc.skillsTokenEstimate ?? null;
+    const totalTokens = tokenEst?.estimated_metadata_tokens ?? null;
+    const topHeavy = Array.isArray(tokenEst?.top_heavy_skills) ? tokenEst.top_heavy_skills : [];
+    if (totalTokens !== null) {
+      const tokenRows = topHeavy.length > 0
+        ? topHeavy.map(s => `${s.id} — ~${s.estimated_tokens}t`)
+        : [`Total estimated metadata footprint: ~${totalTokens} tokens / session`];
+      items.push({
+        value: 'tokens',
+        label: '• Context token footprint',
+        badge: `~${totalTokens}t ›`,
+        badgeTone: 'muted',
+        description: `Press Enter to view per-skill token estimates vertically.`,
+        subItems: tokenRows,
+        check: { title: 'Context token footprint', status: 'info', detail: `~${totalTokens} tokens / session` },
+      });
+    }
+
+    items.push({
+      value: 'back',
+      label: backLabel,
+      mode: 'read-only',
+      description: 'Return without modifying anything.',
+    });
+
+    const pick = await selectMenu({
+      headerLines: [
+        `  ${icon.info()} ${t.heading(noFetch ? 'Diagnostics (doctor · read-only)' : 'Diagnostics (doctor · full check)')}`,
+        `  ${t.muted(summaryText)}`,
+      ],
+      items,
+      footerHint: '↑/↓ Move · Enter Inspect · Esc Back',
+      io,
+    });
+    if (pick.type === 'quit') return { quit: true };
+    if (pick.type === 'cancel' || pick.type !== 'select' || pick.value === 'back') {
+      return { quit: false };
+    }
+
+    const selected = pick.item;
+    if (!selected?.check) continue;
+    const chk = selected.check;
+    const detailRows = selected.subItems?.length > 1
+      ? selected.subItems
+      : [String(chk.detail || '(no details)')];
+
+    const subPick = await selectMenu({
+      headerLines: [
+        `  ${icon.info()} ${t.heading(chk.title)}`,
+        `  ${t.muted(`Status: ${chk.status}`)}`,
+        ...(chk.fix ? [`  ${t.warn(`Fix: ${chk.fix}`)}`] : []),
+      ],
+      items: [
+        ...detailRows.map((row, idx) => ({
+          value: `row:${idx}`,
+          label: row,
+          mode: 'read-only',
+          description: row,
+        })),
+        {
+          value: 'back',
+          label: 'Back to Doctor summary',
+          mode: 'read-only',
+        },
+      ],
+      footerHint: '↑/↓ Move · Enter/Esc Back to Doctor summary',
+      io,
+    });
+    if (subPick.type === 'quit') return { quit: true };
+  }
+}
+
 const DASHBOARD_HELP_LINES = [
   `${t.heading('↑ / ↓')}      Move selection`,
   `${t.heading('Enter')}      Open selected screen or action`,
@@ -250,6 +417,8 @@ export async function runTui(opts = {}) {
   let pendingEnvQuery = '';
   let cachedState = null;
   let startupUpdate = null;
+  let enteredFromSettings = false;
+  let enteredAddFromBrowse = false;
   const updateEnv = opts.env ?? process.env;
   const updateCurrentVersion = opts.updateCheck?.currentVersion ?? pkg.version;
   try {
@@ -268,11 +437,11 @@ export async function runTui(opts = {}) {
         });
       }
       let action;
-      const enteredFromSettings = false;
       if (pendingSubAction) {
         action = pendingSubAction;
         pendingSubAction = null;
       } else {
+        enteredFromSettings = false;
         const skipUpdate = opts.updateCheck?.skip
           || (startupUpdate
             ? startupUpdate.skipped
@@ -289,7 +458,7 @@ export async function runTui(opts = {}) {
             readUpdateCheckCache({ cacheFile: opts.updateCheck?.cacheFile, env: updateEnv }),
             updateCurrentVersion,
           );
-        const headerLines = renderDashboardHeader(state, pkg.version, { columns: io.columns, updateInfo });
+        const headerLines = renderDashboardHeader(state, pkg.version, { columns: io.columns, rows: io.rows, updateInfo });
         const items = buildDashboardMenuItems(state);
         const pick = await selectMenu({
           headerLines,
@@ -311,6 +480,56 @@ export async function runTui(opts = {}) {
       }
 
       try {
+        if (action === 'settings') {
+          const unenabledCount = state.onboarding?.unenabledTargets?.length ?? 0;
+          const settingsPick = await selectMenu({
+            headerLines: [
+              `  ${t.heading('Settings')}`,
+              `  ${t.muted('Configure AI tools, repository connection, shell completion, and updates.')}`,
+            ],
+            items: [
+              {
+                value: 'ai-tools',
+                label: 'AI tools',
+                ...(unenabledCount
+                  ? { badge: `${unenabledCount} unenabled`, badgeTone: 'warn' }
+                  : { badge: `${state.counts.hostCount} host${state.counts.hostCount === 1 ? '' : 's'}`, badgeTone: 'muted' }),
+                description: 'Toggle which AI hosts agear projects skills and extensions to.',
+              },
+              {
+                value: 'onboard',
+                label: 'Repo setup',
+                description: 'Re-run the 2-step wizard to update your Git repository connection or AI tools.',
+              },
+              {
+                value: 'completion',
+                label: 'Shell completion',
+                description: 'Check or install fast Tab completion for zsh, bash, fish, or PowerShell.',
+              },
+              {
+                value: 'self-update',
+                label: 'Check for updates',
+                description: `Currently v${pkg.version} — check npm for a newer Agear release.`,
+              },
+              {
+                value: 'back',
+                label: 'Back to dashboard',
+                mode: 'read-only',
+                description: 'Return to Home.',
+              },
+            ],
+            footerHint: '↑/↓ Move · Enter Select · Esc Back to dashboard',
+            io,
+          });
+          if (settingsPick.type === 'quit') return { text: '' };
+          if (settingsPick.type !== 'select' || settingsPick.value === 'back') {
+            enteredFromSettings = false;
+            continue;
+          }
+          enteredFromSettings = true;
+          pendingSubAction = settingsPick.value;
+          continue;
+        }
         if (action === 'onboard') {
           cachedState = null;
           await runOnboardWizard({ ...opts, io, sharedIO: true });
@@ -340,11 +559,15 @@ export async function runTui(opts = {}) {
 
         if (action === 'conflicts') {
           cachedState = null;
+          const extraConflictActions = opts.extraConflictActions ?? buildAiConflictAction({
+            env: opts.env ?? process.env,
+            preferredCli: state.cfg?.aiAssist?.preferredCli ?? null,
+          });
           const flow = await runConflictResolver({
             io,
             envOpts,
             syncDeps: opts.syncDeps,
-            extraConflictActions: opts.extraConflictActions,
+            extraConflictActions,
             backLabel: 'Back to dashboard',
           });
           if (flow.action === 'quit') return { text: '' };
@@ -397,19 +620,59 @@ export async function runTui(opts = {}) {
             if (v.action === 'quit') return { text: '' };
             continue;
           }
-          const ok = await confirmAction({
-            title: plan.title,
-            willDo: plan.willDo,
-            willNotTouch: [
-              'Local secrets in secrets.env (never committed to Git)',
-              'Unmanaged conflicting local files (protected, never overwritten)',
-            ],
-            notices: plan.notices,
-            previewText: plan.previewText,
-            confirmLabel: plan.confirmLabel,
-            cancelLabel: plan.cancelLabel,
-            io,
-          });
+          let ok = false;
+          while (true) {
+            const syncPick = await selectMenu({
+              headerLines: [
+                `  ${icon.info()} ${t.heading(plan.title)}`,
+                ...plan.willDo.map(l => `    ${icon.bullet()} ${l}`),
+                ...(plan.notices?.length ? ['', ...plan.notices.map(n => `    ${icon.warn()} ${t.warn(n)}`)] : []),
+                ...(plan.previewText
+                  ? ['', ...callout('Preview', plan.previewText.split(/\r?\n/u).slice(0, 10), 'info').split('\n').map(l => `  ${l}`)]
+                  : []),
+              ],
+              items: [
+                {
+                  value: 'sync',
+                  label: `[y] ${plan.confirmLabel}`,
+                  recommended: true,
+                  description: 'Proceed with this sync.',
+                },
+                {
+                  value: 'diff',
+                  label: '[d] View full diff',
+                  mode: 'read-only',
+                  description: 'Inspect pending workspace & bound-project diffs before syncing.',
+                },
+                {
+                  value: 'cancel',
+                  label: `[n] ${plan.cancelLabel}`,
+                  description: 'Leave everything unchanged and return to dashboard.',
+                },
+              ],
+              footerHint: 'y Sync · d Full diff · n/Esc Cancel',
+              hotkeys: { y: 'sync', d: 'diff', n: 'cancel' },
+              io,
+            });
+            if (syncPick.type === 'quit') return { text: '' };
+            if (syncPick.type !== 'select' || syncPick.value === 'cancel') {
+              ok = false;
+              break;
+            }
+            if (syncPick.value === 'diff') {
+              const diffRes = runDiff([]);
+              const v = await outputViewer({
+                title: 'Pending Diffs (Workspace & Bound Projects)',
+                content: diffRes.text,
+                backLabel: 'Back to sync preview',
+                io,
+              });
+              if (v.action === 'quit') return { text: '' };
+              continue;
+            }
+            ok = true;
+            break;
+          }
           if (ok) {
             cachedState = null;
             const isReadOnlySync = state.cfg?.syncMode === 'read-only' || Boolean(opts.syncDeps?.pullOnly);
@@ -437,12 +700,16 @@ export async function runTui(opts = {}) {
                 const isSecretBlock = syncErr?.code === 'SECRET_DETECTED' || syncErr?.exitCode === 3;
                 const findings = Array.isArray(syncErr?.details?.findings) ? syncErr.details.findings : [];
                 if (isSecretBlock && findings.length > 0 && !isReadOnlySync) {
+                  const extraSecretActions = opts.extraSecretActions ?? buildAiSecretAction({
+                    env: opts.env ?? process.env,
+                    preferredCli: state.cfg?.aiAssist?.preferredCli ?? null,
+                  });
                   const rec = await runSecretRecoveryLoop({
                     io,
                     repoPath: loadConfig().repoPath,
                     findings,
                     envOpts,
-                    extraSecretActions: opts.extraSecretActions,
+                    extraSecretActions,
                   });
                   if (rec.quit) return { text: '' };
                   if (rec.resolved) continue;
@@ -454,11 +721,15 @@ export async function runTui(opts = {}) {
             }
             if (!res) continue;
             if (res.status === 'conflicts' && !isReadOnlySync && collectConflicts(loadConfig(), loadApplied()).length > 0) {
+              const extraConflictActions = opts.extraConflictActions ?? buildAiConflictAction({
+                env: opts.env ?? process.env,
+                preferredCli: state.cfg?.aiAssist?.preferredCli ?? null,
+              });
               const flow = await runConflictResolver({
                 io,
                 envOpts,
                 syncDeps: opts.syncDeps,
-                extraConflictActions: opts.extraConflictActions,
+                extraConflictActions,
                 backLabel: 'Back to dashboard',
               });
               if (flow.action === 'quit') return { text: '' };
@@ -520,6 +791,10 @@ export async function runTui(opts = {}) {
             onMutated: () => { cachedState = null; },
           });
           if (res.quit) return { text: '' };
+          if (res.navigateTo === 'add') {
+            enteredAddFromBrowse = true;
+            pendingSubAction = 'add';
+          }
           continue;
         }
 
@@ -574,13 +849,18 @@ export async function runTui(opts = {}) {
           cachedState = null;
           const specPrompt = await textPrompt({
             title: 'Add Skill or Project',
-            subtitle: 'Paste a GitHub repo/folder URL, `npx skills add ...`, a local skill or project path, or `agear`.',
             promptLabel: 'URL, command, or path:',
-            placeholder: 'e.g. owner/repo, https://github.com/o/r/tree/main/skills/x, or ~/my-app',
+            placeholder: 'owner/repo or ~/my-app',
             allowEmpty: false,
             io,
           });
-          if (specPrompt.cancelled) continue;
+          if (specPrompt.cancelled) {
+            if (enteredAddFromBrowse) {
+              enteredAddFromBrowse = false;
+              pendingSubAction = 'browse';
+            }
+            continue;
+          }
           const rawInput = specPrompt.value.trim();
           const isBuiltin = rawInput === 'agear' || rawInput === 'builtin:agear';
           const ok = await confirmAction({
@@ -605,6 +885,10 @@ export async function runTui(opts = {}) {
             const res = await runAddSkill([rawInput], { columns: viewerCols, ...envOpts });
             const v = await outputViewer({ title: 'Added', content: res.text, tone: 'ok', io });
             if (v.action === 'quit') return { text: '' };
+          }
+          if (enteredAddFromBrowse) {
+            enteredAddFromBrowse = false;
+            pendingSubAction = 'browse';
           }
           continue;
         }
@@ -867,10 +1151,17 @@ export async function runTui(opts = {}) {
                 hosts: derived.hosts,
               });
               const applied = await runApply({ columns: viewerCols, ...envOpts });
-              const v = await outputViewer({ title: 'AI Tools Updated', content: applied.text, tone: 'ok', io });
+              const v = await outputViewer({
+                title: 'AI Tools Updated',
+                content: applied.text,
+                tone: 'ok',
+                backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
+                io,
+              });
               if (v.action === 'quit') return { text: '' };
             }
           }
+          if (enteredFromSettings) pendingSubAction = 'settings';
           continue;
         }
 
@@ -888,25 +1179,23 @@ export async function runTui(opts = {}) {
               t.muted('Tip: run `agear completion <shell>` to inspect the generated script.'),
             ].join('\n'),
             tone: 'info',
-            backLabel: 'Back to dashboard',
+            backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
             io,
           });
           if (v.action === 'quit') return { text: '' };
+          if (enteredFromSettings) pendingSubAction = 'settings';
           continue;
         }
 
         if (action === 'doctor') {
           if (!state.initialized) {
-            const doc = await runDoctorAsync({ noFetch: true, noExitCode: true, columns: viewerCols, ...envOpts });
-            const tone = doc.summary.fail > 0 ? 'err' : doc.summary.warn > 0 ? 'warn' : 'ok';
-            const v = await outputViewer({
-              title: 'Read-Only Diagnostics (doctor)',
-              content: doc.text,
-              tone,
-              backLabel: 'Back to First-Run Home',
+            const dr = await runInteractiveDoctor({
               io,
+              envOpts,
+              noFetch: true,
+              backLabel: 'Back to First-Run Home',
             });
-            if (v.action === 'quit') return { text: '' };
+            if (dr.quit) return { text: '' };
             continue;
           }
           const modePick = await selectMenu({
@@ -931,7 +1220,7 @@ export async function runTui(opts = {}) {
                 value: 'back',
                 label: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
                 mode: 'read-only',
-                description: enteredFromSettings ? 'Return to Settings & Tools.' : 'Return to dashboard.',
+                description: enteredFromSettings ? 'Return to Settings.' : 'Return to dashboard.',
               },
             ],
             footerHint: '↑/↓ Move · Enter Run · Esc Back',
@@ -947,16 +1236,13 @@ export async function runTui(opts = {}) {
             cachedState = null;
             io.render(`  ${t.heading('Running Full Health Check')}\n\n  ${t.muted('Probing Git remote reachability and local environment...')}`);
           }
-          const doc = await runDoctorAsync({ noFetch: modePick.value === 'offline', noExitCode: true, columns: viewerCols, ...envOpts });
-          const tone = doc.summary.fail > 0 ? 'err' : doc.summary.warn > 0 ? 'warn' : 'ok';
-          const v = await outputViewer({
-            title: 'agear doctor',
-            content: doc.text,
-            tone,
-            backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
+          const dr = await runInteractiveDoctor({
             io,
+            envOpts,
+            noFetch: modePick.value === 'offline',
+            backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
           });
-          if (v.action === 'quit') return { text: '' };
+          if (dr.quit) return { text: '' };
           if (enteredFromSettings) pendingSubAction = 'settings';
           continue;
         }
@@ -1306,11 +1592,23 @@ export async function runTui(opts = {}) {
             });
             if (okUp) {
               const upgraded = await runSelfUpdate({ ...opts.selfUpdateDeps, ...envOpts });
-              const v = await outputViewer({ title: 'agear Upgraded', content: upgraded.text, tone: 'ok', io });
+              const v = await outputViewer({
+                title: 'agear Upgraded',
+                content: upgraded.text,
+                tone: 'ok',
+                backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
+                io,
+              });
               if (v.action === 'quit') return { text: '' };
             }
           } else {
-            const v = await outputViewer({ title: 'agear Self-Update Check', content: chk.text, tone: 'ok', io });
+            const v = await outputViewer({
+              title: 'agear Self-Update Check',
+              content: chk.text,
+              tone: 'ok',
+              backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
+              io,
+            });
             if (v.action === 'quit') return { text: '' };
           }
           if (enteredFromSettings) pendingSubAction = 'settings';

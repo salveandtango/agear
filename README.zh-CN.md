@@ -90,8 +90,11 @@ agear sync                    # 纳入、确认、同步并应用
 | `u` | 取消全部标记 |
 | `PageUp` / `PageDown` | 滚动较长的输出查看器 |
 | `1` / `2` / `3` / `e` | 交互式冲突解决器内：保留本地（`1`）、采用远端（`2`）、预览并保留两边（`3`），或用 `$VISUAL` / `$EDITOR` 手动编辑（`e`） |
+| `a` | 冲突或密钥拦截界面：调用本机 AI CLI 协助合并冲突或重构密钥（先显式确认，详见下文）；Skills 装备库默认态为添加技能，进入 `Space` 多选态后为全选 |
 
 每个界面底部都会显示当前可用的按键提示。在单页同步预览中，`Enter` 执行同步，`Esc` 取消；在交互式冲突解决器中，`Esc` 返回且不暂存或提交，`Abort` 确认框默认选中安全的 `Cancel`。
+
+**v0.3.0 新版 TUI。** 机器尚未初始化时，面板首屏是零写盘体检（运行 `doctor` 但不触碰磁盘），随后进入紧凑的 `80×24` 主页。Skills 装备库新增单键操作：`a` 添加技能（`Space` 多选态下为全选）、`e` 用 `$EDITOR` 编辑、`o` 打开、`m` 在全局与项目间移动（`u` 取消全部标记）。新增 MCP 看板与 Settings 界面，无需离开 TUI 即可管理 `mcp/*.json` 模板与本机配置（含 `preferredCli`）。
 
 ## 工作原理
 
@@ -109,6 +112,11 @@ agear sync                    # 纳入、确认、同步并应用
 - **冲突文件列表 → 逐 hunk 对比解决**：选中冲突文件后，可逐块对比 `│ Local` 与 `│ Remote`：按 `[1]` 保留本地、`[2]` 采用远端（GitHub）、`[3]` 保留两边（先展示合并预览，检测到同键不同值或 JSON 语法风险时会告警），或按 `[e]` 调用 `$VISUAL` / `$EDITOR` 手动编辑（保存退出后立即校验，拦截残留冲突标记与明文密钥）。该文件的所有 hunk 解决后，会自动暂存并返回文件列表。
 - **单步完成与安全默认值**：全部冲突解决后，可先查看 `Preview merged diff`，再一步执行 `Commit merge & push`（纯本地投影冲突对应 `Apply projections`，无远端或传入 `--no-push` 时对应 `Commit merge (local only)`）。删改冲突只提供两个选项（不提供 `Keep both`），`Esc` 返回且不提交，`Abort` 确认框默认选中安全的 `Cancel`。
 - **保持 Agent 与非交互契约不变**：传入 `-j` / `--json`、处于非 TTY 环境、带有 `--dry-run` / `--abort`，或显式指定 `<id>`（`agear resolve <id> ...`）时，不会进入交互界面，原有的 Agent JSON 协议与命令行行为保持不变。
+- **本机 AI CLI 协助（`[a]`）**：在冲突列表或被拦截密钥界面按 `[a]`，调用本机 AI CLI（Claude、Codex、Gemini、OpenCode 或 Pi——用 `agear config set preferredCli` 选择）合并冲突文件或重构密钥。始终先显式确认，结果须通过三道确定性校验才会被 Agear 接受：零残留冲突标记、合法 `SKILL.md` frontmatter（技能文件）、零密钥命中。
+
+### 零出境密钥重构（v0.3.0）
+
+当 `agear sync` 拦截明文密钥（`SECRET_DETECTED`，退出码 `3`）时，TUI 提供 `[a]` 用本机 AI CLI 重构，**真实值绝不离开本机**：Node 在本地内存中把每个密钥替换为 `<SECRET_PLACEHOLDER_N>` 占位符，只把脱敏片段发给 CLI，让其把硬编码密钥改写为环境变量引用；真实值只写入本机 `0600` 的 `~/.config/agear/secrets.env` 与 `env-profiles.json`，绝不会写回同步仓库的技能文件。PEM 私钥会被拦截并转手动处理，不发给 CLI。
 
 ### Windows 链接投影
 
@@ -139,7 +147,7 @@ agear sync                    # 纳入、确认、同步并应用
 | `agear upstream [list\|import-lock\|pin\|remove]` | 查看或管理已追踪的上游来源 |
 | `agear env [list\|add\|check\|setup\|set\|unset\|remove]` | 声明、检查并存储本机密钥变量 |
 | `agear run -p <profile> -- <cmd>` | 按 profile 注入环境变量后执行命令 |
-| `agear config [list\|get\|set]` | 配置工具目标、宿主、远端、`syncMode` 与忽略技能 |
+| `agear config [list\|get\|set]` | 配置工具目标、宿主、远端、`syncMode`、忽略技能与 `preferredCli`（`agear config set preferredCli <claude\|codex\|gemini\|opencode\|pi\|auto>`） |
 | `agear path` | 输出同步工作区目录路径 |
 | `agear completion <bash\|zsh\|fish\|powershell>` | 生成动态 Shell Tab 补全脚本 |
 | `agear doctor [--no-fetch]` | 诊断 Node.js、Git/`gh`、目标目录、绑定项目与凭证 |

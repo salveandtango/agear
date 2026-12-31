@@ -187,11 +187,9 @@ test('Unified confirmation defaults to Confirm (Esc cancels, Enter confirms), an
   writeFileSync(join(repo, 'skills', 'beta-docs', 'SKILL.md'), '---\nname: beta-docs\ndescription: Docs helper\n---\n# Beta\n');
   await runCli(['sync']);
 
-  // 1. Test Esc cancellation on remove inside browser:
-  // Clean initialized 4-category dashboard: Sync(0), Update(1), Diff(2), Skills(3)
-  // Inside skill actions: Edit(0), Open(1), Move(2), Diff(3), Remove(4)
+  // Compact Home: Sync(0), Update from GitHub(1), Skills(2)
   const cancelIO = createScriptedTuiIO([
-    'down', 'down', 'down', 'enter',         // open Skills (Browse)
+    'down', 'down', 'enter',                 // open Skills (Browse)
     '/', ...'beta'.split(''), 'enter',       // live search "beta" -> Enter focuses filtered list (beta-docs)
     'enter',                                 // open detail actions for beta-docs
     'down', 'down', 'down', 'down', 'enter', // pick Remove (index 4: edit, open, move, diff, remove)
@@ -207,7 +205,7 @@ test('Unified confirmation defaults to Confirm (Esc cancels, Enter confirms), an
 
   // 2. Now confirm removal with Enter (Confirm is highlighted by default) and verify dashboard stays open and refreshes count to 1/1 synced!
   const confirmIO = createScriptedTuiIO([
-    'down', 'down', 'down', 'enter',         // open Skills (Browse)
+    'down', 'down', 'enter',                 // open Skills (Browse)
     '/', ...'beta'.split(''), 'enter',       // search "beta" -> focuses list (beta-docs)
     'enter',                                 // open detail actions for beta-docs
     'down', 'down', 'down', 'down', 'enter', // Remove -> confirmAction (Confirm highlighted by default)
@@ -250,9 +248,9 @@ test('TUI Manage projects: one pasted path -> single preview -> Enter confirms (
   await runCli(['init']);
   const repo = join(home, '.local', 'state', 'agear', 'repo');
 
-  // 1. Open Projects (Sync 0, Update 1, Diff 2, Skills 3, Add skill 4, Projects 5; +1 when Attention is present)
+  // 1. Open Projects (Sync 0, Update from GitHub 1, Skills 2, Projects 3)
   const cancelIO = createScriptedTuiIO([
-    'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Projects (index 6 with Attention)
+    'down', 'down', 'down', 'enter',         // Projects (index 3)
     'enter',                                 // + Add a local project (paste one path)
     ...myApp.split(''), 'enter',             // Path
     'escape',                                // Cancel on the single preview screen
@@ -269,7 +267,7 @@ test('TUI Manage projects: one pasted path -> single preview -> Enter confirms (
 
   // 2. Paste only the custom skill dir: root (nearest .git), name, and skill dirs are inferred; Enter confirms
   const confirmIO = createScriptedTuiIO([
-    'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Projects (index 6 with Attention)
+    'down', 'down', 'down', 'enter',         // Projects (index 3)
     'enter',                                 // + Add a local project (paste one path)
     ...join(myApp, 'docs', 'ai-skills').split(''), 'enter', // Path to a custom skill dir inside the project
     'enter',                                 // Preview defaults to confirm -> Enter adds the project
@@ -349,8 +347,8 @@ test('TUI dashboard recommends "Sync to adopt", cancels from the single sync pre
 
   // 2. Recommended sync -> single preview lists the adoption -> one Enter runs sync -> dismiss result viewer
   const adoptIO = createScriptedTuiIO([
-    'enter',          // ★ Sync to adopt 1 new skill(s)
-    'enter',          // Run sync now (the only confirmation, defaultConfirm: true)
+    'enter',          // Sync (index 0)
+    'enter',          // Run sync now
     'enter',          // Dismiss Sync Complete viewer
     'escape',         // Exit dashboard
   ]);
@@ -362,9 +360,9 @@ test('TUI dashboard recommends "Sync to adopt", cancels from the single sync pre
   assert.equal(existsSync(join(repo, 'projects', 'billing-ui', 'skills', 'bill-ui', 'SKILL.md')), true);
   assert.equal(buildDashboardState().counts.projectUntrackedSkills, 0);
 
-  // 3. Open Browse (3 downs on clean dashboard) -> cycle tabs with Right 3 times to "Projects" -> search "bill" -> Esc cancels detail remove -> mark with Space + two Enters!
+  // 3. Open Browse (2 downs on compact dashboard) -> cycle tabs with Right 3 times to "Projects" -> search "bill" -> Esc cancels detail remove -> mark with Space + two Enters!
   const browseIO = createScriptedTuiIO([
-    'down', 'down', 'down', 'enter',         // Open Skills (Browse)
+    'down', 'down', 'enter',                 // Open Skills (Browse)
     'right', 'right', 'right',               // All -> Skills -> Extensions -> Projects
     '/', ...'bill'.split(''), 'enter',       // Search "bill" -> focuses list (project/billing-ui/bill-ui)
     'enter',                                 // Open detail actions for bill-ui
@@ -415,10 +413,11 @@ test('Remove Skill or Extension marks items with Space/a/u and deletes in two En
   }));
   await runCli(['sync']);
 
-  // 1. Live `/` search + Space/a/u mark inside Browse (Skills, index 3 on clean dashboard)
+  // 1. Live `/` search + Space/a/u mark inside Browse (Skills, index 2 on compact dashboard)
   const removeSearchIO = createScriptedTuiIO([
-    'down', 'down', 'down', 'enter',                 // Skills (Browse)
+    'down', 'down', 'enter',                         // Skills (Browse)
     '/', ...'git'.split(''), 'enter',                // Live filter "git" (2/3), Enter stops typing & stays on filtered results
+    'space',                                         // Mark 1 item to enter selection mode (P1-4: bare `a` is now Add skill)
     'a',                                             // Mark ALL visible (2)
     'u',                                             // Unmark all (0)
     'space',                                         // Mark skill/alpha-git (gray `× ... marked`, Marked 1)
@@ -444,9 +443,8 @@ test('Remove Skill or Extension marks items with Space/a/u and deletes in two En
   assert.equal(existsSync(join(repo, 'skills', 'beta-docs', 'SKILL.md')), true);
 
   // 2. Browse inline `/` search: Esc while typing stops typing and keeps query visible without exiting Browser
-  // After removing alpha-git & git-lens above, repo is dirty so Attention is at index 0 and Skills is index 4.
   const browseEscIO = createScriptedTuiIO([
-    'down', 'down', 'down', 'down', 'enter', // Open Skills (Browse)
+    'down', 'down', 'enter',                 // Open Skills (Browse, index 2)
     '/', ...'bet'.split(''), 'escape',       // Type "bet", Esc stops typing while keeping "bet" active (1/1)
     'escape',                                // Second Esc exits Browse -> back to Dashboard
     'escape',                                // Exit Dashboard
@@ -496,7 +494,7 @@ test('Browse displays category tabs at top, blurs search immediately on down/up,
   // 8. Type ' ' + 'beta' (backspacing 'git' first or typing to verify search is focused again) -> press backspace 3 times, type 'beta', press 'down' -> blurs to skill/beta-git
   // 9. Press 'd' directly (NO Enter needed!) -> opens Confirm Removal for skill/beta-git, confirm 'y' -> deletes beta-git!
   const io = createScriptedTuiIO([
-    'down', 'down', 'down', 'down', 'enter',             // Open Skills (Browse, index 4 with Attention at top)
+    'down', 'down', 'enter',                             // Open Skills (Browse, index 2)
     'right',                                             // Switch category to Skills
     '/', 'g', 'i', 't',                                  // Search "git"
     'down',                                              // Blur search -> focus item 0 (alpha-git)
@@ -588,9 +586,9 @@ test('Sync preview lists new adoptable skills and local staged/modified changes 
   assert.match(syncFrames, /Preview/);
   assert.doesNotMatch(syncFrames, /Sync Review|Upstream Updates Available/);
 
-  // 2. Open Diagnostics & Secrets -> Secrets / Env (index 9 with Attention at top + Add skill)
+  // 2. Open Secrets (index 6 on compact dashboard)
   const envIO = createScriptedTuiIO([
-    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Secrets / Env
+    'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Secrets
     'enter',                                         // Select ghost-profile (first item)
     'enter',                                         // Select "Remove stale profile"
     'enter',                                         // Confirm deletion (defaultConfirm: true)
@@ -650,9 +648,9 @@ test('Sync preview still displays staged/modified changes when 0 new skills exis
   // 1. Dashboard should show `Secrets / Env  1 removed` (from dangling profile even though key is ready)
   //    AND Sync should still open its single preview listing `skill/active-skill [staged]`!
   const io = createScriptedTuiIO([
-    'enter',    // ★ Sync local changes -> single preview (0 new, 1 staged)
+    'enter',    // Sync (index 0) -> single preview (0 new, 1 staged)
     'escape',   // Back to dashboard
-    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Secrets / Env (index 9)
+    'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Secrets (index 6)
     'enter',                                         // shared-profile
     'enter',                                         // Prune removed skill(s) from "shared-profile"
     'enter',                                         // Confirm prune (defaultConfirm: true)
@@ -661,7 +659,7 @@ test('Sync preview still displays staged/modified changes when 0 new skills exis
   ]);
   await runCli(['tui'], { tuiIO: io });
   const frames = io.frames.join('\n');
-  assert.match(frames, /Secrets \/ Env\s+1 removed/);
+  assert.match(frames, /Secrets\s+1 removed/);
   assert.match(frames, /Confirm Sync — Preview/);
   assert.match(frames, /Commit 1 local repo change\(s\): skill\/active-skill \[staged\]/);
   assert.doesNotMatch(frames, /Sync Review/);
@@ -932,7 +930,7 @@ test('2-step TUI setup tries clone first and only prompts inline gh auth login o
   assert.equal(ghLoginCalled, 1);
   assert.equal(cloneCalls, 2);
   const frames = io.frames.join('\n');
-  assert.match(frames, /Press Enter to keep "acme\/agent-skills"/);
+  assert.match(frames, /Enter keep "acme\/agent-skills"/);
   assert.match(frames, /GitHub Login Needed/);
   assert.match(frames, /Retry connecting to https:\/\/github\.com\/acme\/agent-skills\.git/);
   assert.match(frames, /Interactive Control Center/);
@@ -982,7 +980,7 @@ test('Local Secrets matches Remove Skill flow (/, a, u, Space, two Enters) and c
   ].join('\n'), { mode: 0o600 });
 
   const io = createScriptedTuiIO([
-    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Secrets / Env (index 9 with Attention at top)
+    'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Secrets (index 6 on compact dashboard)
     '/', ...'stale'.split(''), 'enter',              // Search "stale" -> Enter focuses list (stale-alpha, stale-beta)
     'a',                                             // Mark all visible (2 stale profiles)
     'u',                                             // Unmark all (0)
@@ -1050,8 +1048,9 @@ test('Browse supports Space/a/u batch removal and Projects supports Space batch 
   await runCli(['sync']);
 
   const io = createScriptedTuiIO([
-    // 1. Browse (Skills, index 3 on clean dashboard): Space/a/u batch remove skill-one + skill-two while keeping skill-keep
-    'down', 'down', 'down', 'enter',         // Open Skills (Browse)
+    // 1. Browse (Skills, index 2 on compact dashboard): Space/a/u batch remove skill-one + skill-two while keeping skill-keep
+    'down', 'down', 'enter',                 // Open Skills (Browse)
+    'space',                                 // Enter selection mode (P1-4: bare `a` is now Add skill)
     'a',                                     // Mark all 3
     'u',                                     // Unmark all
     'down', 'space',                         // Move to skill-one, mark
@@ -1060,8 +1059,8 @@ test('Browse supports Space/a/u batch removal and Projects supports Space batch 
     'enter',                                 // Confirm deletion (stays in Browse)
     'escape',                                // Back to Dashboard
 
-    // 2. Projects (index 6 after deletions make repo dirty -> Attention at top + Add skill): Space batch unbind proj-one, then detail unbind proj-two
-    'down', 'down', 'down', 'down', 'down', 'down', 'enter', // Open Projects (+ Add is at index 0)
+    // 2. Projects (index 3 on compact dashboard): Space batch unbind proj-one, then detail unbind proj-two
+    'down', 'down', 'down', 'enter',         // Open Projects (+ Add is at index 0)
     'down', 'space',                         // Move to proj-one, mark
     'enter',                                 // Preview batch unbind
     'enter',                                 // Confirm batch unbind (returns inline)
@@ -1121,17 +1120,19 @@ test('Universal minimal keyset & footer consistency across all TUI screens', asy
   await runCli(['sync']);
 
   const io = createScriptedTuiIO([
-    // Skills (Browse) + Preview/Confirm (cancelled with Esc) (index 4 with Attention at top)
-    'down', 'down', 'down', 'down', 'enter',
+    // Skills (Browse, index 2) + Preview/Confirm (cancelled with Esc)
+    'down', 'down', 'enter',
     'space', 'enter', 'escape',
     'escape',
-    // Projects (index 6 with Attention at top + Add skill)
+    // Projects (index 3)
+    'down', 'down', 'down', 'enter',
+    'escape',
+    // Secrets (index 6) -> Back -> Settings › (index 7) -> AI tools (index 0) -> Back -> Back -> Exit
     'down', 'down', 'down', 'down', 'down', 'down', 'enter',
     'escape',
-    // Secrets / Env (index 9) -> Back -> AI tools (index 10) -> Back -> Exit
-    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter',
+    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter',
+    'enter',
     'escape',
-    'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'enter',
     'escape',
     'escape',
   ]);
@@ -1141,12 +1142,12 @@ test('Universal minimal keyset & footer consistency across all TUI screens', asy
 
   assert.doesNotMatch(
     text,
-    /\bq Quit\b|\br Refresh\b|Space\/c|\bc Clear\b|\br Reset\b|\bd Remove\b|\by Confirm\b|n \/ Esc|\bf Category\b/,
+    /\bq Quit\b|\br Refresh\b|Space\/c|\bc Clear\b|\br Reset\b|\bd Remove\b|n \/ Esc|\bf Category\b/,
     'Legacy non-unified footer shortcuts must not appear anywhere in TUI',
   );
   assert.match(text, /Esc Exit/);
   assert.match(text, /Space Mark · a All · u Unmark/);
-  assert.match(text, /Enter Confirm/);
+  assert.match(text, /Enter\/y Confirm|Enter Confirm/);
   assert.match(text, /Space Toggle/);
 });
 

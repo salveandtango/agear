@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Categorized 4-group dashboard (`Sync & Updates`, `Gear & Projects`, `Diagnostics & Secrets`, `Settings`) with contextual safety labels, conditional `Attention` entry routing conflicts directly to the interactive resolver, and `?` shortcuts overlay;
   - Skills Browser displays scope and estimated tokens with `[e]` edit `SKILL.md`, `[o]` open in default app + wait & re-check, and `[m]` Global ↔ Project move; added `MCP Server Templates` TUI screen;
   - Shared `src/tui/external-edit.mjs` with zero-config smart editor resolution (`$VISUAL`/`$EDITOR` → `code`/`cursor`/`zed --wait` → POSIX `nano`/`vim` / Windows `notepad.exe`), shell-free OS default-app open, and `SECRET_DETECTED` sync recovery loop.
+- **TUI v0.3.0 PR-2: Local AI CLI conflict assist, zero-egress secret refactoring & isolated sandbox demo** (#48):
+  - Added two-tier local AI CLI detection & shell-free stdin invocation (`src/core/ai-cli.mjs`) supporting `claude`, `codex`, `gemini`, `opencode`, and `pi` with read-only flags, isolated empty temp `cwd`, ANSI/balanced-JSON parsing, Windows `.cmd` tree-kill timeout handling, and `agear config set preferredCli <claude|codex|gemini|opencode|pi|auto>`;
+  - Added zero-egress secret placeholder refactoring (`src/core/ai-secret-refactor.mjs`) with outer-span compound masking, full-file literal sweep, PEM private key manual-only guard, pre-send egress check, deterministic post-response validation, explicit global-scope `env-profiles.json` isolation, and atomic rollback on failure;
+  - Wired `[a]` AI assist into TUI and interactive CLI `agear sync` / `agear resolve` with explicit `y`/`n` consent, full-file `SKILL.md` frontmatter validation for hunks, non-`SKILL.md` projection divergence pre-check, diff preview (`[y]` Apply / `[e]` Tweak / `[n]` Discard), and atomic projection reconciliation;
+  - Added `scripts/demo-v030-sandbox.mjs` (excluded from npm tarball) for isolated real-terminal demos of `first-run`, `dashboard`, `conflict`, and `secret` with `--mock-ai` and read-only host auth bridging.
 
 
 ## [0.2.1] - 2026-12-29

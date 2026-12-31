@@ -5,6 +5,7 @@ import { runDiff } from '../commands/inspect.mjs';
 import { runSync } from '../commands/sync.mjs';
 import { loadApplied, loadConfig } from '../core/config.mjs';
 import { collectConflicts, resolveConflictById, validateTextResolution } from '../core/conflicts.mjs';
+import { formatUnifiedDiff } from '../core/diff.mjs';
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import { currentBranch, getRemoteUrl, mergeInProgress, runGit } from '../core/git.mjs';
 import { callout, icon, section, style, truncateVisible } from '../core/ui.mjs';
@@ -271,7 +272,9 @@ async function resolveGitContentEntry(ctx, entry) {
     if (hunkIndex >= total) {
       const fullText = buildResolvedText(parsed, resolutions);
       try {
-        resolveWithStrategy(ctx, entry, '-', { stdinText: fullText });
+        // Validate in memory first; disk write & git staging are deferred until Finish (__finish__).
+        validateTextResolution(fullText, conflict.file, loadConfig().repoPath);
+        entry.pendingResolution = { kind: 'write', text: fullText };
         entry.resolved = true;
         entry.choices = resolutions.map(r => r.choice);
         entry.summary = summarizeChoices(resolutions);
@@ -343,6 +346,16 @@ async function resolveGitContentEntry(ctx, entry) {
       hunk,
       hunkIndex,
       totalHunks: total,
+      assembleFullText(candidateHunkText) {
+        const targetEol = parsed.eol === '\r\n' ? '\r\n' : '\n';
+        let normalized = String(candidateHunkText ?? '').replace(/\r\n|\n/gu, targetEol);
+        if (normalized && !normalized.endsWith(targetEol)) normalized += targetEol;
+        const tempChoices = resolutions.map((r, idx) => {
+          if (idx === hunkIndex) return { choice: 'edited', text: normalized };
+          return r ?? { choice: 'local' };
+        });
+        return buildResolvedText(parsed, tempChoices);
+      },
       io: ctx.io,
       envOpts: ctx.envOpts,
     });
@@ -510,7 +523,8 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
         let edited = outcome.text.replace(/\r\n|\n/gu, fileEol);
         if (edited && !edited.endsWith(fileEol)) edited += fileEol;
         try {
-          resolveWithStrategy(ctx, entry, '-', { stdinText: edited });
+          validateTextResolution(edited, conflict.file, loadConfig().repoPath);
+          entry.pendingResolution = { kind: 'write', text: edited };
           entry.resolved = true;
           entry.choices = ['edited'];
           entry.summary = 'edited';
@@ -528,8 +542,13 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
     }
 
     if (pick.value === 'local' || pick.value === 'remote') {
+      const strategy = pick.value === 'local' ? 'local' : 'repo';
+      const candidateText = strategy === 'local' ? conflict.stages?.ours : conflict.stages?.theirs;
       try {
-        resolveWithStrategy(ctx, entry, pick.value === 'local' ? 'local' : 'repo');
+        if (typeof candidateText === 'string' && !parsed.binary) {
+          validateTextResolution(candidateText, conflict.file, loadConfig().repoPath);
+        }
+        entry.pendingResolution = { kind: 'strategy', strategy };
         entry.resolved = true;
         entry.choices = [pick.value];
         entry.summary = pick.value === 'local' ? 'local' : 'remote';
@@ -566,7 +585,8 @@ async function resolveWholeFileGitEntry(ctx, entry, parsed) {
       let edited = editRes.text.replace(/\r\n|\n/gu, fileEol);
       if (edited && !edited.endsWith(fileEol)) edited += fileEol;
       try {
-        resolveWithStrategy(ctx, entry, '-', { stdinText: edited });
+        validateTextResolution(edited, conflict.file, loadConfig().repoPath);
+        entry.pendingResolution = { kind: 'write', text: edited };
         entry.resolved = true;
         entry.choices = ['edited'];
         entry.summary = 'edited';
@@ -649,21 +669,17 @@ async function resolveDeleteModifyEntry(ctx, entry) {
     if (pick.type === 'quit') return { status: 'quit' };
     if (pick.type === 'cancel' || pick.type !== 'select') return { status: 'cancelled' };
 
-    try {
-      resolveWithStrategy(ctx, entry, pick.value === 'local' ? 'local' : 'repo');
-      entry.resolved = true;
-      entry.choices = [pick.value];
-      if (subkind === 'both-deleted') {
-        entry.summary = 'deleted';
-      } else if (subkind === 'deleted-remotely') {
-        entry.summary = pick.value === 'local' ? 'local' : 'deleted';
-      } else {
-        entry.summary = pick.value === 'repo' ? 'remote' : 'deleted';
-      }
-      return { status: 'resolved' };
-    } catch (err) {
-      statusBanner = `${icon.err()} ${t.err(formatResolutionError(err))}`;
+    entry.pendingResolution = { kind: 'strategy', strategy: pick.value === 'local' ? 'local' : 'repo' };
+    entry.resolved = true;
+    entry.choices = [pick.value];
+    if (subkind === 'both-deleted') {
+      entry.summary = 'deleted';
+    } else if (subkind === 'deleted-remotely') {
+      entry.summary = pick.value === 'local' ? 'local' : 'deleted';
+    } else {
+      entry.summary = pick.value === 'repo' ? 'remote' : 'deleted';
     }
+    return { status: 'resolved' };
   }
 }
 
@@ -820,11 +836,38 @@ async function resolveProjectionEntry(ctx, entry) {
       continue;
     }
 
+    const isLocal = pick.value === 'local';
+    const confirmed = await confirmAction({
+      title: isLocal
+        ? `Confirm Keep Local · ${displayPath(conflict)}`
+        : `Confirm Use Repo Version · ${displayPath(conflict)}`,
+      willDo: isLocal
+        ? [
+            `Copy local version into sync repo for ${displayPath(conflict)}`,
+            'Re-link/re-project local path(s) to the sync repo copy',
+          ]
+        : [
+            `Overwrite local copy of ${displayPath(conflict)} with the sync repo version`,
+            'Re-link/re-project local path(s) cleanly',
+          ],
+      willNotTouch: isLocal
+        ? ['Remote repository (until you run sync)']
+        : ['Sync repo copy'],
+      confirmLabel: isLocal ? 'Confirm Keep Local' : 'Confirm Use Repo',
+      cancelLabel: 'Cancel (back to conflict)',
+      dangerous: !isLocal,
+      defaultConfirm: true,
+      io: ctx.io,
+    });
+    if (!confirmed) {
+      continue;
+    }
+
     try {
-      resolveWithStrategy(ctx, entry, pick.value === 'local' ? 'local' : 'repo');
+      resolveWithStrategy(ctx, entry, isLocal ? 'local' : 'repo');
       entry.resolved = true;
       entry.choices = [pick.value];
-      entry.summary = pick.value === 'local' ? 'local' : 'repo';
+      entry.summary = isLocal ? 'local' : 'repo';
       return { status: 'resolved' };
     } catch (err) {
       statusBanner = `${icon.err()} ${t.err(formatResolutionError(err))}`;
@@ -906,6 +949,7 @@ async function previewMergedDiff(ctx, entries) {
   const cfg = loadConfig();
   const res = runDiff([], { includeNextSteps: false });
   const summaryLines = [section('Resolved in this session:')];
+  const pendingDiffBlocks = [];
   for (const entry of entries) {
     const path = displayPath(entry.conflict);
     if (!entry.resolved) {
@@ -914,23 +958,38 @@ async function previewMergedDiff(ctx, entries) {
     }
     const summary = entry.summary || 'resolved';
     if (entry.conflict.kind === 'git-merge') {
-      let matchesHead = false;
-      try {
-        const diffRes = runGit(['diff', '--quiet', 'HEAD', '--', entry.conflict.file], {
-          cwd: cfg.repoPath,
-          allowFailure: true,
-        });
-        matchesHead = diffRes.status === 0;
-      } catch {
-        matchesHead = false;
+      if (entry.pendingResolution) {
+        summaryLines.push(`  ${icon.ok()} ${style.white(path)}  ${style.green(`staged (${summary})`)}${style.dim(' · pending commit')}`);
+        if (entry.pendingResolution.kind === 'write') {
+          const oldText = entry.conflict.stages?.ours ?? '';
+          const diffStr = formatUnifiedDiff(oldText, entry.pendingResolution.text, {
+            oldLabel: `local/${path}`,
+            newLabel: `merged/${path}`,
+            context: 2,
+          });
+          pendingDiffBlocks.push(diffStr);
+        }
+      } else {
+        let matchesHead = false;
+        try {
+          const diffRes = runGit(['diff', '--quiet', 'HEAD', '--', entry.conflict.file], {
+            cwd: cfg.repoPath,
+            allowFailure: true,
+          });
+          matchesHead = diffRes.status === 0;
+        } catch {
+          matchesHead = false;
+        }
+        summaryLines.push(`  ${icon.ok()} ${style.white(path)}  ${style.green(`staged (${summary})`)}${matchesHead ? style.dim(' · matches HEAD (no diff below)') : ''}`);
       }
-      summaryLines.push(`  ${icon.ok()} ${style.white(path)}  ${style.green(`staged (${summary})`)}${matchesHead ? style.dim(' · matches HEAD (no diff below)') : ''}`);
     } else {
       summaryLines.push(`  ${icon.ok()} ${style.white(path)}  ${style.green(`applied (${summary})`)}`);
     }
   }
   let content = summaryLines.join('\n');
-  if (res.text && !/No uncommitted workspace/u.test(res.text)) {
+  if (pendingDiffBlocks.length) {
+    content += `\n\n${pendingDiffBlocks.join('\n\n')}`;
+  } else if (res.text && !/No uncommitted workspace/u.test(res.text)) {
     content += `\n\n${res.text}`;
   }
   return outputViewer({
@@ -956,6 +1015,16 @@ async function finishFlow(ctx) {
         exitCode: EXIT_CODES.ACTION_REQUIRED,
         text: 'Read-only mode cannot commit or push a merge.',
       };
+    }
+    // Flush deferred in-memory Git merge resolutions to disk & stage ONLY when user commits.
+    for (const entry of (ctx.entries ?? [])) {
+      if (!entry.resolved || entry.conflict.kind !== 'git-merge' || !entry.pendingResolution) continue;
+      if (entry.pendingResolution.kind === 'write') {
+        resolveWithStrategy(ctx, entry, '-', { stdinText: entry.pendingResolution.text });
+      } else {
+        resolveWithStrategy(ctx, entry, entry.pendingResolution.strategy);
+      }
+      entry.pendingResolution = null;
     }
     const syncOpts = { columns: viewerCols, ...ctx.envOpts, ...ctx.syncDeps };
     const res = await runTuiTask({

@@ -507,10 +507,10 @@ export async function runSkillBrowser({
           ].join(' · ')
         : [
             '↑/↓ Move',
+            'a Add',
             'e Edit',
             'o Open',
             'm Move',
-            'Enter Actions',
             '/ Search',
             'Esc Back',
           ].join(' · ');
@@ -640,14 +640,17 @@ export async function runSkillBrowser({
       continue;
     }
     if (key.name === 'char' && key.char === 'a') {
-      if (filtered.length > 0) {
-        const allMarked = filtered.every(it => marked.has(it.label));
-        for (const it of filtered) {
-          if (allMarked) marked.delete(it.label);
-          else marked.add(it.label);
+      if (marked.size > 0) {
+        if (filtered.length > 0) {
+          const allMarked = filtered.every(it => marked.has(it.label));
+          for (const it of filtered) {
+            if (allMarked) marked.delete(it.label);
+            else marked.add(it.label);
+          }
         }
+        continue;
       }
-      continue;
+      return { quit: false, navigateTo: 'add' };
     }
     if (marked.size > 0 && key.name === 'char' && key.char === 'u') {
       marked.clear();

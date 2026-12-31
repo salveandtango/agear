@@ -666,9 +666,10 @@ export function renderDashboardHeader(state, version, opts = {}) {
     statusValue = `${mark} ${shown.join(dot)}`;
   }
 
+  const compact = Number(opts.rows) > 0 && Number(opts.rows) <= 25;
   return [
     ...brandLines,
-    '',
+    ...(compact ? [] : ['']),
     row('Repo', `${repoName}  ${t.muted(repoMeta)}${modeBadge}`),
     row('Overview', overview),
     row('Status', statusValue),
@@ -737,41 +738,25 @@ export function buildDashboardMenuItems(state) {
   const mcpConflicts = state.counts.mcpConflicts ?? 0;
   const mcpPending = state.counts.mcpPending ?? 0;
 
-  const hasAttention = Boolean(
-    state.merging
-    || state.totalConflicts > 0
-    || state.hasPendingSync
-    || state.hasPendingApply
-    || state.hasAdoptOrLegacy
-    || state.counts.adoptNew > 0
-    || state.counts.upstreamUpdates > 0
-    || (isReadOnly && (state.counts.behind ?? 0) > 0)
-    || unenabledCount > 0
-    || state.onboarding.unboundProjects.length > 0
-    || envAttentionIds.size > 0
-    || mcpConflicts > 0
-    || mcpMissingCount > 0
-    || mcpPending > 0,
-  );
-
+  const hasConflictAttention = Boolean(state.merging || state.totalConflicts > 0);
   const items = [];
-  if (hasAttention) {
-    items.push(
-      { separator: 'Attention' },
-      {
-        value: rec.action,
-        label: rec.label,
-        recommended: true,
-        mode: rec.mode,
-        description: rec.description,
-        safetyNote: rec.safetyNote,
-        ...(rec.badge ? { badge: rec.badge, badgeTone: rec.badgeTone } : {}),
-      },
-    );
+
+  // Only show a top Attention row for genuine blockers (conflicts) so ordinary local changes
+  // are never duplicated above the Sync row.
+  if (hasConflictAttention) {
+    items.push({
+      value: rec.action,
+      label: state.merging ? 'Resolve merge conflicts' : `Resolve ${state.totalConflicts} conflict(s)`,
+      recommended: true,
+      mode: rec.mode,
+      description: rec.description,
+      safetyNote: rec.safetyNote,
+      badge: state.merging ? `${state.conflicts.length} file${state.conflicts.length === 1 ? '' : 's'}` : `${state.totalConflicts}`,
+      badgeTone: 'err',
+    });
   }
 
   items.push(
-    { separator: 'Sync & Updates' },
     {
       value: 'sync',
       label: 'Sync',
@@ -779,28 +764,19 @@ export function buildDashboardMenuItems(state) {
       mode: 'confirm',
       description: isReadOnly
         ? 'read-only: fetch remote changes and apply projections only; never adopt, commit, or push.'
-        : 'Preview pending diffs, adoptions, deletions, and upstream updates, then confirm once to sync.',
+        : 'Sync your skills & projects with your Git repo (preview changes & diff first).',
       safetyNote: isReadOnly
         ? 'read-only: pull + apply only. Refuses to overwrite local edits.'
-        : 'Shows one preview and asks once before committing, pushing, or applying.',
+        : 'Shows one preview (with [d] full diff) and asks once before committing, pushing, or applying.',
     },
     {
       value: 'update',
-      label: 'Update',
+      label: 'Update from GitHub',
       ...badgeIf(state.counts.upstreamUpdates, `${state.counts.upstreamUpdates} ${plural(state.counts.upstreamUpdates, 'update')}`, 'warn'),
       mode: 'read-only',
-      description: 'Check tracked upstream GitHub skills for newer commits and pull updates.',
+      description: 'Pull newer versions of external GitHub skills (distinct from Sync).',
       safetyNote: 'Checks read-only first; asks confirmation before pulling.',
     },
-    {
-      value: 'diff',
-      label: 'Diff',
-      mode: 'read-only',
-      description: 'Inspect pending uncommitted workspace and bound-project changes.',
-      safetyNote: 'Read-only preview — makes no changes.',
-    },
-
-    { separator: 'Gear & Projects' },
     {
       value: 'browse',
       label: 'Skills',
@@ -809,15 +785,8 @@ export function buildDashboardMenuItems(state) {
         : `${state.counts.totalSkills} global`,
       badgeTone: 'muted',
       mode: 'read-only',
-      description: 'Browse, search, edit (e/o), move between global and project (m), or remove skills.',
-      safetyNote: 'Read-only browsing; edit, move, and delete confirm or validate before applying.',
-    },
-    {
-      value: 'add',
-      label: 'Add skill',
-      mode: 'confirm',
-      description: 'Paste a GitHub URL, `npx skills add ...`, local skill folder, project path, or `agear`.',
-      safetyNote: 'Auto-detects source and asks confirmation before adding.',
+      description: 'Browse, add [a], edit [e], open [o], move [m], or remove skills.',
+      safetyNote: 'Read-only browsing; add, edit, move, and delete confirm or validate before applying.',
     },
     {
       value: 'projects',
@@ -843,8 +812,6 @@ export function buildDashboardMenuItems(state) {
       description: 'Inspect managed MCP server templates, host projection status, and missing env vars.',
       safetyNote: 'Read-only listing; apply/import actions preview and confirm.',
     },
-
-    { separator: 'Diagnostics & Secrets' },
     {
       value: 'doctor',
       label: 'Doctor',
@@ -852,51 +819,26 @@ export function buildDashboardMenuItems(state) {
         ? badgeIf(state.totalConflicts, `${state.totalConflicts} ${plural(state.totalConflicts, 'conflict')}`, 'err')
         : {}),
       mode: 'read-only',
-      description: 'Run health checks, host/target diagnostics, duplicate detection, and context token analysis.',
+      description: 'Health checks, host/target diagnostics, duplicates, and context token analysis.',
       safetyNote: 'Read-only diagnostics — makes no file changes.',
     },
     {
       value: 'env',
-      label: 'Secrets / Env',
+      label: 'Secrets',
       ...(envBadgeParts.length
         ? { badge: envBadgeParts.join(' · '), badgeTone: 'warn' }
         : {}),
       mode: 'confirm',
-      description: 'Configure local-only private credentials (mode 0600, never committed to Git) or clean stale profiles.',
+      description: 'Configure local-only credentials (mode 0600, never committed to Git).',
       safetyNote: 'Uses masked terminal input; secrets never enter Git.',
     },
-
-    { separator: 'Settings' },
     {
-      value: 'ai-tools',
-      label: 'AI tools',
-      ...(unenabledCount
-        ? badgeIf(unenabledCount, `${unenabledCount} unenabled`, 'warn')
-        : { badge: `${state.counts.hostCount} ${plural(state.counts.hostCount, 'host')}`, badgeTone: 'muted' }),
-      mode: 'confirm',
-      description: 'Toggle which AI hosts agear projects skills and extensions to.',
-      safetyNote: 'Shows derived targets and confirms before saving.',
-    },
-    {
-      value: 'onboard',
-      label: 'Repo setup',
-      mode: 'wizard',
-      description: 'Re-run the 2-step wizard to update your Git repository connection or AI tools.',
-      safetyNote: 'Cancelable at any step; confirms before writing.',
-    },
-    {
-      value: 'completion',
-      label: 'Shell completion',
-      mode: 'confirm',
-      description: 'Check or install fast Tab completion for zsh, bash, fish, or PowerShell.',
-      safetyNote: 'Shows the install command and asks before editing your shell rc.',
-    },
-    {
-      value: 'self-update',
-      label: 'CLI upgrade',
+      value: 'settings',
+      label: 'Settings ›',
+      ...(unenabledCount ? badgeIf(unenabledCount, `${unenabledCount} unenabled`, 'warn') : {}),
       mode: 'read-only',
-      description: 'Check whether a newer agear CLI release is available and optionally upgrade.',
-      safetyNote: 'Checks read-only first; confirms before installing.',
+      description: 'AI tools, Repo setup, Shell completion, and Check for updates.',
+      safetyNote: 'Opens Settings sub-menu — Esc returns to Home.',
     },
     {
       value: 'quit',

@@ -115,16 +115,53 @@ export function createTuiIO({ stdin = process.stdin, stdout = process.stdout } =
   const waiters = [];
   let listening = false;
   let wasRaw = false;
+  let pendingEscTimer = null;
+
+  const dispatch = (ev) => {
+    if (waiters.length > 0) {
+      const resolve = waiters.shift();
+      resolve(ev);
+    } else {
+      queue.push(ev);
+    }
+  };
+
+  const flushPendingEsc = () => {
+    if (pendingEscTimer) {
+      clearTimeout(pendingEscTimer);
+      pendingEscTimer = null;
+    }
+    dispatch({ name: 'escape', raw: '\x1b' });
+  };
 
   const onData = (chunk) => {
-    const events = parseKeyChunk(chunk);
-    for (const ev of events) {
-      if (waiters.length > 0) {
-        const resolve = waiters.shift();
-        resolve(ev);
-      } else {
-        queue.push(ev);
+    const str = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    // If a previous bare ESC was buffered awaiting a split CSI sequence, flush or combine.
+    if (pendingEscTimer) {
+      clearTimeout(pendingEscTimer);
+      pendingEscTimer = null;
+      // Coalesce consecutive bare ESC bytes arriving in the same window into a single 'escape'.
+      if (/^\x1b+$/u.test(str)) {
+        dispatch({ name: 'escape', raw: '\x1b' });
+        return;
       }
+      const combined = `\x1b${str}`;
+      const events = parseKeyChunk(combined);
+      for (const ev of events) dispatch(ev);
+      return;
+    }
+    // A lone ESC (or rapid repeated bare ESC bytes) waits briefly so split CSI sequences combine
+    // and rapid double-taps coalesce into a single escape.
+    if (/^\x1b+$/u.test(str)) {
+      pendingEscTimer = setTimeout(flushPendingEsc, 35);
+      return;
+    }
+    const events = parseKeyChunk(str);
+    // Coalesce adjacent bare escape events within the same chunk (e.g. '\x1b\x1b').
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      if (ev.name === 'escape' && events[i - 1]?.name === 'escape') continue;
+      dispatch(ev);
     }
   };
 
@@ -154,6 +191,10 @@ export function createTuiIO({ stdin = process.stdin, stdout = process.stdout } =
       listening = true;
     },
     exitRaw() {
+      if (pendingEscTimer) {
+        clearTimeout(pendingEscTimer);
+        pendingEscTimer = null;
+      }
       if (!listening) return;
       stdin.removeListener('data', onData);
       if (typeof stdin?.setRawMode === 'function') {
@@ -510,7 +551,10 @@ export async function selectMenu({
       activeHeaderLines = [...activeHeaderLines, ...(statusBanner ? [] : ['']), searchBar];
     }
 
-    const reservedLines = activeHeaderLines.length + detailLines.length + 7;
+    const compactRows = io.rows <= 25;
+    const screenDetail = (compactRows ? detailLines.slice(0, 2) : detailLines)
+      .map(l => `  ${visibleLength(l) > maxWidth ? clipVisible(l, maxWidth) : l}`);
+    const reservedLines = activeHeaderLines.length + screenDetail.length + (compactRows ? 4 : 7);
     const viewportHeight = Math.max(3, io.rows - reservedLines);
 
     // Keep cursor visible inside scrollable window
@@ -604,16 +648,14 @@ export async function selectMenu({
         : `${effectiveFooter} · / Search`;
     }
 
-    const screenDetail = (io.rows <= 15 ? detailLines.slice(0, 2) : detailLines)
-      .map(l => `  ${visibleLength(l) > maxWidth ? clipVisible(l, maxWidth) : l}`);
     const screen = [
       ...activeHeaderLines.map(l => (visibleLength(l) > maxWidth + 2 ? clipVisible(l, maxWidth + 2) : l)),
-      '',
+      ...(compactRows ? [] : ['']),
       ...bodyLines,
       '',
       `  ${divider(Math.max(4, maxWidth - 2))}`,
       ...screenDetail,
-      '',
+      ...(compactRows ? [] : ['']),
       `  ${t.muted(visibleLength(effectiveFooter) > maxWidth ? clipVisible(effectiveFooter, maxWidth) : effectiveFooter)}`,
     ].join('\n');
 
@@ -882,17 +924,28 @@ export async function textPrompt({
   let errorMsg = '';
 
   while (true) {
-    const displayVal = value
-      ? `${t.heading(value)}${t.accent('▏')}`
-      : `${t.muted(placeholder || '(empty)')}${t.accent('▏')}`;
+    // Cursor always sits at the actual insertion point right after `› `, NEVER at the end of a placeholder.
+    const inputLine = value
+      ? `  ${t.accent('›')} ${t.heading(value)}${t.accent('▏')}`
+      : `  ${t.accent('›')} ${t.accent('▏')}`;
+
+    const hintParts = [];
+    if (defaultValue) {
+      hintParts.push(`Enter keep "${defaultValue}" · Backspace edit`);
+    } else if (placeholder) {
+      hintParts.push(`Example: ${placeholder}`);
+    }
+    hintParts.push('Enter submit · Esc back');
+    const hintLine = `  ${t.muted(hintParts.join(' · '))}`;
 
     const lines = [
       ...(headerLines.length ? [...headerLines, ''] : []),
       `  ${t.heading(title)}`,
       ...(subtitle ? [`  ${t.muted(subtitle)}`] : []),
       '',
-      `  ${t.muted(promptLabel)} ${displayVal}`,
-      ...(defaultValue ? [t.muted(`  Press Enter to keep "${defaultValue}", Backspace to edit, Esc to cancel.`)] : [t.muted('  Type your answer and press Enter, or Esc to cancel.')]),
+      ...(promptLabel ? [`  ${t.muted(promptLabel)}`] : []),
+      inputLine,
+      hintLine,
     ];
 
     if (errorMsg) {
@@ -1011,13 +1064,19 @@ export async function confirmAction({
       `  ${okBtn}`,
       `  ${cancelBtn}`,
       '',
-      `  ${t.muted('Enter Confirm · ↑/↓ Switch · Esc Cancel')}`
+      `  ${t.muted(choice === 1 ? 'Enter/y Confirm · ↑/↓ Switch · n/Esc Cancel' : 'Enter/n Cancel · ↑/↓ Switch · y Confirm')}`
     );
 
     io.render(lines.join('\n'));
     const key = await io.readKey();
 
     if (key.name === 'ctrl-c' || key.name === 'escape') {
+      return false;
+    }
+    if (key.name === 'char' && (key.char === 'y' || key.char === 'Y')) {
+      return true;
+    }
+    if (key.name === 'char' && (key.char === 'n' || key.char === 'N')) {
       return false;
     }
     if (['up', 'down', 'left', 'right', 'tab'].includes(key.name)) {
