@@ -61,7 +61,21 @@ function makeEnv(root) {
 
 function withEnv(env, fn) {
   const saved = {};
-  for (const k of ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'AGEAR_REPO', 'AGEAR_SKILLS_DIR', 'AGEAR_CONFIG_DIR', 'NO_COLOR']) {
+  const keys = [
+    'HOME',
+    'USERPROFILE',
+    'XDG_CONFIG_HOME',
+    'XDG_STATE_HOME',
+    'AGEAR_REPO',
+    'AGEAR_SKILLS_DIR',
+    'AGEAR_CONFIG_DIR',
+    'NO_COLOR',
+    'GIT_AUTHOR_NAME',
+    'GIT_AUTHOR_EMAIL',
+    'GIT_COMMITTER_NAME',
+    'GIT_COMMITTER_EMAIL',
+  ];
+  for (const k of keys) {
     saved[k] = process.env[k];
   }
   for (const k of ['AGEAR_REPO', 'AGEAR_SKILLS_DIR', 'AGEAR_CONFIG_DIR']) {

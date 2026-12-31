@@ -1300,6 +1300,7 @@ async function runSyncInner(opts = {}) {
           code: err?.code || 'ERROR',
           message: err.message,
         });
+        logLines.push(`${icon.err()} ${style.red(`External source ${srcEntry.id} failed: ${err.message}`)}`);
       }
     }
 

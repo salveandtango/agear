@@ -462,10 +462,17 @@ function resolveGitWorkTreeRoot(projectDir, { env } = {}) {
   return resolve(projectDir);
 }
 
-function toExcludePattern(projectDir, workTreeRoot, relPath) {
+function toExcludePattern(projectDir, workTreeRoot, relPath, { platform = process.platform } = {}) {
+  const cleanRel = String(relPath ?? '').replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '');
+  if (!cleanRel || cleanRel === '.' || cleanRel.startsWith('../')) return null;
+  // When `.git` lives directly in `projectDir`, `cleanRel` is already relative to the worktree root.
+  // Avoids Windows 8.3 short-path (`RUNNER~1`) vs long-name (`runneradmin`) mismatches from `git rev-parse`.
+  if (existsSync(join(projectDir, '.git'))) {
+    return `/${cleanRel}/`;
+  }
   const baseReal = safeRealpath(projectDir) ?? resolve(projectDir);
   const rootReal = safeRealpath(workTreeRoot) ?? resolve(workTreeRoot);
-  const absTarget = resolve(baseReal, relPath);
+  const absTarget = resolve(baseReal, cleanRel);
   const relToRoot = relative(rootReal, absTarget).replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '');
   if (!relToRoot || relToRoot === '.' || relToRoot.startsWith('../')) return null;
   return `/${relToRoot}/`;
