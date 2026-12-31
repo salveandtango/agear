@@ -118,7 +118,7 @@ test('uninitialized First-Run Home is zero-write and shows discovery stats & two
 
     // Running runTui() stays on First-Run Home (does NOT jump straight into Step 1/2 wizard)
     // and must NOT write ~/.agear or ~/.local (e.g. update-check.json).
-    const io = createScriptedTuiIO(['enter', 'escape', 'escape'], { columns: 100, rows: 30 });
+    const io = createScriptedTuiIO(['up', 'enter', 'escape', 'escape'], { columns: 100, rows: 30 });
     await runTui({ io, checkGhAuth: false, updateCheck: { isTTY: true, isGitCheckout: false } });
     const output = stripAnsi(io.frames.join('\n'));
     assert.match(output, /First-Run Home/);
@@ -682,4 +682,63 @@ test('Style A regression: minimal textPrompt, human-friendly status labels, and 
   } finally {
     restore();
   }
+});
+
+test('Cook audit regressions: highlight alignment, <=88 width, singular conflict, amber icon', async () => {
+  const { selectMenu } = await import('../src/tui/terminal.mjs');
+
+  // 1. Zero 1-column jitter between focused full-row highlight and unfocused rows
+  const alignIo = createScriptedTuiIO(['down', 'escape'], { columns: 100, rows: 30 });
+  await selectMenu({
+    headerLines: ['  Header'],
+    items: [
+      { value: 'a', label: 'Sync', badge: 'up to date', badgeTone: 'muted' },
+      { value: 'b', label: 'Skills', badge: '2 global', badgeTone: 'muted' },
+    ],
+    showDetailBox: false,
+    highlightRow: true,
+    io: alignIo,
+  });
+  const f0 = stripAnsi(alignIo.frames[0] || '').split('\n');
+  const syncCol0 = f0.find(l => l.includes('Sync')).indexOf('Sync');
+  const skillsCol0 = f0.find(l => l.includes('Skills')).indexOf('Skills');
+  assert.equal(syncCol0, skillsCol0, `Expected identical start column (Sync=${syncCol0}, Skills=${skillsCol0})`);
+
+  const f1 = stripAnsi(alignIo.frames[1] || '').split('\n');
+  const syncCol1 = f1.find(l => l.includes('Sync')).indexOf('Sync');
+  const skillsCol1 = f1.find(l => l.includes('Skills')).indexOf('Skills');
+  assert.equal(syncCol1, skillsCol1, `Expected identical start column after down (Sync=${syncCol1}, Skills=${skillsCol1})`);
+  assert.equal(syncCol0, syncCol1, 'Focused and unfocused label columns must never shift');
+
+  // 2. Unified maxWidth <= 88 on 100x30 Home rounded status card & dividers
+  const pendingState = {
+    initialized: true,
+    cfg: { syncMode: 'read-write', repoPath: '/tmp/r' },
+    remoteUrl: 'https://github.com/acme/skills.git',
+    branch: 'main',
+    merging: false,
+    totalConflicts: 0,
+    localUnits: ['skills/a/SKILL.md'],
+    onboarding: { unenabledTargets: [], unboundProjects: [], missingEnvProfiles: [] },
+    counts: {
+      totalSkills: 2, syncedSkills: 2, totalProjectSkills: 0, boundProjects: 0,
+      projectLocalModified: 0, locallyDeleted: 0, adoptNew: 0, upstreamUpdates: 0,
+      projectUntrackedSkills: 0, mcpServers: 0, mcpMissingEnv: 0, mcpConflicts: 0,
+      mcpPending: 0, danglingEnvProfiles: 0, estimatedTokens: 80,
+    },
+  };
+  const card = renderDashboardHeader(pendingState, '0.2.1', { columns: 100 });
+  const topPlain = stripAnsi(card[0]);
+  assert.ok(topPlain.trimEnd().length <= 90, `Rounded card width exceeded 88 (+2 indent): ${topPlain.length}`);
+  assert.match(stripAnsi(card[1]), /↑/, 'Pending changes card must use amber ↑ icon instead of ×');
+
+  // 3. Singular/plural conflict label without redundant badge
+  const oneConflict = buildDashboardMenuItems({
+    ...pendingState,
+    merging: true,
+    conflicts: ['skills/a/SKILL.md'],
+    totalConflicts: 1,
+  });
+  assert.equal(oneConflict[0].label, 'Resolve 1 merge conflict');
+  assert.equal(oneConflict[0].badge, undefined);
 });

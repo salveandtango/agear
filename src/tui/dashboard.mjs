@@ -612,7 +612,7 @@ function compactRemote(remoteUrl) {
 }
 
 function renderRoundedStatusCard({ version, rightMeta, statusText, statusTone = 'ok', rightLabel = '', columns = 80 }) {
-  const boxWidth = Math.max(40, Math.min((Number(columns) || 80) - 2, 76));
+  const boxWidth = Math.max(40, Math.min((Number(columns) || 80) - 2, 88));
   const innerWidth = boxWidth - 2;
 
   const titlePlain = `─ ◆ agear ${version} `;
@@ -627,7 +627,11 @@ function renderRoundedStatusCard({ version, rightMeta, statusText, statusTone = 
   const topLine = `  ${t.muted('╭─')} ${t.accent('◆')} ${t.heading(`agear ${version}`)} ${t.muted('─'.repeat(fillCount))}${metaText ? ` ${t.muted(metaText)} ${t.muted('─')}` : t.muted('─')}${t.muted('╮')}`;
 
   // Line 2: status left + optional rightLabel aligned cleanly inside borders
-  const statusGlyph = statusTone === 'err' ? icon.err() : (statusTone === 'warn' ? icon.warn() : (statusTone === 'info' ? t.muted('●') : icon.ok()));
+  const statusGlyph = statusTone === 'err'
+    ? icon.err()
+    : (statusTone === 'warn'
+      ? t.accent('↑')
+      : (statusTone === 'info' ? t.muted('●') : icon.ok()));
   const rightRaw = rightLabel ? String(rightLabel) : '';
   const maxStatusWidth = Math.max(12, innerWidth - 5 - (rightRaw ? visibleLength(rightRaw) + 2 : 0));
   const fittedStatus = visibleLength(statusText) > maxStatusWidth
@@ -847,13 +851,13 @@ export function buildDashboardMenuItems(state) {
   if (hasConflictAttention) {
     items.push({
       value: rec.action,
-      label: state.merging ? 'Resolve merge conflicts' : `Resolve ${state.totalConflicts} conflict(s)`,
+      label: state.merging
+        ? `Resolve ${state.conflicts.length} merge ${plural(state.conflicts.length, 'conflict')}`
+        : `Resolve ${state.totalConflicts} ${plural(state.totalConflicts, 'conflict')}`,
       recommended: true,
       mode: rec.mode,
       description: rec.description,
       safetyNote: rec.safetyNote,
-      badge: state.merging ? `${state.conflicts.length} file${state.conflicts.length === 1 ? '' : 's'}` : `${state.totalConflicts}`,
-      badgeTone: 'err',
     });
   }
 
@@ -886,7 +890,7 @@ export function buildDashboardMenuItems(state) {
       label: 'Update from GitHub',
       ...(state.counts.upstreamUpdates
         ? badgeIf(state.counts.upstreamUpdates, `${state.counts.upstreamUpdates} ${plural(state.counts.upstreamUpdates, 'update')}`, 'warn')
-        : { badge: 'Pull newer third-party skills', badgeTone: 'muted' }),
+        : { badge: 'upstream skills', badgeTone: 'muted' }),
       mode: 'read-only',
       description: 'Pull newer versions of external GitHub skills (distinct from Sync).',
       safetyNote: 'Checks read-only first; asks confirmation before pulling.',

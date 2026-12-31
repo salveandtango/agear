@@ -116,7 +116,7 @@ export async function runOnboardWizard(opts = {}) {
       const toolsPick = await multiSelect({
         headerLines: brandHeader,
         title: 'Step 2/2 — AI Tools on This Machine',
-        subtitle: 'Detected tools are pre-selected. Press Enter to connect & project immediately (Esc goes back).',
+        subtitle: 'Detected tools are pre-selected.',
         footerHint: '↑/↓ Move · Space Toggle · a All · u Unmark · Enter Finish & Apply · Esc Back',
         items: toolsCatalog.map(tool => {
           const capabilities = [tool.skillTarget ? 'skills' : null, tool.host ? 'ext' : null]

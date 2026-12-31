@@ -1051,7 +1051,7 @@ test('Delta P1-2: 10-item Home dashboard fits completely inside 80x24 with zero 
     io,
   });
   const frame = stripAnsi(io.frames[0]);
-  assert.match(frame, /Resolve merge conflicts/);
+  assert.match(frame, /Resolve 1 merge conflict/);
   assert.match(frame, /Settings ›/);
   assert.match(frame, /Exit/);
   assert.doesNotMatch(frame, /↓ \d+ more below/);
@@ -1201,7 +1201,7 @@ test('Fiky fix 2: SKILL.md body hunk runs frontmatter gate and reports PASS (not
     const io = createScriptedTuiIO(['enter', 'a', 'y', 'n', 'escape', 'escape'], { columns: 100, rows: 30 });
     await runConflictResolver({ io, extraConflictActions });
     const out = stripAnsi(io.frames.join('\n'));
-    assert.match(out, /Valid SKILL\.md frontmatter — Valid YAML frontmatter/);
+    assert.match(out, /Checks passed · no secrets · no placeholders/);
     assert.doesNotMatch(out, /N\/A \(not a SKILL\.md file\)/);
   });
 });

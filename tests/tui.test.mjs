@@ -93,7 +93,7 @@ test('fresh machine TUI recommends Setup Wizard, completes onboarding with previ
   // 2. Step 2/2: unified AI tools (claude detected & pre-checked!) -> Enter (single atomic init+save+apply)
   // 3. Lands directly on live refreshed dashboard -> Esc to quit
   const tuiIO = createScriptedTuiIO([
-    'down', 'enter',
+    'enter',
     ...bareRemote.split(''), 'enter',
     'enter',
     'escape',
@@ -581,8 +581,8 @@ test('Sync preview lists new adoptable skills and local staged/modified changes 
   assert.match(syncFrames, /2 local · 1 new/);
   assert.match(syncFrames, /Confirm Sync — Preview/);
   assert.match(syncFrames, /Adopt 1 new skill\(s\): brand-new/);
-  assert.match(syncFrames, /Commit 2 local repo change\(s\):.*skill\/staged-skill \[staged\]/);
-  assert.match(syncFrames, /Commit 2 local repo change\(s\):.*skill\/mod-skill \[modified\]/);
+  assert.match(syncFrames.replace(/\s+/gu, ' '), /Commit 2 local repo change\(s\):.*skill\/staged-skill \[staged\]/);
+  assert.match(syncFrames.replace(/\s+/gu, ' '), /Commit 2 local repo change\(s\):.*skill\/mod-skill \[modified\]/);
   assert.match(syncFrames, /Preview/);
   assert.doesNotMatch(syncFrames, /Sync Review|Upstream Updates Available/);
 
@@ -828,7 +828,7 @@ test('TUI sync with a configured remote keeps remote fetch/merge reachable from 
   const text = io.frames.join('\n');
   assert.match(text, /Confirm Sync — Preview/);
   assert.match(text, /Fetch\/merge from origin, push any new commits, and apply to your AI tools/);
-  assert.match(text, /No local code changes detected — sync will still check origin for updates from other\s+machines\./);
+  assert.match(text.replace(/\s+/gu, ' '), /No local code changes detected — sync will still check origin for updates from other machines\./);
   assert.doesNotMatch(text, /No changes to sync\./);
 });
 
@@ -900,7 +900,7 @@ test('2-step TUI setup tries clone first and only prompts inline gh auth login o
   // First-Run Home -> Start guided setup -> owner/repo -> Step 2 Esc back -> Enter -> Step 2 Enter
   // -> clone throws auth error -> inline GitHub Login Needed prompt -> Enter -> retry clone succeeds -> dashboard -> Esc
   const io = createScriptedTuiIO([
-    'down', 'enter',
+    'enter',
     ...'acme/agent-skills'.split(''), 'enter',
     'escape',   // Back to Step 1: previously entered owner/repo must still be pre-filled!
     'enter',    // Re-submit preserved URL
@@ -1192,7 +1192,7 @@ test('Pixel wordmark renders in TUI dashboard, onboarding wizard, narrow termina
 
   // Fresh machine `agear` (First-Run Home -> Start guided setup -> dashboard) displays wordmark on onboarding wizard & rounded card on dashboard
   const io = createScriptedTuiIO([
-    'down', 'enter',
+    'enter',
     ...bareRemote.split(''), 'enter',
     'enter',
     'escape',

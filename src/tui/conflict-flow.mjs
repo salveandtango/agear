@@ -100,7 +100,9 @@ function hunkCalloutLimit(io, fallback = 12) {
 
 function splitDiffLines(text) {
   const raw = String(text ?? '').replace(/\r\n?/gu, '\n').split('\n');
-  const cleaned = raw.map(line => line.replace(/^ {4}/u, ''));
+  const cleaned = raw
+    .map(line => line.replace(/^ {4}/u, ''))
+    .filter(line => !/^(?:---|\+\+\+|@@|diff --git |index )/u.test(line));
   while (cleaned.length && !cleaned[0].trim()) cleaned.shift();
   while (cleaned.length && !cleaned[cleaned.length - 1].trim()) cleaned.pop();
   return cleaned;
@@ -613,6 +615,7 @@ async function resolveDeleteModifyEntry(ctx, entry) {
     `  ${t.warn('!')} ${t.warn(scenario)}`,
     '',
     ...conflictDiffBlock(conflict, hunkCalloutLimit(ctx.io, 8)).map(line => `  ${line}`),
+    '',
   ];
   const options = subkind === 'deleted-remotely'
     ? [

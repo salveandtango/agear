@@ -489,7 +489,7 @@ export async function selectMenu({
     if (!searchable) return { type: 'cancel', query, markedValues: [...marked] };
   }
 
-  const maxWidth = Math.max(24, io.columns - 2);
+  const maxWidth = Math.max(24, Math.min(io.columns - 2, 88));
 
   while (true) {
     const rawView = searchable
@@ -518,9 +518,6 @@ export async function selectMenu({
       }
       if (selected.description) {
         detailLines.push(t.muted(selected.description));
-      }
-      if (selected.safetyNote) {
-        detailLines.push(t.muted(`Safety: ${selected.safetyNote}`));
       }
     }
     if (multiMark && marked.size > 0) {
@@ -594,7 +591,7 @@ export async function selectMenu({
     if (start > 0) {
       bodyLines.push(t.muted(`  ↑ ${start} more above`));
     }
-    const rowWidth = Math.min(maxWidth, 76);
+    const rowWidth = maxWidth;
     for (let i = start; i < end; i++) {
       const item = visibleItems[i];
       if (item.spacer) {
@@ -624,7 +621,7 @@ export async function selectMenu({
 
       if (highlightRow && isSelected) {
         const plainBadge = item.badge ? stripAnsi(String(item.badge)) : '';
-        const plainLeft = ` ${pointer} ${markPrefix}${stripAnsi(fittedLabel)}`;
+        const plainLeft = `${pointer} ${markPrefix}${stripAnsi(fittedLabel)}`;
         const rightPart = plainBadge ? `  ${plainBadge} ` : ' ';
         const gap = Math.max(1, rowWidth - visibleLength(plainLeft) - visibleLength(rightPart));
         const inner = `${plainLeft}${' '.repeat(gap)}${rightPart}`;
@@ -677,7 +674,7 @@ export async function selectMenu({
 
     const screen = [
       ...activeHeaderLines.map(l => (visibleLength(l) > maxWidth + 2 ? clipVisible(l, maxWidth + 2) : l)),
-      ...(compactRows ? [] : ['']),
+      ...(!showDetailBox || !compactRows ? [''] : []),
       ...bodyLines,
       ...(showDetailBox ? [
         '',
@@ -850,11 +847,12 @@ export async function multiSelect({
   let errorMsg = '';
 
   while (true) {
-    const maxWidth = Math.max(24, io.columns - 2);
+    const maxWidth = Math.max(24, Math.min(io.columns - 2, 88));
+    const clippedSub = subtitle ? clipVisible(String(subtitle), Math.max(16, maxWidth - 2)) : '';
     const lines = [
       ...(headerLines.length ? [...headerLines, ''] : []),
       `  ${t.heading(title)}`,
-      ...(subtitle ? [`  ${t.muted(subtitle)}`] : []),
+      ...(clippedSub ? [`  ${t.muted(clippedSub)}`] : []),
       '',
     ];
 

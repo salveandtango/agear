@@ -87,7 +87,7 @@ export function validateAiMergedContent(text, targetRel, repoPath = null, { chec
     allowRules,
   );
   gates.push({
-    name: 'Zero secret findings',
+    name: 'No secrets',
     ok: secretFindings.length === 0,
     detail: secretFindings.length === 0
       ? '0 secret findings'
@@ -122,12 +122,23 @@ function colorizeDiffLines(beforeText, afterText, { oldLabel = 'before', newLabe
   return rendered;
 }
 
-function renderGateLines(gates) {
+function renderGateLines(gates, { envCount = null } = {}) {
+  if (gates.length > 0 && gates.every(g => g.ok)) {
+    const envPart = Number.isFinite(envCount) && envCount > 0 ? ` · ${envCount} env mapped` : '';
+    return [`  ${t.ok('✓')} ${t.ok(`Checks passed · no secrets · no placeholders${envPart}`)}`];
+  }
   return gates.map(g =>
     g.ok
-      ? `  ${t.ok('✓')} ${t.ok(g.name)} ${t.muted(`— ${g.detail}`)}`
+      ? `  ${t.ok('✓')} ${t.ok(g.name)}`
       : `  ${icon.err()} ${t.err(g.name)} ${t.muted(`— ${g.detail}`)}`,
   );
+}
+
+function humanizeConflictScope(scope) {
+  if (scope === 'git-hunk') return 'this hunk';
+  if (scope === 'git-whole-file') return 'full file';
+  if (scope === 'projection') return 'local vs repo';
+  return String(scope ?? 'file');
 }
 
 /**
@@ -304,20 +315,20 @@ async function reviewAiCandidateLoop({
 
   while (true) {
     const validation = validateFn(candidate);
+    const isCompact = (Number(io?.rows) || 30) <= 24;
     const diffLines = colorizeDiffLines(beforeText, candidate, {
       oldLabel: `before/${targetRel}`,
       newLabel: `ai/${targetRel}`,
-      maxLines: Math.max(6, Math.min(18, (Number(io?.rows) || 30) - 18)),
-      maxWidth: Math.max(30, (Number(io?.columns) || 80) - 8),
+      maxLines: isCompact ? 5 : Math.max(6, Math.min(18, (Number(io?.rows) || 30) - 18)),
+      maxWidth: Math.max(30, Math.min((Number(io?.columns) || 80) - 8, 82)),
     });
 
     const headerLines = [
       `  ${icon.info()} ${t.heading(title)}`,
       `  ${t.muted(`Source: ${cliLabel}`)}`,
       `  ${t.heading('Summary:')} ${summary}`,
-      ...extraMetaLines,
-      '',
-      ...renderGateLines(validation.gates),
+      ...(isCompact ? [] : extraMetaLines),
+      ...renderGateLines(validation.gates, { envCount: extraMetaLines.length || null }),
       '',
       ...callout('Diff Preview', diffLines, validation.ok ? 'info' : 'warn').split('\n').map(l => `  ${l}`),
     ];
@@ -444,7 +455,7 @@ export function buildAiConflictAction({
       const chosen = await confirmAndChooseAiCli({
         title: `AI Conflict Assist · ${texts.targetRel}`,
         willDo: [
-          `Send ${texts.targetRel} (${scope}) via stdin`,
+          `Send ${texts.targetRel} (${humanizeConflictScope(scope)}) via stdin`,
           'Show summary, 3 validation checks, and diff preview before applying',
         ],
         willNotTouch: [

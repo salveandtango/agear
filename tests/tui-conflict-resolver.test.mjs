@@ -448,7 +448,7 @@ writeFileSync(target, '<<<<<<< HEAD\\nlocal\\n=======\\nremote\\n>>>>>>> origin/
   assert.match(markerText, /not the full file/);
   assert.match(markerText, /CONFLICT_MARKERS_PRESENT/);
   assert.match(markerText, /conflict markers/i);
-  assert.match(markerText, /<<<<<<< \/ ======= \/\n\s+>>>>>>>\)\./);
+  assert.match(markerText.replace(/\s+/gu, ' '), /<<<<<<< \/ ======= \/ >>>>>>>/);
   assert.equal(runGit(['rev-parse', 'HEAD'], { cwd: repoB }).stdout.trim(), headBefore);
   assert.equal(mergeInProgress(repoB), true);
   assert.match(readFileSync(conflictedFile, 'utf8'), /<<<<<<< /);
@@ -598,7 +598,7 @@ test('TUI dashboard conflicts entry opens the same nested resolver list', async 
   await runCliResult([], { tuiIO: io, offlineUpstreamCheck: true });
   const text = stripAnsi(io.frames.join('\n'));
   assert.match(text, /╭─ ◆ agear/);
-  assert.match(text, /Resolve merge conflicts/);
+  assert.match(text, /Resolve 1 merge conflict/);
   assert.match(text, /Merge Conflicts \(0\/1 resolved\)/);
   assert.match(text, /1 hunk · unresolved/);
   assert.match(text, /Abort in-progress merge \(--abort\)/);

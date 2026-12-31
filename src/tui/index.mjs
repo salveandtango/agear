@@ -29,7 +29,7 @@ import {
   planEnvProfileRemoval,
 } from '../core/env.mjs';
 import { formatSecretFindings, loadAllowSecretRules, scanMappedFilesForSecrets } from '../core/safety.mjs';
-import { callout, formatInlineOrBulletList, icon, truncateVisible } from '../core/ui.mjs';
+import { callout, formatInlineOrBulletList, icon, truncateVisible, wrapVisible } from '../core/ui.mjs';
 import { checkForStartupUpdate, getCachedUpdate, readUpdateCheckCache, shouldSkipUpdateCheck } from '../core/update-check.mjs';
 import { auditLocalSkills } from '../hosts/skills.mjs';
 import { runSkillBrowser } from './browser.mjs';
@@ -145,11 +145,14 @@ export async function runSecretRecoveryLoop({
         if (!Object.prototype.hasOwnProperty.call(hotkeys, hk)) hotkeys[hk] = extra.value;
       }
     }
+    const hasAi = (Array.isArray(extraSecretActions) ? extraSecretActions : []).some(a => String(a?.hotkey || '').toLowerCase() === 'a');
     const pick = await selectMenu({
       headerLines,
       items,
       statusBanner,
-      footerHint: '↑/↓ Move · Enter Select · e Edit · o Open · Esc Cancel',
+      footerHint: hasAi
+        ? '↑/↓ Move · Enter Select · a AI · e Edit · o Open · Esc Cancel'
+        : '↑/↓ Move · Enter Select · e Edit · o Open · Esc Cancel',
       hotkeys,
       io,
     });
@@ -321,12 +324,12 @@ export async function runInteractiveDoctor({
         : [`Total estimated metadata footprint: ~${totalTokens} tokens / session`];
       items.push({
         value: 'tokens',
-        label: '• Context token footprint',
+        label: '• Tokens',
         badge: `~${totalTokens}t ›`,
         badgeTone: 'muted',
-        description: `Press Enter to view per-skill token estimates vertically.`,
+        description: `Per-skill metadata token estimates.`,
         subItems: tokenRows,
-        check: { title: 'Context token footprint', status: 'info', detail: `~${totalTokens} tokens / session` },
+        check: { title: 'Tokens', status: 'info', detail: `~${totalTokens} tokens / session` },
       });
     }
 
@@ -465,9 +468,11 @@ export async function runTui(opts = {}) {
           );
         const headerLines = renderDashboardHeader(state, pkg.version, { columns: io.columns, rows: io.rows, updateInfo });
         const items = buildDashboardMenuItems(state);
+        const defaultIdx = !state.initialized ? items.findIndex(it => it.value === 'onboard') : -1;
         const pick = await selectMenu({
           headerLines,
           items,
+          initialIndex: defaultIdx,
           footerHint: state.cfg?.syncMode === 'read-only'
             ? 'read-only · ↑↓ move · Enter open · ? help'
             : '↑↓ move · Enter open · ? help',
@@ -725,14 +730,34 @@ export async function runTui(opts = {}) {
             continue;
           }
           let ok = false;
+          const homeDir = process.env.HOME || process.env.USERPROFILE || '';
+          const maxPreviewRows = Math.max(2, Math.min(8, (Number(io?.rows) || 30) - 16));
+          const compactPreviewLines = plan.previewText
+            ? plan.previewText
+              .split(/\r?\n/u)
+              .map(line => {
+                let s = line;
+                if (homeDir) s = s.replaceAll(homeDir, '~');
+                return s.replace(/\s+·\s*$/u, '');
+              })
+              .filter(line => !/^\s*(?:---|\+\+\+|@@)\s/u.test(line))
+              .slice(0, maxPreviewRows)
+            : [];
+          const wrapSyncLine = (line) => wrapVisible(line, Math.max(24, Math.min((Number(io?.columns) || 80) - 8, 82)));
           while (true) {
             const syncPick = await selectMenu({
               headerLines: [
                 `  ${icon.info()} ${t.heading(plan.title)}`,
-                ...plan.willDo.map(l => `    ${icon.bullet()} ${l}`),
-                ...(plan.notices?.length ? ['', ...plan.notices.map(n => `    ${icon.warn()} ${t.warn(n)}`)] : []),
-                ...(plan.previewText
-                  ? ['', ...callout('Preview', plan.previewText.split(/\r?\n/u).slice(0, 10), 'info').split('\n').map(l => `  ${l}`)]
+                ...plan.willDo.slice(0, 3).flatMap(l => {
+                  const wrapped = wrapSyncLine(l);
+                  return wrapped.map((w, idx) => (idx === 0 ? `    ${icon.bullet()} ${w}` : `      ${w}`));
+                }),
+                ...(plan.notices?.length ? ['', ...plan.notices.slice(0, 2).flatMap(n => {
+                  const wrapped = wrapSyncLine(n);
+                  return wrapped.map((w, idx) => (idx === 0 ? `    ${icon.warn()} ${t.warn(w)}` : `      ${t.warn(w)}`));
+                })] : []),
+                ...(compactPreviewLines.length
+                  ? ['', ...callout('Preview', compactPreviewLines, 'info').split('\n').map(l => `  ${l}`)]
                   : []),
               ],
               items: [

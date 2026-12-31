@@ -173,7 +173,6 @@ export async function runAddProjectFlow({ io }) {
   let inferred = null;
   const dirPrompt = await textPrompt({
     title: 'Add a Local Project',
-    subtitle: 'Paste a project folder, a skill folder inside it (e.g. .claude/skills), or a single skill folder.',
     promptLabel: 'Path:',
     placeholder: '~/workspace/my-app',
     allowEmpty: false,

@@ -5,11 +5,27 @@ import { inspectMcp } from '../hosts/mcp.mjs';
 import { confirmAction, outputViewer, selectMenu } from './terminal.mjs';
 import { t } from './theme.mjs';
 
+function humanizeMcpStatus(rawStatus) {
+  const s = String(rawStatus ?? '').toLowerCase();
+  if (s === 'synced' || s === 'ok') return 'synced';
+  if (s === 'needs-apply' || s === 'needs-update' || s === 'pending') return 'pending';
+  if (s.includes('conflict')) return 'conflict';
+  if (s === 'missing') return 'missing';
+  return s.replace(/[-_]+/gu, ' ');
+}
+
 function summarizeHostStatuses(serverId, hostsReport = {}) {
-  const parts = [];
+  const byStatus = new Map();
   for (const [host, report] of Object.entries(hostsReport)) {
     const hit = (report?.items ?? []).find(it => it.id === serverId);
-    if (hit) parts.push(`${host}:${hit.status}`);
+    if (!hit) continue;
+    const status = humanizeMcpStatus(hit.status);
+    if (!byStatus.has(status)) byStatus.set(status, []);
+    byStatus.get(status).push(host);
+  }
+  const parts = [];
+  for (const [status, hosts] of byStatus.entries()) {
+    parts.push(`${hosts.join(' · ')}  ${status}`);
   }
   return parts;
 }
@@ -61,7 +77,9 @@ export async function runMcpScreen({ io, envOpts = {}, onMutated = null }) {
         const hostParts = summarizeHostStatuses(srv.id, report.hosts);
         const missing = missingByServer.get(srv.id);
         const hasConflict = reportConflicts.some(c => c.itemId === srv.id);
-        const modeTag = srv.transport === 'stdio' ? `stdio/${srv.secretDelivery}` : 'http/env-ref';
+        const modeTag = srv.transport === 'stdio'
+          ? (srv.secretDelivery === 'wrap' ? 'local command · env-wrapped' : 'local command')
+          : 'HTTP · env-wrapped';
         const badge = hasConflict
           ? 'conflict'
           : missing?.missingKeys?.length
