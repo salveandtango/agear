@@ -7,18 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
+### Added
 
-- **TUI v0.3.0 PR-1: First-Run Home, 4-group dashboard, Browse/MCP upgrades & smart external editor** (#47):
+- **TUI v0.3.0 UX Overhaul** (#47):
   - Zero-write uninitialized First-Run Home reusing `doctor`'s local skill inventory, duplicate detection, and token estimation with explicit reassurance and two primary actions (read-only diagnostics and guided setup);
-  - Categorized 4-group dashboard (`Sync & Updates`, `Gear & Projects`, `Diagnostics & Secrets`, `Settings`) with contextual safety labels, conditional `Attention` entry routing conflicts directly to the interactive resolver, and `?` shortcuts overlay;
-  - Skills Browser displays scope and estimated tokens with `[e]` edit `SKILL.md`, `[o]` open in default app + wait & re-check, and `[m]` Global ↔ Project move; added `MCP Server Templates` TUI screen;
+  - Compact 80×24 zero-scroll Home dashboard with contextual safety labels, conditional `Attention` entry routing conflicts directly to the interactive resolver, vertical Doctor sub-views, `Settings ›` sub-menu, and `?` shortcuts overlay;
+  - Skills Browser displays scope and estimated tokens with `[a]` add, `[e]` edit `SKILL.md`, `[o]` open in default app + wait & re-check, `[m]` Global ↔ Project move, and `[s]` Share; added `MCP Server Templates` TUI screen;
   - Shared `src/tui/external-edit.mjs` with zero-config smart editor resolution (`$VISUAL`/`$EDITOR` → `code`/`cursor`/`zed --wait` → POSIX `nano`/`vim` / Windows `notepad.exe`), shell-free OS default-app open, and `SECRET_DETECTED` sync recovery loop.
-- **TUI v0.3.0 PR-2: Local AI CLI conflict assist, zero-egress secret refactoring & isolated sandbox demo** (#48):
-  - Added two-tier local AI CLI detection & shell-free stdin invocation (`src/core/ai-cli.mjs`) supporting `claude`, `codex`, `gemini`, `opencode`, and `pi` with read-only flags, isolated empty temp `cwd`, ANSI/balanced-JSON parsing, Windows `.cmd` tree-kill timeout handling, and `agear config set preferredCli <claude|codex|gemini|opencode|pi|auto>`;
+- **Local AI CLI Conflict Assist & Zero-Egress Secret Refactoring** (#48):
+  - Added two-tier local AI CLI detection & shell-free stdin invocation (`src/core/ai-cli.mjs`) supporting `claude`, `codex`, `gemini`, `opencode`, and `pi` with read-only flags, isolated empty temp `cwd`, ANSI/balanced-JSON parsing, Windows `.cmd` tree-kill timeout handling, `agear config set preferredCli <claude|codex|gemini|opencode|pi|auto>`, and Tab completion;
   - Added zero-egress secret placeholder refactoring (`src/core/ai-secret-refactor.mjs`) with outer-span compound masking, full-file literal sweep, PEM private key manual-only guard, pre-send egress check, deterministic post-response validation, explicit global-scope `env-profiles.json` isolation, and atomic rollback on failure;
-  - Wired `[a]` AI assist into TUI and interactive CLI `agear sync` / `agear resolve` with explicit `y`/`n` consent, full-file `SKILL.md` frontmatter validation for hunks, non-`SKILL.md` projection divergence pre-check, diff preview (`[y]` Apply / `[e]` Tweak / `[n]` Discard), and atomic projection reconciliation;
-  - Added `scripts/demo-v030-sandbox.mjs` (excluded from npm tarball) for isolated real-terminal demos of `first-run`, `dashboard`, `conflict`, and `secret` with `--mock-ai` and read-only host auth bridging.
+  - Wired `[a]` AI assist into TUI and interactive CLI `agear sync` / `agear resolve` with explicit `y`/`n` consent, full-file `SKILL.md` frontmatter validation for hunks, non-`SKILL.md` projection divergence pre-check, diff preview (`[y]` Apply / `[e]` Tweak / `[n]` Discard), and atomic projection reconciliation.
+- **Standalone External Project Repos & Consumer Mode** (#49):
+  - Added `agear project detach <project> <repo-url> [--read-only] [--no-pointer] [-b <branch>] [--dry-run] [-j]` to migrate an embedded project to its own Git repo with a dual-machine `source.json` migration pointer and automatic `.git/info/exclude` management;
+  - Added `agear join <repo-url> [--project [dir]] [--read-write] [-b <branch>] [-j]` (works without `agear init`, defaults to read-only consumer mode) and `agear leave <source-id|repo|project> [-j]` (preserves dirty local copies);
+  - Enforced 4-layer read-only isolation (consumer ledger, no-harvest guards, `source.json` pointer safety, and unified `agear-source.json` manifest with `deprecated` tombstone handling);
+  - Updated `src/commands/sync.mjs` (`externalSources` in `--pull-only` JSON) and `src/tui/projects.mjs` (`defaultValue` in Join prompt).
+- **Selective Subset Copy-Share** (#50):
+  - Added `agear share` (interactive TTY `TuiIO` wizard with `Esc` popping 1 step), `share create`, `share push` (`--all`, `--dry-run`, `--create-repo`), `share pull`, `share list`, and `share remove` (`--dry-run`) backed by atomic `shares.json` (`<personalRepo>/shares.json` in read-write mode, fallback `<configDir>/shares.json`);
+  - Mandatory pre-push and pre-import secret scans (`scanMappedFilesForSecrets` with empty external path allow-rules, exit `3` `SECRET_DETECTED`, inline `agear:allow-secret` honored), covering unharvested dirty local project files even in `--dry-run`, plus `READ_ONLY_MODE` and bound-project dirty-draft protections on `share pull`;
+  - Pure `git ls-remote` probe failing closed with `SHARE_REMOTE_UNREACHABLE` on SSH/network/403 errors, optional shell-free `gh repo create <owner/repo> --private` confirmation/flag when missing on GitHub, unified `agear-source.json` + auto-generated `README.md` (`@salveandtango/agear`), and `deprecated` tombstone lifecycle;
+  - Integrated `[s] Share` into TUI `Skills` browser (footer `< 62` cols, cross-scope marking guard, remove confirmation) and dynamic `<share-name>` + comma-separated `--skills` Tab completion in `src/core/complete.mjs`.
+- **Isolated 6-Scenario Sandbox Demo (`scripts/demo-v030-sandbox.mjs`, excluded from npm tarball)**:
+  - Interactive scenarios for `first-run`, `dashboard`, `conflict`, `secret`, `detach-join`, and `share` (pure local bare Git repos, zero network, never touches real `~/.agear` or `~/FWDProject`).
 
 
 ## [0.2.1] - 2026-12-29
