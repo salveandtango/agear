@@ -920,15 +920,15 @@ export async function runSkillBrowser({
             const targets = Array.isArray(cfg.skillTargets) ? cfg.skillTargets : [];
             const names = [...new Set(targets.map(p => {
               const norm = String(p).replace(/\\/gu, '/');
-              if (norm.includes('/.claude/')) return 'claude';
-              if (norm.includes('/.codex/')) return 'codex';
-              if (norm.includes('/.opencode/') || norm.includes('/opencode/')) return 'opencode';
-              if (norm.includes('/.cursor/')) return 'cursor';
-              if (norm.includes('/.agents/')) return 'agents';
-              if (norm.includes('/.cline/')) return 'cline';
-              if (norm.includes('/.github/')) return 'copilot';
-              if (norm.includes('/.roo/')) return 'roo';
-              if (norm.includes('/.codebuddy/')) return 'codebuddy';
+              if (norm.includes('/.claude/')) return 'Claude Code';
+              if (norm.includes('/.codex/')) return 'Codex';
+              if (norm.includes('/.opencode/') || norm.includes('/opencode/')) return 'OpenCode';
+              if (norm.includes('/.cursor/')) return 'Cursor';
+              if (norm.includes('/.agents/')) return 'all tools (shared)';
+              if (norm.includes('/.cline/')) return 'Cline';
+              if (norm.includes('/.github/')) return 'GitHub Copilot';
+              if (norm.includes('/.roo/')) return 'Roo Code';
+              if (norm.includes('/.codebuddy/')) return 'CodeBuddy';
               return null;
             }).filter(Boolean))];
             return names.join(' · ');

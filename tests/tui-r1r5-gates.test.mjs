@@ -162,6 +162,9 @@ test('R2: plural/displayPath helpers and 80x24 frame-scan lint across core scree
       const checkHeight = name.startsWith('mcp-') || name.startsWith('doctor-') || name.startsWith('browse-');
       const errs = lintTuiFrame(text, { maxRows: checkHeight ? 24 : 0 });
       assert.deepEqual(errs, [], `frame ${name} failed R2 lint: ${errs.join(', ')}`);
+      if (name.startsWith('browse-')) {
+        assert.doesNotMatch(text, /Tools\s+agents\b/u, 'Skill Detail must use human tool name, not raw "agents"');
+      }
     }
 
     // Explicit negative test: old Doctor frame with mid-word clips MUST fail lintTuiFrame.
