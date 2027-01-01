@@ -673,7 +673,7 @@ test('P1-2: read-only status, status -j, and TUI Sync badge never emit write act
   const syncWithBadge = buildDashboardMenuItems(behindApplyState).find(it => it.value === 'sync' && !it.recommended);
   assert.equal(syncWithBadge.badge, '2 behind · 1 apply');
   const headerBehind = renderDashboardHeader(behindApplyState, '0.1.5', { columns: 100 }).join('\n');
-  assert.match(headerBehind, /2 behind remote|2 changes ready/u);
+  assert.match(headerBehind, /1 to sync/u);
 });
 
 test('P1-4: SSH transport errors are not misclassified as REMOTE_NOT_FOUND while genuine SSH 404 still is', async t => {

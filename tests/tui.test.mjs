@@ -192,8 +192,9 @@ test('Unified confirmation defaults to Confirm (Esc cancels, Enter confirms), an
     'down', 'down', 'enter',                 // open Skills (Browse)
     '/', ...'beta'.split(''), 'enter',       // live search "beta" -> Enter focuses filtered list (beta-docs)
     'enter',                                 // open detail actions for beta-docs
-    'down', 'down', 'down', 'down', 'enter', // pick Remove (index 4: edit, open, move, diff, remove)
-    'escape',                                // Esc on confirmAction -> cancels and stays in Browse
+    'up', 'enter',                           // pick Remove (last item)
+    'escape',                                // Esc on confirmAction -> cancels and stays in detail
+    'escape',                                // exit detail -> back to Browse
     'escape',                                // exit browser -> back to dashboard
     'escape',                                // exit dashboard
   ]);
@@ -208,7 +209,7 @@ test('Unified confirmation defaults to Confirm (Esc cancels, Enter confirms), an
     'down', 'down', 'enter',                 // open Skills (Browse)
     '/', ...'beta'.split(''), 'enter',       // search "beta" -> focuses list (beta-docs)
     'enter',                                 // open detail actions for beta-docs
-    'down', 'down', 'down', 'down', 'enter', // Remove -> confirmAction (Confirm highlighted by default)
+    'up', 'enter',                           // Remove -> confirmAction (Confirm highlighted by default)
     'enter',                                 // Enter confirms deletion -> returns directly to Browse
     'escape',                                // back to refreshed dashboard!
     'escape',                                // exit dashboard
@@ -337,7 +338,7 @@ test('TUI dashboard recommends "Sync to adopt", cancels from the single sync pre
   await runCli(['tui'], { tuiIO: cancelIO });
   const cancelFrames = cancelIO.frames.join('\n');
   assert.match(cancelFrames, /Confirm Sync — Preview/);
-  assert.match(cancelFrames, /Adopt 1 new skill\(s\): project\/billing-ui\/bill-ui/);
+  assert.match(cancelFrames, /Adopt 1 new skill: project\/billing-ui\/bill-ui/);
   assert.doesNotMatch(cancelFrames, /Sync Review|Upstream Updates Available/);
   assert.deepEqual(loadConfig().ignoredSkills, []);
   const unchangedState = buildDashboardState();
@@ -354,7 +355,7 @@ test('TUI dashboard recommends "Sync to adopt", cancels from the single sync pre
   ]);
   await runCli(['tui'], { tuiIO: adoptIO });
   const adoptFrames = adoptIO.frames.join('\n');
-  assert.match(adoptFrames, /Adopt 1 new skill\(s\): project\/billing-ui\/bill-ui/);
+  assert.match(adoptFrames, /Adopt 1 new skill: project\/billing-ui\/bill-ui/);
   assert.match(adoptFrames, /Adopted 1 new skill\(s\)/);
   assert.equal(adoptIO.frames.filter(f => /Confirm Sync — Preview/.test(f)).length, 1, 'sync must ask for a single confirmation');
   assert.equal(existsSync(join(repo, 'projects', 'billing-ui', 'skills', 'bill-ui', 'SKILL.md')), true);
@@ -437,7 +438,7 @@ test('Remove Skill or Extension marks items with Space/a/u and deletes in two En
   assert.match(combinedRemove, /❯ × skill\/alpha-git\s+marked/);
   assert.match(combinedRemove, /Marked\s+2 selected/);
   assert.match(combinedRemove, /Confirm Removal \(2 items\)/);
-  assert.match(combinedRemove, /Removed 2 item\(s\)/);
+  assert.match(combinedRemove, /Removed 2 items/);
   assert.equal(existsSync(join(repo, 'skills', 'alpha-git')), false);
   assert.equal(existsSync(ompExt), false);
   assert.equal(existsSync(join(repo, 'skills', 'beta-docs', 'SKILL.md')), true);
@@ -578,11 +579,11 @@ test('Sync preview lists new adoptable skills and local staged/modified changes 
   ]);
   await runCli(['tui'], { tuiIO: syncViewIO });
   const syncFrames = syncViewIO.frames.join('\n');
-  assert.match(syncFrames, /2 local · 1 new/);
+  assert.match(syncFrames, /5 to sync/);
   assert.match(syncFrames, /Confirm Sync — Preview/);
-  assert.match(syncFrames, /Adopt 1 new skill\(s\): brand-new/);
-  assert.match(syncFrames.replace(/\s+/gu, ' '), /Commit 2 local repo change\(s\):.*skill\/staged-skill \[staged\]/);
-  assert.match(syncFrames.replace(/\s+/gu, ' '), /Commit 2 local repo change\(s\):.*skill\/mod-skill \[modified\]/);
+  assert.match(syncFrames, /Adopt 1 new skill: brand-new/);
+  assert.match(syncFrames.replace(/\s+/gu, ' '), /Commit 2 local repo changes:.*skill\/staged-skill \[staged\]/);
+  assert.match(syncFrames.replace(/\s+/gu, ' '), /Commit 2 local repo changes:.*skill\/mod-skill \[modified\]/);
   assert.match(syncFrames, /Preview/);
   assert.doesNotMatch(syncFrames, /Sync Review|Upstream Updates Available/);
 
@@ -661,7 +662,7 @@ test('Sync preview still displays staged/modified changes when 0 new skills exis
   const frames = io.frames.join('\n');
   assert.match(frames, /Secrets\s+1 removed/);
   assert.match(frames, /Confirm Sync — Preview/);
-  assert.match(frames, /Commit 1 local repo change\(s\): skill\/active-skill \[staged\]/);
+  assert.match(frames, /Commit 1 local repo change: skill\/active-skill \[staged\]/);
   assert.doesNotMatch(frames, /Sync Review/);
   assert.match(frames, /Prune removed skill\(s\) from "shared-profile"/);
   assert.match(frames, /Pruned \[deleted-skill\] from "shared-profile" \(kept: active-skill\)/);
@@ -729,7 +730,7 @@ test('TUI sync renders immediate loading, staged progress, a rotating spinner du
 
   // 3. Exactly one confirmation screen, showing both the action summary and the redacted code diff.
   const previewFrame = frames[previewIdx];
-  assert.match(previewFrame, /Commit 1 local repo change\(s\): skill\/progress-skill \[modified\]/);
+  assert.match(previewFrame, /Commit 1 local repo change: skill\/progress-skill \[modified\]/);
   assert.match(previewFrame, /Preview/);
   assert.match(previewFrame, /# v2 preview/);
   assert.equal(frames.filter(f => /Confirm Sync — Preview/.test(f)).length, 1, 'sync must present a single confirmation');
@@ -1080,7 +1081,7 @@ test('Browse supports Space/a/u batch removal and Projects supports Space batch 
   const cfg = loadConfig();
   assert.equal(cfg.projects['proj-one'], undefined, 'proj-one should be unbound via Projects Space batch');
   assert.equal(cfg.projects['proj-two'], undefined, 'proj-two should be unbound via detail menu');
-  assert.match(text, /Removed 2 item\(s\)/);
+  assert.match(text, /Removed 2 items/);
   assert.match(text, /Unbound project "proj-one"/);
   assert.match(text, /Unbound project "proj-two"/);
   assert.doesNotMatch(text, /Project Unbound/);

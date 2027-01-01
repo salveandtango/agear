@@ -1,59 +1,85 @@
 import { runMcp } from '../commands/mcp.mjs';
 import { loadApplied, loadConfig } from '../core/config.mjs';
-import { icon } from '../core/ui.mjs';
+import { createSecretStore } from '../core/secret-store.mjs';
+import { formatNextSteps, icon, plural } from '../core/ui.mjs';
 import { inspectMcp } from '../hosts/mcp.mjs';
-import { confirmAction, outputViewer, selectMenu } from './terminal.mjs';
+import { confirmAction, outputViewer, selectMenu, textPrompt } from './terminal.mjs';
 import { t } from './theme.mjs';
 
 function humanizeMcpStatus(rawStatus) {
   const s = String(rawStatus ?? '').toLowerCase();
   if (s === 'synced' || s === 'ok') return 'synced';
-  if (s === 'needs-apply' || s === 'needs-update' || s === 'pending') return 'pending';
+  if (s === 'needs-apply' || s === 'needs-update' || s === 'pending') return 'to sync';
   if (s.includes('conflict')) return 'conflict';
   if (s === 'missing') return 'missing';
   return s.replace(/[-_]+/gu, ' ');
 }
 
-function summarizeHostStatuses(serverId, hostsReport = {}) {
-  const byStatus = new Map();
+function summarizeHostPairs(serverId, hostsReport = {}) {
+  const pairs = [];
   for (const [host, report] of Object.entries(hostsReport)) {
     const hit = (report?.items ?? []).find(it => it.id === serverId);
     if (!hit) continue;
-    const status = humanizeMcpStatus(hit.status);
-    if (!byStatus.has(status)) byStatus.set(status, []);
-    byStatus.get(status).push(host);
+    pairs.push({ host, status: humanizeMcpStatus(hit.status) });
   }
-  const parts = [];
-  for (const [status, hosts] of byStatus.entries()) {
-    parts.push(`${hosts.join(' · ')}  ${status}`);
+  return pairs;
+}
+
+function formatToolsLine(pairs = []) {
+  if (!pairs.length) return 'none';
+  return pairs.map(p => {
+    const glyph = p.status === 'synced' ? t.ok('✓') : (p.status === 'conflict' ? t.err('×') : t.accent('↑'));
+    return `${p.host} ${glyph} ${p.status}`;
+  }).join(' · ');
+}
+
+function formatServerRuns(server) {
+  if (server.transport === 'http') {
+    return server.url || '(remote URL)';
   }
-  return parts;
+  const args = Array.isArray(server.args) && server.args.length ? ` ${server.args.join(' ')}` : '';
+  return `${server.command || '(command)'}${args}`;
+}
+
+function formatServerMode(server) {
+  if (server.transport === 'http') return 'remote URL';
+  return server.secretDelivery === 'wrap' ? 'local command · secret wrapped' : 'local command';
+}
+
+function serverNeedsSync(pairs, hasConflict) {
+  if (hasConflict) return false;
+  return pairs.some(p => p.status === 'to sync');
 }
 
 /**
- * Interactive MCP Templates screen listing managed MCP servers, host projection
- * status, and missing env vars with direct navigation to configure missing secrets.
+ * Interactive MCP server screen with clean status list and inline per-server
+ * secret setup & tool apply (never jumps back to Home on secret set or Esc).
  */
 export async function runMcpScreen({ io, envOpts = {}, onMutated = null }) {
-  const viewerCols = Math.max(24, Math.min((io?.columns || 80) - 4, 140));
+  const viewerCols = Math.max(24, Math.min((io?.columns || 80) - 4, 88));
   let statusBanner = '';
 
-  while (true) {
+  const loadSnapshot = () => {
     const cfg = loadConfig();
     const ledger = loadApplied();
+    const report = inspectMcp(cfg.repoPath, cfg, ledger, {
+      env: envOpts.env,
+      secretsFile: envOpts.secretsFile,
+    });
+    return { cfg, ledger, report };
+  };
+
+  while (true) {
     let report;
     try {
-      report = inspectMcp(cfg.repoPath, cfg, ledger, {
-        env: envOpts.env,
-        secretsFile: envOpts.secretsFile,
-      });
+      ({ report } = loadSnapshot());
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const v = await outputViewer({
-        title: 'MCP Templates',
+        title: 'MCP',
         content: `${icon.err()} ${msg}`,
         tone: 'err',
-        backLabel: 'Back to dashboard',
+        backLabel: 'Back',
         io,
       });
       if (v.action === 'quit') return { quit: true };
@@ -65,66 +91,60 @@ export async function runMcpScreen({ io, envOpts = {}, onMutated = null }) {
     const staleItems = report.stale ?? [];
     const reportConflicts = report.conflicts ?? [];
     const missingByServer = new Map((report.missingEnv ?? []).map(m => [m.id, m]));
+
+    let toSyncCount = 0;
+    const serverEntries = servers.map(srv => {
+      const pairs = summarizeHostPairs(srv.id, report.hosts);
+      const missing = missingByServer.get(srv.id) ?? null;
+      const hasConflict = reportConflicts.some(c => c.itemId === srv.id);
+      const needsSync = serverNeedsSync(pairs, hasConflict);
+      if (needsSync) toSyncCount += 1;
+      return { srv, pairs, missing, hasConflict, needsSync };
+    });
+
     const headerLines = [
-      `  ${t.heading('MCP Server Templates')}  ${t.muted(`(${servers.length})`)}`,
-      `  ${t.muted('Managed mcp/*.json templates, host projection status, and required env vars.')}`,
+      `  ${t.heading('MCP')}  ${t.muted(`(${servers.length})`)}`,
     ];
 
     const items = [];
-    if (servers.length > 0) {
-      items.push({ separator: 'Servers' });
-      for (const srv of servers) {
-        const hostParts = summarizeHostStatuses(srv.id, report.hosts);
-        const missing = missingByServer.get(srv.id);
-        const hasConflict = reportConflicts.some(c => c.itemId === srv.id);
-        const modeTag = srv.transport === 'stdio'
-          ? (srv.secretDelivery === 'wrap' ? 'local command · env-wrapped' : 'local command')
-          : 'HTTP · env-wrapped';
-        const badge = hasConflict
-          ? 'conflict'
-          : missing?.missingKeys?.length
-            ? `missing ${missing.missingKeys.length} env`
+    for (const { srv, pairs, missing, hasConflict, needsSync } of serverEntries) {
+      const missingCount = missing?.missingKeys?.length ?? 0;
+      const badge = hasConflict
+        ? '× conflict'
+        : missingCount > 0
+          ? `! secret missing`
+          : needsSync
+            ? '↑ to sync'
             : srv.enabled
-              ? (hostParts.length ? hostParts.join(' · ') : 'ready')
+              ? '✓ synced'
               : 'disabled';
-        const badgeTone = hasConflict ? 'err' : (missing?.missingKeys?.length ? 'warn' : (srv.enabled ? 'ok' : 'muted'));
-        const descParts = [
-          modeTag,
-          ...(hostParts.length ? [`hosts: ${hostParts.join(', ')}`] : ['hosts: none']),
-          ...(srv.env?.length ? [`env: ${srv.env.join(', ')}`] : []),
-          ...(missing?.missingKeys?.length ? [`missing: ${missing.missingKeys.join(', ')}`] : []),
-        ];
-        items.push({
-          value: `server:${srv.id}`,
-          label: srv.id,
-          badge,
-          badgeTone,
-          mode: 'read-only',
-          description: descParts.join(' · '),
-          safetyNote: missing?.missingKeys?.length
-            ? (srv.transport === 'stdio' && srv.secretDelivery === 'wrap'
-              ? 'Select to configure missing secrets in local secrets.env.'
-              : 'HTTP/env-ref servers read OS shell env vars (not secrets.env).')
-            : hasConflict
-              ? 'Local host entry differs from template. Run `agear mcp apply --force` only if you want to overwrite.'
-              : 'Inspect details or manage projections.',
-          server: srv,
-          missing: missing ?? null,
-          hasConflict,
-        });
-      }
+      const badgeTone = hasConflict
+        ? 'err'
+        : (missingCount > 0 || needsSync ? 'warn' : (srv.enabled ? 'ok' : 'muted'));
+      items.push({
+        value: `server:${srv.id}`,
+        label: srv.id,
+        badge,
+        badgeTone,
+        mode: 'read-only',
+        description: `${formatServerMode(srv)} · ${pairs.length ? pairs.map(p => p.host).join(' · ') : 'no tools'}`,
+        server: srv,
+        pairs,
+        missing,
+        hasConflict,
+      });
     }
+
     if (invalidTemplates.length > 0 || staleItems.length > 0) {
       items.push({ separator: 'Issues' });
       for (const inv of invalidTemplates) {
         items.push({
           value: `invalid:${inv.file}`,
           label: inv.file,
-          badge: 'invalid',
+          badge: '× invalid',
           badgeTone: 'err',
           mode: 'read-only',
-          description: inv.error || 'Invalid MCP template JSON.',
-          safetyNote: 'Fix the template file under mcp/*.json before applying.',
+          description: inv.error || 'Invalid MCP server config.',
           invalidTemplate: inv,
         });
       }
@@ -132,109 +152,72 @@ export async function runMcpScreen({ io, envOpts = {}, onMutated = null }) {
         const isConflict = st.status === 'stale-modified' || reportConflicts.some(c => c.itemId === st.id && c.host === st.host);
         items.push({
           value: `stale:${st.host}/${st.id}`,
-          label: `stale/${st.host}/${st.id}`,
-          badge: st.status,
+          label: `${st.host}/${st.id}`,
+          badge: isConflict ? '× conflict' : '↑ to sync',
           badgeTone: isConflict ? 'err' : 'warn',
           mode: 'read-only',
-          description: `Stale host MCP entry on ${st.host} (${st.status}).`,
-          safetyNote: isConflict
-            ? 'Locally modified removed entry is preserved. Run `agear mcp apply --force` to remove.'
-            : 'Run Apply MCP projections to prune this stale entry.',
+          description: `Removed entry on ${st.host}.`,
           staleItem: st,
         });
       }
     }
+
     if (!servers.length && !invalidTemplates.length && !staleItems.length) {
+      headerLines.push(
+        '',
+        `  ${t.muted('No MCP servers configured yet.')}`,
+        '',
+        ...formatNextSteps([
+          { command: 'agear mcp add <id> --command <cmd>', note: 'add a server' },
+          { command: 'agear mcp import --dry-run', note: 'scan existing configs' },
+        ]),
+      );
       items.push({
         value: '__empty__',
-        label: 'No MCP templates configured yet',
+        label: 'No MCP servers yet',
         disabled: true,
-        description: 'Run `agear mcp add <id> ...` or preview existing host configs below.',
       });
+    } else if (toSyncCount > 0) {
+      items.push(
+        { spacer: true },
+        {
+          value: '__apply__',
+          label: `Apply to tools (${toSyncCount})`,
+          mode: 'confirm',
+          description: `Write ${toSyncCount} ${plural(toSyncCount, 'server')} to enabled AI tools.`,
+        },
+      );
     }
-
-    items.push(
-      { separator: 'Actions' },
-      {
-        value: '__apply__',
-        label: 'Apply MCP projections',
-        mode: 'confirm',
-        description: 'Preview and project managed MCP templates to enabled hosts (Claude, Cursor, OpenCode).',
-        safetyNote: 'Runs dry-run preview first and asks before modifying host configs.',
-      },
-      {
-        value: '__import__',
-        label: 'Preview existing host MCP servers (read-only)',
-        mode: 'read-only',
-        description: 'Scan local host configs (secrets redacted) and show `agear mcp add` guidance without writing files.',
-        safetyNote: 'Read-only preview — never modifies host configs or templates.',
-      },
-      {
-        value: '__back__',
-        label: 'Back to dashboard',
-        mode: 'read-only',
-        description: 'Return to the main dashboard.',
-        pinned: true,
-      },
-    );
 
     const pick = await selectMenu({
       headerLines,
       items,
       statusBanner,
-      footerHint: '↑/↓ Move · Enter Select · Esc Back',
+      footerHint: '↑/↓ Move · Enter Open · Esc Back',
       io,
     });
     statusBanner = '';
 
     if (pick.type === 'quit') return { quit: true };
-    if (pick.type === 'cancel' || pick.value === '__back__') return { quit: false };
+    if (pick.type === 'cancel') return { quit: false };
 
     if (pick.value === '__apply__') {
       const dry = runMcp(['apply'], { dryRun: true, columns: viewerCols, ...envOpts });
       const ok = await confirmAction({
-        title: 'Confirm MCP Apply',
-        willDo: ['Project managed mcp/*.json templates to enabled AI host configs'],
-        willNotTouch: ['Unmanaged host MCP entries', 'Your Git remote'],
+        title: `Apply MCP to tools (${toSyncCount})`,
+        willDo: [`Update ${toSyncCount} ${plural(toSyncCount, 'server')} in enabled AI tools`],
+        willNotTouch: ['Unmanaged MCP servers', 'Your Git remote'],
         previewText: dry.text,
-        confirmLabel: 'Apply MCP configs',
+        confirmLabel: 'Apply now',
         io,
       });
       if (ok) {
         const res = runMcp(['apply'], { columns: viewerCols, ...envOpts });
         if (onMutated) onMutated();
-        const appliedOk = res.exitCode === 0;
-        const v = await outputViewer({
-          title: appliedOk ? 'MCP Apply Result' : `MCP Apply Incomplete (exit ${res.exitCode})`,
-          content: res.text,
-          tone: appliedOk ? 'ok' : 'warn',
-          backLabel: 'Back to MCP',
-          io,
-        });
-        if (v.action === 'quit') return { quit: true };
-        statusBanner = appliedOk
-          ? `${icon.ok()} ${t.ok('Applied MCP projections')}`
-          : `${icon.warn()} ${t.warn(`MCP apply finished with exit code ${res.exitCode} — check conflicts or errors.`)}`;
+        statusBanner = res.exitCode === 0
+          ? `${icon.ok()} ${t.ok('Applied MCP servers to tools')}`
+          : `${icon.warn()} ${t.warn('MCP apply had conflicts — check details below')}`;
       }
-      continue;
-    }
-
-    if (pick.value === '__import__') {
-      const dry = runMcp(['import'], { dryRun: true, columns: viewerCols, ...envOpts });
-      const guidance = [
-        dry.text,
-        '',
-        t.muted('Note: full write import is not available yet in v1.'),
-        t.muted('Add discovered servers explicitly with: agear mcp add <id> --command <cmd> [--env VAR]'),
-      ].join('\n');
-      const v = await outputViewer({
-        title: 'MCP Import Preview (Read-Only)',
-        content: guidance,
-        tone: 'info',
-        backLabel: 'Back to MCP',
-        io,
-      });
-      if (v.action === 'quit') return { quit: true };
       continue;
     }
 
@@ -242,12 +225,12 @@ export async function runMcpScreen({ io, envOpts = {}, onMutated = null }) {
       const item = pick.item;
       const body = item.invalidTemplate
         ? `${icon.err()} ${item.invalidTemplate.file}\n\n${item.invalidTemplate.error}`
-        : `${icon.warn()} stale/${item.staleItem.host}/${item.staleItem.id} (${item.staleItem.status})\n\n${item.safetyNote || ''}`;
+        : `${icon.warn()} ${item.staleItem.host}/${item.staleItem.id} was removed upstream.`;
       const v = await outputViewer({
         title: item.label,
         content: body,
         tone: item.invalidTemplate ? 'err' : 'warn',
-        backLabel: 'Back to MCP',
+        backLabel: 'Back',
         io,
       });
       if (v.action === 'quit') return { quit: true };
@@ -255,62 +238,105 @@ export async function runMcpScreen({ io, envOpts = {}, onMutated = null }) {
     }
 
     if (typeof pick.value === 'string' && pick.value.startsWith('server:')) {
-      const { server, missing } = pick.item;
-      const hostParts = summarizeHostStatuses(server.id, report.hosts);
-      const profileId = server.envProfile ?? `mcp-${server.id}`;
-      const isWrapped = server.transport === 'stdio' && server.secretDelivery === 'wrap';
-      const detailActions = [];
-      if (missing?.missingKeys?.length && isWrapped) {
-        detailActions.push({
-          value: 'configure-env',
-          label: `Configure missing secret(s) (${missing.missingKeys.join(', ')})`,
-          mode: 'confirm',
-          description: `Open Secrets / Env to configure profile "${profileId}" in local secrets.env.`,
-        });
-      }
-      detailActions.push(
-        {
-          value: 'details',
-          label: 'View MCP server details',
-          mode: 'read-only',
-          description: 'Show full MCP status output for this server.',
-        },
-        {
-          value: 'back',
-          label: 'Back to MCP list',
-          mode: 'read-only',
-          description: 'Return to the MCP servers list.',
-        },
-      );
-      const sub = await selectMenu({
-        headerLines: [
-          `  ${t.heading(`MCP Server: ${server.id}`)}`,
-          `  ${t.muted(`Mode: ${server.transport}/${server.secretDelivery} · Hosts: ${hostParts.join(', ') || 'none'}`)}`,
-          ...(server.env?.length
-            ? [`  ${t.muted(`Env (${profileId}): ${server.env.join(', ')}`)}`]
-            : []),
-          ...(missing?.missingKeys?.length
-            ? [`  ${icon.warn()} ${t.warn(`Missing env: ${missing.missingKeys.join(', ')}`)}`]
-            : []),
-        ],
-        items: detailActions,
-        footerHint: '↑/↓ Move · Enter Select · Esc Back',
-        io,
-      });
-      if (sub.type === 'quit') return { quit: true };
-      if (sub.type !== 'select' || sub.value === 'back') continue;
-      if (sub.value === 'configure-env') {
-        return { quit: false, navigateTo: 'env', profile: profileId };
-      }
-      if (sub.value === 'details') {
-        const listed = runMcp(['list'], { columns: viewerCols, ...envOpts });
-        const v = await outputViewer({
-          title: `MCP Details: ${server.id}`,
-          content: listed.text,
-          backLabel: 'Back to MCP',
+      const serverId = pick.value.slice('server:'.length);
+      // Inner loop keeps the user strictly inside this server detail screen after every action.
+      let detailBanner = '';
+      while (true) {
+        let fresh;
+        try {
+          fresh = loadSnapshot().report;
+        } catch {
+          break;
+        }
+        const srv = (fresh.servers ?? []).find(s => s.id === serverId);
+        if (!srv) break;
+        const pairs = summarizeHostPairs(srv.id, fresh.hosts);
+        const missing = (fresh.missingEnv ?? []).find(m => m.id === srv.id) ?? null;
+        const hasConflict = (fresh.conflicts ?? []).some(c => c.itemId === srv.id);
+        const needsSync = serverNeedsSync(pairs, hasConflict);
+        const isWrapped = srv.transport === 'stdio' && srv.secretDelivery === 'wrap';
+        const envKeys = Array.isArray(srv.env) ? srv.env : [];
+        const missingKeys = Array.isArray(missing?.missingKeys) ? missing.missingKeys : [];
+
+        const detailHeader = [
+          `  ${t.heading(srv.id)}`,
+          `  ${t.muted(srv.transport === 'http' ? 'URL     ' : 'Runs    ')}${formatServerRuns(srv)}`,
+          `  ${t.muted('Tools   ')}${formatToolsLine(pairs)}`,
+          ...envKeys.map(k => {
+            const isMiss = missingKeys.includes(k);
+            const stateText = isMiss ? t.warn('! missing') : t.ok('✓ set');
+            return `  ${t.muted('Secret  ')}${k}  ${stateText}`;
+          }),
+        ];
+
+        const detailItems = [];
+        if (missingKeys.length > 0 && isWrapped) {
+          for (const key of missingKeys) {
+            detailItems.push({
+              value: `set:${key}`,
+              label: `Set ${key}`,
+              mode: 'confirm',
+              description: 'Save value on this machine only.',
+            });
+          }
+        }
+        if (needsSync && pairs.length > 0) {
+          const toolNames = pairs.filter(p => p.status === 'to sync').map(p => p.host).join(' · ');
+          detailItems.push({
+            value: 'apply-server',
+            label: `Apply to ${toolNames}`,
+            mode: 'confirm',
+            description: `Write ${srv.id} to ${toolNames}.`,
+          });
+        }
+        if (!detailItems.length) {
+          detailItems.push({
+            value: '__noop__',
+            label: hasConflict
+              ? 'Conflict — run agear mcp apply --force to overwrite'
+              : 'All tools are synced',
+            disabled: true,
+          });
+        }
+
+        const sub = await selectMenu({
+          headerLines: detailHeader,
+          items: detailItems,
+          statusBanner: detailBanner,
+          footerHint: '↑/↓ Move · Enter Select · Esc Back',
           io,
         });
-        if (v.action === 'quit') return { quit: true };
+        detailBanner = '';
+        if (sub.type === 'quit') return { quit: true };
+        if (sub.type !== 'select') break;
+
+        if (typeof sub.value === 'string' && sub.value.startsWith('set:')) {
+          const key = sub.value.slice('set:'.length);
+          const prompt = await textPrompt({
+            title: `Set ${key}`,
+            promptLabel: `${key}:`,
+            allowEmpty: false,
+            io,
+          });
+          if (prompt.cancelled || !prompt.value.trim()) continue;
+          try {
+            const store = createSecretStore({ secretsFile: envOpts.secretsFile, env: envOpts.env });
+            store.set(key, prompt.value.trim());
+            if (onMutated) onMutated();
+            detailBanner = `${icon.ok()} ${t.ok(`Saved ${key}`)}`;
+          } catch (err) {
+            detailBanner = `${icon.err()} ${t.err(err instanceof Error ? err.message : String(err))}`;
+          }
+          continue;
+        }
+
+        if (sub.value === 'apply-server') {
+          const res = runMcp(['apply'], { columns: viewerCols, ...envOpts });
+          if (onMutated) onMutated();
+          detailBanner = res.exitCode === 0
+            ? `${icon.ok()} ${t.ok(`Applied ${srv.id}`)}`
+            : `${icon.warn()} ${t.warn('Apply had conflicts')}`;
+        }
       }
     }
   }

@@ -6,7 +6,7 @@ import { deletionLabel, planLocalDeletions } from '../core/deletions.mjs';
 import { aheadBehind, currentBranch, getRemoteUrl, hasHead, remoteRefExists } from '../core/git.mjs';
 import { redactDetectedSecrets } from '../core/safety.mjs';
 import { getKnownUpstreamUpdates, refreshUpstreamUpdateCache } from '../core/upstream.mjs';
-import { icon, style } from '../core/ui.mjs';
+import { icon, plural, style } from '../core/ui.mjs';
 
 /**
  * Gather every read-only fact the TUI needs to show a single, complete sync preview.
@@ -143,22 +143,22 @@ export function buildSyncPreviewPlan(preview, context = {}) {
 
   const willDo = [];
   if (preview.deletedItems.length) {
-    willDo.push(`Remove ${preview.deletedItems.length} locally deleted skill(s) from repo: ${sampleLabels(preview.deletedItems)}`);
+    willDo.push(`Remove ${preview.deletedItems.length} locally deleted ${plural(preview.deletedItems.length, 'skill')} from repo: ${sampleLabels(preview.deletedItems)}`);
   }
   if (preview.adoptItems.length) {
-    willDo.push(`Adopt ${preview.adoptItems.length} new skill(s): ${sampleLabels(preview.adoptItems)}`);
+    willDo.push(`Adopt ${preview.adoptItems.length} new ${plural(preview.adoptItems.length, 'skill')}: ${sampleLabels(preview.adoptItems)}`);
   }
   if (preview.localChangeUnits.length) {
-    willDo.push(`Commit ${preview.localChangeUnits.length} local repo change(s): ${sampleLabels(preview.localChangeUnits, unit => `${unit.unit} [${unit.status}]`)}`);
+    willDo.push(`Commit ${preview.localChangeUnits.length} local repo ${plural(preview.localChangeUnits.length, 'change')}: ${sampleLabels(preview.localChangeUnits, unit => `${unit.unit} [${unit.status}]`)}`);
   }
   if (preview.projectLocalEdits.length) {
-    willDo.push(`Harvest ${preview.projectLocalEdits.length} bound-project edit(s): ${sampleLabels(preview.projectLocalEdits, item => item.label)}`);
+    willDo.push(`Harvest ${preview.projectLocalEdits.length} bound-project ${plural(preview.projectLocalEdits.length, 'edit')}: ${sampleLabels(preview.projectLocalEdits, item => item.label)}`);
   }
   if (preview.knownUpdates.length) {
-    willDo.push(`Pull ${preview.knownUpdates.length} upstream skill update(s): ${sampleLabels(preview.knownUpdates, update => update.id)}`);
+    willDo.push(`Pull ${preview.knownUpdates.length} upstream skill ${plural(preview.knownUpdates.length, 'update')}: ${sampleLabels(preview.knownUpdates, update => update.id)}`);
   }
   if (preview.unpushedCount > 0) {
-    willDo.push(`Push ${preview.unpushedCount} unpushed commit(s) to ${preview.hasRemote ? remoteName : 'the remote'}`);
+    willDo.push(`Push ${preview.unpushedCount} unpushed ${plural(preview.unpushedCount, 'commit')} to ${preview.hasRemote ? remoteName : 'the remote'}`);
   }
   if (merging) {
     willDo.push('Complete the in-progress merge (auto-stage resolved files, scan secrets, and commit)');

@@ -8,7 +8,7 @@ import { collectConflicts, resolveConflictById, validateTextResolution } from '.
 import { formatUnifiedDiff } from '../core/diff.mjs';
 import { AgearError, EXIT_CODES } from '../core/errors.mjs';
 import { currentBranch, getRemoteUrl, mergeInProgress, runGit } from '../core/git.mjs';
-import { callout, icon, section, stripAnsi, style, truncateVisible } from '../core/ui.mjs';
+import { callout, icon, plural, section, stripAnsi, style, truncateVisible } from '../core/ui.mjs';
 import {
   buildResolvedText,
   detectKeepBothRisks,
@@ -110,7 +110,7 @@ function splitDiffLines(text) {
 
 function calloutLines(title, lines, tone = 'info', maxLines = 12) {
   const body = lines.slice(0, maxLines).map(line => truncateVisible(line, 220));
-  if (lines.length > maxLines) body.push(`... (${lines.length - maxLines} more line(s))`);
+  if (lines.length > maxLines) body.push(`... (${lines.length - maxLines} more ${plural(lines.length - maxLines, 'line')})`);
   return callout(title, body, tone).split('\n');
 }
 
@@ -123,7 +123,7 @@ function textLines(text, maxLines = 12) {
   if (!raw) return ['(empty)'];
   const lines = raw.split('\n');
   if (lines.length <= maxLines) return lines;
-  return [...lines.slice(0, maxLines), `... (${lines.length - maxLines} more line(s))`];
+  return [...lines.slice(0, maxLines), `... (${lines.length - maxLines} more ${plural(lines.length - maxLines, 'line')})`];
 }
 
 function formatResolutionError(err) {
@@ -139,7 +139,7 @@ function formatResolutionError(err) {
       .slice(0, 2)
       .join(', ');
     const count = findings.length || 1;
-    return `SECRET_DETECTED: ${count} potential secret(s) [${rules.join(', ') || 'secret'}]${where ? ` at ${where}` : ''}.`;
+    return `SECRET_DETECTED: ${count} potential ${plural(count, 'secret')} [${rules.join(', ') || 'secret'}]${where ? ` at ${where}` : ''}.`;
   }
   const code = err?.code ? `${err.code}: ` : '';
   const message = String(err?.message ?? err ?? 'Resolution failed');

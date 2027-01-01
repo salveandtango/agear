@@ -12,7 +12,7 @@ import {
 } from '../core/config.mjs';
 import { isGitRepo } from '../core/git.mjs';
 import { isValidProjectName } from '../core/safety.mjs';
-import { formatInlineOrBulletList, formatSampleList, icon, style } from '../core/ui.mjs';
+import { displayPath, formatInlineOrBulletList, formatSampleList, icon, plural, style } from '../core/ui.mjs';
 import {
   applyProjects,
   auditBoundProjects,
@@ -76,7 +76,7 @@ export async function selectProjectSkillDirs({
 
   const pick = await multiSelect({
     title: `Skill Subdirectories for "${projectName}"`,
-    subtitle: `Select folder(s) inside ${localDir} to scan and project skills (Space to toggle, Enter to confirm).`,
+    subtitle: `Select folders inside ${displayPath(localDir)} (Space to toggle, Enter to confirm).`,
     items,
     minSelected: 1,
     io,
@@ -87,7 +87,7 @@ export async function selectProjectSkillDirs({
   if (pick.values.includes('__custom__')) {
     const customPrompt = await textPrompt({
       title: `Custom Skill Subdirectories for "${projectName}"`,
-      subtitle: `Enter comma-separated path(s) relative to ${localDir} (must remain inside project root).`,
+      subtitle: `Enter comma-separated paths relative to ${displayPath(localDir)}.`,
       promptLabel: 'Relative folder(s):',
       placeholder: 'docs/ai-skills, .windsurf/skills',
       allowEmpty: rels.length > 0,
@@ -265,15 +265,15 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
 
     const headerLines = [
       `  ${t.heading(`Project "${name}"`)}`,
-      `  ${t.muted('Directory')}   ${t.muted(localDir)}${audit?.missingLocalDir ? `  ${t.err('missing')}` : ''}`,
+      `  ${t.muted('Directory')}   ${t.muted(displayPath(localDir))}${audit?.missingLocalDir ? `  ${t.err('missing')}` : ''}`,
       `  ${t.muted('Skill dirs')}  ${effective.rels.join(', ')}  ${t.muted(`(${effective.mode})`)}`,
-      `  ${t.muted('Tracked')}     ${skillCount} skill(s)${untracked.length ? `  ${t.muted('·')}  ${t.warn(`${untracked.length} untracked`)}` : ''}${invalid.length ? `  ${t.muted('·')}  ${t.warn(`${invalid.length} messy`)}` : ''}`,
+      `  ${t.muted('Tracked')}     ${skillCount} ${plural(skillCount, 'skill')}${untracked.length ? `  ${t.muted('·')}  ${t.warn(`${untracked.length} untracked`)}` : ''}${invalid.length ? `  ${t.muted('·')}  ${t.warn(`${invalid.length} messy`)}` : ''}`,
     ];
 
     const items = [
       ...(untracked.length > 0 ? [{
         value: 'import-untracked',
-        label: `Import ${untracked.length} untracked local skill(s)`,
+        label: `Import ${untracked.length} untracked local ${plural(untracked.length, 'skill')}`,
         badge: `${untracked.length} new`,
         badgeTone: 'warn',
         mode: 'confirm',
@@ -300,8 +300,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         value: 'rebind-dir',
         label: 'Change local project directory',
         mode: 'confirm',
-        description: `Update where project "${name}" points on this machine (currently ${localDir}).`,
-        safetyNote: 'Previews changes and asks confirmation before updating config.',
+        description: `Currently ${displayPath(localDir)}.`,
       },
       {
         value: 'browse-skills',
@@ -318,16 +317,9 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
       },
       {
         value: 'detach',
-        label: '[d] Detach to standalone repo…',
+        label: '[d] Move to its own repo',
         mode: 'confirm',
-        description: `Export "${name}" into its own standalone Git repo and leave a source.json migration pointer.`,
-        safetyNote: 'Pushes external repo FIRST; personal repo is untouched if push fails.',
-      },
-      {
-        value: '__back__',
-        label: 'Back to projects',
-        mode: 'read-only',
-        description: 'Return to the projects manager.',
+        description: `Export "${name}" to a standalone Git repo.`,
       },
     ];
 
@@ -358,10 +350,10 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
           : []),
       ].join('\n');
       const ok = await confirmAction({
-        title: `Import ${untracked.length} Skill(s) into Project "${name}"`,
+        title: `Import ${untracked.length} ${plural(untracked.length, 'skill')} into "${name}"`,
         willDo: [
-          `Copy ${untracked.length} valid skill(s) into <repo>/projects/${name}/skills/`,
-          'Mirror copies across configured project skill directories',
+          `Copy ${untracked.length} ${plural(untracked.length, 'skill')} into projects/${name}/skills/`,
+          'Mirror copies across configured project skill folders',
         ],
         willNotTouch: ['Conflicting or messy entries', 'Remote Git repository until you run sync'],
         previewText,
@@ -615,8 +607,8 @@ export async function runProjectsManager({ io, envOpts = {} }) {
         }
 
         const effectiveDesc = bound
-          ? `Path: ${bound} · Skill dirs: ${effectiveProjectSkillTargetRels(bound, cfg.skillTargets, cfg.projectSkillTargets?.[n] ?? null).rels.join(', ')}`
-          : `Repo project projects/${n} (${skillCount} skills, ${proj?.files?.length ?? 0} files) — select to bind locally.`;
+          ? `Path: ${displayPath(bound)} · Skill dirs: ${effectiveProjectSkillTargetRels(bound, cfg.skillTargets, cfg.projectSkillTargets?.[n] ?? null).rels.join(', ')}`
+          : `Repo project projects/${n} (${skillCount} ${plural(skillCount, 'skill')}, ${proj?.files?.length ?? 0} ${plural(proj?.files?.length ?? 0, 'file')}) — select to bind locally.`;
 
         return {
           value: n,
@@ -645,16 +637,9 @@ export async function runProjectsManager({ io, envOpts = {} }) {
         })),
       {
         value: '__join__',
-        label: 'Join external project/team repo…',
+        label: 'Join a team repo',
         mode: 'wizard',
         description: 'Join a standalone project or shared team skills repository.',
-        pinned: true,
-      },
-      {
-        value: '__back__',
-        label: 'Back to dashboard',
-        mode: 'read-only',
-        description: 'Return to the main dashboard.',
         pinned: true,
       },
     ];
@@ -706,7 +691,7 @@ export async function runProjectsManager({ io, envOpts = {} }) {
         }
         markedProjects = [];
         statusBanner = isBatch
-          ? `${icon.ok()} ${t.ok(`Unbound ${targetNames.length} project(s)`)}`
+          ? `${icon.ok()} ${t.ok(`Unbound ${targetNames.length} ${plural(targetNames.length, 'project')}`)}`
           : `${icon.ok()} ${t.ok(`Unbound project "${targetNames[0]}"`)}`;
       }
       continue;

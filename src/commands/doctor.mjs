@@ -27,7 +27,7 @@ import { inspectOnboarding } from '../core/onboarding.mjs';
 import { directoryHash, isValidId } from '../core/safety.mjs';
 import { readSourceManifest, sourceCacheDir } from '../core/sources.mjs';
 import { summarizeSkillsTokenFootprint } from '../core/skill-meta.mjs';
-import { callout, formatSampleList, icon, section, stripControlChars, style } from '../core/ui.mjs';
+import { callout, formatSampleList, icon, plural, section, stripControlChars, style } from '../core/ui.mjs';
 import {
   detectDuplicateWorkspaceSkills,
   detectShadowedGlobalSkills,
@@ -480,7 +480,7 @@ function addSkillProjectionCheck(addCheck, cfg, ledger, { repoSkills = null, has
       id: 'skills.projection',
       title: 'Skill projections',
       status: 'warn',
-      detail: `${uniqPending.length} pending skill projection(s): ${formatSampleList(uniqPending, 4, s => `${s.id} (${s.status})`)}`,
+      detail: `${uniqPending.length} pending skill ${plural(uniqPending.length, 'projection')}: ${formatSampleList(uniqPending, 4, s => s.id)}`,
       fix: 'agear apply',
     });
   } else if (uniqAdoptable.length > 0) {
@@ -901,9 +901,9 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts, precomputedRemote = nu
   const unpushedBranch = Boolean(remoteUrl && headExists && !counts.hasRemoteBranch);
   if (dirty.length > 0 || counts.ahead > 0 || counts.behind > 0 || unpushedBranch) {
     const parts = [];
-    if (dirty.length > 0) parts.push(`${dirty.length} uncommitted file(s)`);
-    if (counts.ahead > 0) parts.push(`${counts.ahead} commit(s) ahead`);
-    if (counts.behind > 0) parts.push(`${counts.behind} commit(s) behind`);
+    if (dirty.length > 0) parts.push(`${dirty.length} uncommitted ${plural(dirty.length, 'file')}`);
+    if (counts.ahead > 0) parts.push(`${counts.ahead} ${plural(counts.ahead, 'commit')} ahead`);
+    if (counts.behind > 0) parts.push(`${counts.behind} ${plural(counts.behind, 'commit')} behind`);
     if (unpushedBranch) parts.push(`remote branch ${remoteName}/${branch} not pushed yet`);
     addCheck({
       id: 'workspace.sync',

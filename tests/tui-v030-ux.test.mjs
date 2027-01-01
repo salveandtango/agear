@@ -123,7 +123,7 @@ test('uninitialized First-Run Home is zero-write and shows discovery stats & two
     const output = stripAnsi(io.frames.join('\n'));
     assert.match(output, /First-Run Home/);
     assert.match(output, /View read-only diagnostics/);
-    assert.match(output, /Diagnostics \(doctor · read-only\)/);
+    assert.match(output, /Doctor \(offline\)/);
     assert.doesNotMatch(output, /Step 1\/2 — Sync Repository/);
     assert.equal(existsSync(join(root, '.agear')), false, 'Viewing diagnostics from First-Run Home must remain zero-write');
     assert.equal(existsSync(join(root, '.local')), false, 'Uninitialized First-Run Home must not create ~/.local state/cache');
@@ -165,7 +165,7 @@ test('dashboard renders 4 task categories, safety labels, conditional Attention 
     };
     const rec = computeRecommendation(conflictState);
     assert.equal(rec.action, 'conflicts', 'totalConflicts > 0 must route to interactive conflict resolver');
-    assert.match(rec.label, /2 unmanaged conflict/);
+    assert.match(rec.label, /Resolve 2 conflicts/);
 
     const conflictItems = buildDashboardMenuItems(conflictState);
     assert.equal(conflictItems[0].value, 'conflicts');
@@ -317,14 +317,14 @@ test('Browse displays scope & token estimate, MCP screen lists servers & navigat
       hosts: ['claude'],
       noApply: true,
     });
-    const mcpIo = createScriptedTuiIO(['enter', 'enter'], { columns: 100, rows: 28 });
+    const mcpIo = createScriptedTuiIO(['enter', 'enter', 'escape', 'escape'], { columns: 100, rows: 28 });
     const mcpRes = await runMcpScreen({ io: mcpIo });
     const mcpText = stripAnsi(mcpIo.frames.join('\n'));
-    assert.match(mcpText, /MCP Server Templates/);
+    assert.match(mcpText, /MCP/);
     assert.match(mcpText, /demo/);
-    assert.match(mcpText, /missing 1 env/);
-    assert.equal(mcpRes.navigateTo, 'env');
-    assert.equal(mcpRes.profile, 'mcp-demo');
+    assert.match(mcpText, /secret missing/);
+    assert.match(mcpText, /Set DEMO_API_TOKEN/);
+    assert.equal(mcpRes.quit, false);
   } finally {
     restore();
   }
@@ -358,7 +358,7 @@ test('secret-block recovery loop re-scans after edit and PR-2 extension hooks re
     });
     assert.equal(rec.resolved, true);
     assert.equal(editCall, 2);
-    assert.match(stripAnsi(io.frames.join('\n')), /1 secret finding\(s\) still remain/);
+    assert.match(stripAnsi(io.frames.join('\n')), /1 secret finding still remain/);
 
     // Verify PR-2 modular extension hooks on both conflict & secret recovery prompts.
     const conflictItems = buildConflictActionItems([{ value: 'local', label: 'Keep local' }], {
@@ -430,15 +430,14 @@ test('P0-2: MCP screen detects real conflicts, surfaces invalidTemplates, and us
     mkdirSync(join(repo, 'mcp'), { recursive: true });
     writeFileSync(join(repo, 'mcp', 'broken.json'), '{ invalid json', 'utf8');
 
-    // Navigate: broken.json (enter -> viewer -> escape), then Preview existing host MCP servers (down, down, enter -> escape), Back (escape).
-    const io = createScriptedTuiIO(['enter', 'escape', 'down', 'down', 'enter', 'escape', 'escape'], { columns: 100, rows: 28 });
+    // Navigate: broken.json (enter -> viewer -> escape), Back (escape).
+    const io = createScriptedTuiIO(['enter', 'escape', 'escape'], { columns: 100, rows: 28 });
     await runMcpScreen({ io });
     const text = stripAnsi(io.frames.join('\n'));
     assert.match(text, /broken\.json/);
     assert.match(text, /invalid/);
     assert.doesNotMatch(text, /No MCP templates configured yet/);
-    assert.match(text, /Preview existing host MCP servers \(read-only\)/);
-    assert.match(text, /MCP Import Preview \(Read-Only\)/);
+    assert.doesNotMatch(text, /Preview existing host MCP servers/);
     assert.doesNotMatch(text, /IMPORT_WRITE_NOT_SUPPORTED/);
   } finally {
     restore();
@@ -583,7 +582,7 @@ test('P1-4 & P2-4: host-only conflict routes to inspect-conflicts, MCP issues su
     };
     assert.equal(computeRecommendation(mcpIssueState).action, 'mcp');
     const mcpCardHeader = stripAnsi(renderDashboardHeader(mcpIssueState, '0.2.1').join('\n'));
-    assert.match(mcpCardHeader, /2 MCP missing env|changes ready/);
+    assert.match(mcpCardHeader, /2 secrets missing|to sync/);
 
     // Compact Home folds Add skill into Skills browser [a] and keeps Home <= 10 rows.
     const menuValues = buildDashboardMenuItems(base).filter(i => !i.separator && !i.spacer).map(i => i.value);
@@ -656,9 +655,9 @@ test('Style A regression: minimal textPrompt, human-friendly status labels, and 
 
   // 2. Human-friendly browser status labels
   assert.equal(formatSkillStatusForTui('synced').label, '● synced');
-  assert.equal(formatSkillStatusForTui('needs-link').label, '● pending sync');
-  assert.equal(formatSkillStatusForTui('needs-copy').label, '● pending sync');
-  assert.equal(formatSkillStatusForTui('adoptable,needs-copy').label, '● pending sync');
+  assert.equal(formatSkillStatusForTui('needs-link').label, '● to sync');
+  assert.equal(formatSkillStatusForTui('needs-copy').label, '● to sync');
+  assert.equal(formatSkillStatusForTui('adoptable,needs-copy').label, '● to sync');
   assert.equal(formatSkillStatusForTui('adoptable').label, '● local only');
   assert.equal(formatSkillStatusForTui('unmanaged-conflict').label, '● conflict');
   assert.equal(formatSkillStatusForTui('stale-removed').label, '● removed');
@@ -678,7 +677,7 @@ test('Style A regression: minimal textPrompt, human-friendly status labels, and 
     assert.equal(res.quit, false);
     const tailFrames = docIo.frames.map(stripAnsi);
     assert.ok(tailFrames.some(f => f.includes('Back to Doctor summary')), 'expected sub-view open');
-    assert.ok(tailFrames.at(-1).includes('Diagnostics (doctor'), 'expected return to Doctor summary before exit');
+    assert.ok(tailFrames.at(-1).includes('Doctor (offline)'), 'expected return to Doctor summary before exit');
   } finally {
     restore();
   }

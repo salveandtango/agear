@@ -397,12 +397,12 @@ export function computeRecommendation(state) {
   if (state.merging) {
     return {
       action: 'conflicts',
-      label: `Resolve merge in progress (${state.conflicts.length} file(s))`,
+      label: `Resolve merge in progress (${state.conflicts.length} ${plural(state.conflicts.length, 'file')})`,
       description: 'Inspect conflicted files and continue or abort the paused Git merge.',
       safetyNote: 'Asks before writing merged content or aborting.',
       mode: 'confirm',
       tone: 'err',
-      headline: `Merge paused with ${state.conflicts.length} unresolved conflict(s).`,
+      headline: `Merge paused with ${state.conflicts.length} unresolved ${plural(state.conflicts.length, 'conflict')}.`,
     };
   }
   if (state.totalConflicts > 0) {
@@ -410,22 +410,22 @@ export function computeRecommendation(state) {
     if (interactiveConflicts > 0) {
       return {
         action: 'conflicts',
-        label: `Resolve ${interactiveConflicts} unmanaged conflict(s)`,
-        description: 'Open the interactive conflict resolver to inspect, edit, or choose local vs repo.',
+        label: `Resolve ${interactiveConflicts} ${plural(interactiveConflicts, 'conflict')}`,
+        description: 'Open the conflict resolver to inspect, edit, or choose local vs repo.',
         safetyNote: 'Asks before writing or overwriting any local file.',
         mode: 'confirm',
         tone: 'err',
-        headline: `${interactiveConflicts} local conflict(s) are protected and need review.`,
+        headline: `${interactiveConflicts} local ${plural(interactiveConflicts, 'conflict')} need review.`,
       };
     }
     return {
       action: 'inspect-conflicts',
-      label: `Inspect ${state.totalConflicts} host conflict(s)`,
-      description: 'View exact diffs for protected host extension conflicts (read-only preview).',
-      safetyNote: 'Read-only preview — will NOT overwrite your local files.',
+      label: `Inspect ${state.totalConflicts} host ${plural(state.totalConflicts, 'conflict')}`,
+      description: 'View diffs for protected host extension conflicts.',
+      safetyNote: 'Will not overwrite your local files.',
       mode: 'read-only',
       tone: 'warn',
-      headline: `${state.totalConflicts} host conflict(s) are protected and need review.`,
+      headline: `${state.totalConflicts} host ${plural(state.totalConflicts, 'conflict')} need review.`,
     };
   }
   if (isReadOnly) {
@@ -433,46 +433,46 @@ export function computeRecommendation(state) {
       const count = state.localUnits.length + state.counts.projectLocalModified;
       return {
         action: 'diff',
-        label: `Inspect ${count} local edit(s) (read-only)`,
+        label: `Inspect ${count} local ${plural(count, 'edit')} (read-only)`,
         badge: 'read-only',
         badgeTone: 'warn',
-        description: 'Read-only mode never pushes local edits. Inspect diffs or save your edits elsewhere.',
-        safetyNote: 'Read-only preview — will NOT overwrite or push local edits.',
+        description: 'Read-only mode never pushes local edits.',
+        safetyNote: 'Will not overwrite or push local edits.',
         mode: 'read-only',
         tone: 'warn',
-        headline: 'Local edits exist in managed files, which are not pushed in read-only mode.',
+        headline: 'Local edits exist in managed files.',
       };
     }
     return {
       action: 'sync',
       label: 'Pull & apply remote changes (read-only)',
-      description: 'Fetch remote updates and apply projections locally without adopting, committing, or pushing.',
-      safetyNote: 'read-only: pull + apply only. Local edits are never overwritten or pushed.',
+      description: 'Fetch remote updates and apply locally.',
+      safetyNote: 'read-only: pull + apply only.',
       mode: 'confirm',
       tone: state.hasPendingApply ? 'info' : 'ok',
       headline: state.hasPendingApply
-        ? 'Pending projections are ready to apply (read-only mode).'
-        : 'Read-only mode: pull and apply remote changes only.',
+        ? 'Pending items are ready to apply.'
+        : 'Read-only mode: pull and apply only.',
     };
   }
   if (state.hasPendingSync) {
     const parts = [];
-    if (state.localUnits.length) parts.push(`${state.localUnits.length} workspace unit(s)`);
-    if (state.counts.projectLocalModified) parts.push(`${state.counts.projectLocalModified} bound-project edit(s)`);
-    if (state.counts.locallyDeleted) parts.push(`${state.counts.locallyDeleted} locally deleted skill(s)`);
+    if (state.localUnits.length) parts.push(`${state.localUnits.length} workspace ${plural(state.localUnits.length, 'unit')}`);
+    if (state.counts.projectLocalModified) parts.push(`${state.counts.projectLocalModified} project ${plural(state.counts.projectLocalModified, 'edit')}`);
+    if (state.counts.locallyDeleted) parts.push(`${state.counts.locallyDeleted} deleted ${plural(state.counts.locallyDeleted, 'skill')}`);
     const syncBadge = formatSyncBadge(state);
     return {
       action: 'sync',
       label: state.counts.locallyDeleted && !(state.localUnits.length || state.counts.projectLocalModified)
-        ? `Sync ${state.counts.locallyDeleted} locally deleted skill(s)`
+        ? `Sync ${state.counts.locallyDeleted} deleted ${plural(state.counts.locallyDeleted, 'skill')}`
         : 'Sync local changes',
-      badge: syncBadge || `${state.localUnits.length + state.counts.projectLocalModified} local`,
+      badge: syncBadge || `${state.localUnits.length + state.counts.projectLocalModified} to sync`,
       badgeTone: 'warn',
-      description: 'Show one preview with the code diff, adoptions, deletions and upstream updates, then confirm once to commit, merge, push & apply.',
-      safetyNote: 'Shows a single preview and asks once before deleting, committing, or pushing.',
+      description: 'Preview changes, then sync.',
+      safetyNote: 'Asks once before committing or pushing.',
       mode: 'confirm',
       tone: 'info',
-      headline: `You have unsynced changes: ${parts.join(', ')}.`,
+      headline: `Unsynced changes: ${parts.join(', ')}.`,
     };
   }
   if (state.hasPendingApply || state.hasAdoptOrLegacy) {
@@ -480,26 +480,26 @@ export function computeRecommendation(state) {
       + state.counts.adoptableSkills + state.counts.legacySkills + state.counts.projectAdoptable;
     return {
       action: 'apply',
-      label: `Apply ${count} pending ${count === 1 ? 'projection' : 'projections'}`,
-      description: 'Preview exact links/copies first, then project repo skills, extensions, and bound projects.',
-      safetyNote: 'Runs dry-run preview and asks confirmation before changing local files.',
+      label: `Apply ${count} to sync`,
+      description: 'Preview and apply repo items to your AI tools.',
+      safetyNote: 'Asks before changing local files.',
       mode: 'confirm',
       tone: 'info',
-      headline: `${count} skill/host/project projection(s) are ready to apply locally.`,
+      headline: `${count} ${plural(count, 'item')} ready to sync locally.`,
     };
   }
   if (state.counts.adoptNew > 0) {
     const n = state.counts.adoptNew;
     return {
       action: 'sync',
-      label: `Sync to adopt ${n} new skill(s)`,
+      label: `Sync to adopt ${n} new ${plural(n, 'skill')}`,
       badge: `${n} new`,
       badgeTone: 'warn',
       description: 'New skill folders were found in managed skill dirs. Sync copies them into your repo, links them back, commits & pushes.',
       safetyNote: 'Lists every skill it will adopt in the preview and asks once before syncing.',
       mode: 'confirm',
       tone: 'info',
-      headline: `Found ${n} new local skill(s) that the next sync will adopt.`,
+      headline: `Found ${n} new local ${plural(n, 'skill')} that the next sync will adopt.`,
     };
   }
   if (state.onboarding.unenabledTargets.length > 0) {
@@ -520,42 +520,42 @@ export function computeRecommendation(state) {
     const names = state.onboarding.unboundProjects.map(p => p.name).join(', ');
     return {
       action: 'projects',
-      label: `Bind ${state.onboarding.unboundProjects.length} repo project(s)`,
+      label: `Bind ${state.onboarding.unboundProjects.length} repo ${plural(state.onboarding.unboundProjects.length, 'project')}`,
       badge: names,
       badgeTone: 'warn',
       description: 'Connect project-scoped skills and rules from your repo to local folders on this machine.',
       safetyNote: 'Asks before binding or projecting files into any project directory.',
       mode: 'confirm',
       tone: 'warn',
-      headline: `Repo contains unbound project(s): ${names}.`,
+      headline: `Repo contains unbound ${plural(state.onboarding.unboundProjects.length, 'project')}: ${names}.`,
     };
   }
   if (state.onboarding.missingEnvProfiles.length > 0) {
     const names = state.onboarding.missingEnvProfiles.map(p => p.profile).join(', ');
     return {
       action: 'env',
-      label: `Configure ${state.onboarding.missingEnvProfiles.length} missing secret profile(s)`,
+      label: `Configure ${state.onboarding.missingEnvProfiles.length} missing secret ${plural(state.onboarding.missingEnvProfiles.length, 'profile')}`,
       badge: names,
       badgeTone: 'warn',
-      description: `Set required local-only variables for: ${names} (saved to mode-0600 secrets.env, never committed).`,
+      description: `Set required local-only variables for: ${names} (saved on this machine only, never committed).`,
       safetyNote: 'Uses masked terminal input; secrets never enter Git.',
       mode: 'confirm',
       tone: 'warn',
-      headline: `Missing local credentials for profile(s): ${names}.`,
+      headline: `Missing local credentials for ${plural(state.onboarding.missingEnvProfiles.length, 'profile')}: ${names}.`,
     };
   }
   if ((state.counts?.mcpConflicts ?? 0) > 0 || (state.counts?.mcpMissingEnv ?? 0) > 0 || (state.counts?.mcpPending ?? 0) > 0) {
     const mcpConflicts = state.counts?.mcpConflicts ?? 0;
     const mcpMissing = state.counts?.mcpMissingEnv ?? 0;
     const label = mcpConflicts > 0
-      ? 'Review MCP conflict(s)'
+      ? `Review MCP ${plural(mcpConflicts, 'conflict')}`
       : mcpMissing > 0
-        ? `Configure ${mcpMissing} missing MCP env var(s)`
-        : 'Apply pending MCP projection(s)';
+        ? `Configure ${mcpMissing} missing MCP ${plural(mcpMissing, 'secret')}`
+        : 'Apply pending MCP changes';
     return {
       action: 'mcp',
       label,
-      badge: mcpConflicts > 0 ? 'conflict' : (mcpMissing > 0 ? `${mcpMissing} missing env` : 'pending'),
+      badge: mcpConflicts > 0 ? 'conflict' : (mcpMissing > 0 ? `${mcpMissing} secret missing` : 'to sync'),
       badgeTone: mcpConflicts > 0 ? 'err' : 'warn',
       description: 'Open the MCP Server Templates screen to inspect status, missing env vars, or apply projections.',
       safetyNote: 'Read-only listing; apply previews and asks confirmation.',
@@ -575,7 +575,7 @@ export function computeRecommendation(state) {
       safetyNote: 'Shows preview and asks confirmation before pulling or pushing.',
       mode: 'confirm',
       tone: 'info',
-      headline: `${n} skill(s) have upstream updates ready to pull.`,
+      headline: `${n} ${plural(n, 'skill')} ${n === 1 ? 'has' : 'have'} upstream updates ready to pull.`,
     };
   }
   return {
@@ -659,6 +659,71 @@ function plural(n, singular, pluralForm = `${singular}s`) {
   return n === 1 ? singular : pluralForm;
 }
 
+/**
+ * R3 Single Source of Truth: compute unified, disjoint counts shared by
+ * Status Card, Home menu rows, Skills, Projects, MCP, Secrets, and Doctor.
+ *
+ * Invariants:
+ *   toSync === skills.toSync + projects.toSync + mcp.toSync + hostsToSync
+ *   missingSecrets === secrets.missing
+ */
+export function computeState(state) {
+  const c = state?.counts ?? {};
+  const isReadOnly = state?.cfg?.syncMode === 'read-only';
+  const conflicts = Number(state?.totalConflicts ?? 0);
+  const skillsToSync = Number(c.pendingSkills ?? 0)
+    + Number(c.adoptableSkills ?? 0)
+    + Number(c.legacySkills ?? 0)
+    + (isReadOnly ? 0 : (Number(c.adoptNew ?? 0) + Number(c.locallyDeleted ?? 0) + Number(state?.localUnits?.length ?? 0)));
+  const projectsToSync = Number(c.projectPending ?? 0)
+    + Number(c.projectAdoptable ?? 0)
+    + (isReadOnly ? 0 : Number(c.projectLocalModified ?? 0));
+  const mcpToSync = Number(c.mcpPending ?? 0);
+  const hostsToSync = Number(c.hostPending ?? 0);
+  const toSync = skillsToSync + projectsToSync + mcpToSync + hostsToSync;
+
+  const missingProfiles = Array.isArray(state?.onboarding?.missingEnvProfiles)
+    ? state.onboarding.missingEnvProfiles
+    : [];
+  const missingSecrets = missingProfiles.length;
+  const mcpMissingSecrets = Number(c.mcpMissingEnv ?? 0);
+  const updates = isReadOnly ? 0 : Number(c.upstreamUpdates ?? 0);
+  const behind = Number(c.behind ?? state?.syncCounts?.behind ?? 0);
+
+  return {
+    conflicts,
+    toSync,
+    missingSecrets,
+    updates,
+    behind,
+    isReadOnly,
+    hostsToSync,
+    skills: {
+      total: Number(c.totalSkills ?? 0),
+      toSync: skillsToSync,
+      conflicts: Number(c.skillConflicts ?? 0),
+    },
+    projects: {
+      bound: Number(c.boundProjects ?? 0),
+      totalSkills: Number(c.totalProjectSkills ?? 0),
+      toSync: projectsToSync,
+      conflicts: Number(c.projectConflicts ?? 0),
+      untracked: Number(c.projectUntrackedSkills ?? 0),
+      unbound: Number(state?.onboarding?.unboundProjects?.length ?? 0),
+    },
+    mcp: {
+      total: Number(c.mcpServers ?? 0),
+      toSync: mcpToSync,
+      missingSecrets: mcpMissingSecrets,
+      conflicts: Number(c.mcpConflicts ?? 0),
+    },
+    secrets: {
+      missing: missingSecrets,
+      removed: Number(c.danglingEnvProfiles ?? 0),
+    },
+  };
+}
+
 export function renderDashboardHeader(state, version, opts = {}) {
   const columns = Number(opts.columns) || 80;
   const updateLine = opts.updateInfo?.latestVersion
@@ -697,68 +762,37 @@ export function renderDashboardHeader(state, version, opts = {}) {
   const shortRepo = state.remoteUrl
     ? compactRemote(state.remoteUrl)
     : (state.cfg.repoPath ? compactRemote(state.cfg.repoPath) : 'local');
-  const isReadOnly = state.cfg?.syncMode === 'read-only';
+  const unified = computeState(state);
+  const isReadOnly = unified.isReadOnly;
   const branchTag = isReadOnly ? `${state.branch} read-only` : state.branch;
   const estTokens = state.counts.estimatedTokens ?? 0;
   const rightMeta = `● ${branchTag} · ${state.counts.totalSkills} global · ${state.counts.boundProjects} proj · ~${estTokens}t`;
 
-  const issues = [];
+  const segments = [];
   let severity = 'ok';
-  const addIssue = (text, level = 'warn') => {
-    issues.push(text);
-    if (level === 'err') severity = 'err';
-    else if (severity === 'ok') severity = 'warn';
-  };
+  if (unified.conflicts > 0) {
+    severity = 'err';
+    segments.push(`${unified.conflicts} ${plural(unified.conflicts, 'conflict')}`);
+  }
+  if (unified.toSync > 0) {
+    if (severity === 'ok') severity = 'warn';
+    segments.push(`${unified.toSync} to sync`);
+  } else if (isReadOnly && unified.behind > 0) {
+    if (severity === 'ok') severity = 'warn';
+    segments.push(`${unified.behind} behind`);
+  }
+  if (unified.missingSecrets > 0) {
+    if (severity === 'ok') severity = 'warn';
+    segments.push(`${unified.missingSecrets} ${plural(unified.missingSecrets, 'secret')} missing`);
+  }
+  if (segments.length === 0 && unified.updates > 0) {
+    severity = 'warn';
+    segments.push(`${unified.updates} ${plural(unified.updates, 'update')}`);
+  }
 
-  if (state.merging) {
-    addIssue(`merge in progress (${state.conflicts.length} ${plural(state.conflicts.length, 'file')})`, 'err');
-  }
-  if (state.totalConflicts > 0) {
-    addIssue(`${state.totalConflicts} ${plural(state.totalConflicts, 'conflict')}`, 'err');
-  }
-  const localChanges = state.localUnits.length + state.counts.projectLocalModified;
-  if (localChanges > 0) {
-    addIssue(`${localChanges} local ${plural(localChanges, 'change')}`);
-  }
-  const pendingApply = state.counts.pendingSkills
-    + state.counts.hostPending
-    + state.counts.projectPending
-    + state.counts.adoptableSkills
-    + state.counts.legacySkills
-    + state.counts.projectAdoptable;
-  if (pendingApply > 0) {
-    addIssue(`${pendingApply} pending apply`);
-  }
-  if (isReadOnly) {
-    const behindCount = state.counts?.behind ?? state.syncCounts?.behind ?? 0;
-    if (behindCount > 0) addIssue(`${behindCount} behind remote`);
-  } else {
-    const adoptNew = state.counts.adoptNew ?? 0;
-    if (adoptNew > 0) addIssue(`${adoptNew} new to adopt`);
-    const locallyDeleted = state.counts.locallyDeleted ?? 0;
-    if (locallyDeleted > 0) addIssue(`${locallyDeleted} deleted locally`);
-    const upstreamUpdates = state.counts.upstreamUpdates ?? 0;
-    if (upstreamUpdates > 0) addIssue(`${upstreamUpdates} ${plural(upstreamUpdates, 'update')}`);
-  }
-  if (state.onboarding.unenabledTargets.length > 0) {
-    const n = state.onboarding.unenabledTargets.length;
-    addIssue(`${n} unenabled ${plural(n, 'tool')}`);
-  }
-  if (state.onboarding.unboundProjects.length > 0) {
-    const n = state.onboarding.unboundProjects.length;
-    addIssue(`${n} unbound ${plural(n, 'project')}`);
-  }
-  if (state.onboarding.missingEnvProfiles.length > 0) {
-    const n = state.onboarding.missingEnvProfiles.length;
-    addIssue(`${n} missing ${plural(n, 'secret')}`);
-  }
-  if ((state.counts?.mcpConflicts ?? 0) > 0) addIssue('MCP conflict', 'err');
-  if ((state.counts?.mcpMissingEnv ?? 0) > 0) addIssue(`${state.counts.mcpMissingEnv} MCP missing env`);
-  if ((state.counts?.mcpPending ?? 0) > 0) addIssue('MCP pending');
-
-  const statusText = issues.length === 0
-    ? 'Everything synced and healthy'
-    : (issues.length === 1 ? issues[0] : `${issues.length} changes ready · ${issues[0]}`);
+  const statusText = segments.length === 0
+    ? 'all synced'
+    : segments.slice(0, 3).join(' · ');
   const rightLabel = state.remoteUrl
     ? `remote: ${truncateVisible(shortRepo, 28)}`
     : `local: ${truncateVisible(shortRepo, 28)}`;
@@ -819,136 +853,125 @@ export function buildDashboardMenuItems(state) {
     ];
   }
 
-  const isReadOnly = state.cfg?.syncMode === 'read-only';
-  const syncBadgeCount = isReadOnly
-    ? readOnlySyncBadgeCounts(state).total
-    : (state.localUnits.length
-      + state.counts.projectLocalModified
-      + state.counts.locallyDeleted
-      + state.counts.adoptNew
-      + state.counts.upstreamUpdates);
-  const syncBadgeText = formatSyncBadge(state);
-  const envAttentionIds = new Set([
-    ...(state.onboarding.missingEnvProfiles ?? []).map(p => `${p.scope}:${p.profile}`),
-    ...(state.danglingEnvProfiles ?? []).map(d => `${d.scope}:${d.profile}`),
-  ]);
-  const missingEnvCount = state.onboarding.missingEnvProfiles.length;
-  const staleEnvCount = state.counts.danglingEnvProfiles ?? 0;
+  const unified = computeState(state);
+  const isReadOnly = unified.isReadOnly;
+  const roParts = isReadOnly ? readOnlySyncBadgeCounts(state) : null;
+  const missingEnvCount = unified.secrets.missing;
+  const staleEnvCount = unified.secrets.removed;
   const envBadgeParts = [
     ...(missingEnvCount ? [`${missingEnvCount} missing`] : []),
     ...(staleEnvCount ? [`${staleEnvCount} removed`] : []),
   ];
   const unenabledCount = state.onboarding.unenabledTargets.length;
-  const mcpMissingCount = state.counts.mcpMissingEnv ?? 0;
-  const mcpConflicts = state.counts.mcpConflicts ?? 0;
-  const mcpPending = state.counts.mcpPending ?? 0;
 
-  const hasConflictAttention = Boolean(state.merging || state.totalConflicts > 0);
+  const hasConflictAttention = Boolean(state.merging || unified.conflicts > 0);
   const items = [];
 
-  // Only show a top Attention row for genuine blockers (conflicts) so ordinary local changes
-  // are never duplicated above the Sync row.
   if (hasConflictAttention) {
     items.push({
       value: rec.action,
       label: state.merging
         ? `Resolve ${state.conflicts.length} merge ${plural(state.conflicts.length, 'conflict')}`
-        : `Resolve ${state.totalConflicts} ${plural(state.totalConflicts, 'conflict')}`,
+        : `Resolve ${unified.conflicts} ${plural(unified.conflicts, 'conflict')}`,
       recommended: true,
       mode: rec.mode,
       description: rec.description,
-      safetyNote: rec.safetyNote,
     });
   }
 
-  const projBadge = state.counts.projectUntrackedSkills
-    ? { badge: `${state.counts.projectUntrackedSkills} untracked`, badgeTone: 'warn' }
-    : state.onboarding.unboundProjects.length
-      ? { badge: `${state.onboarding.unboundProjects.length} unbound`, badgeTone: 'warn' }
-      : {
-          badge: `${state.counts.boundProjects} bound`,
-          badgeTone: 'muted',
-        };
+  const syncBadge = isReadOnly
+    ? (roParts?.total > 0 ? formatSyncBadge(state) : 'read-only')
+    : (unified.toSync > 0
+      ? `${unified.toSync} to sync`
+      : (unified.updates > 0 ? `${unified.updates} ${plural(unified.updates, 'update')}` : 'up to date'));
+  const syncTone = isReadOnly
+    ? (roParts?.total > 0 ? 'warn' : 'muted')
+    : ((unified.toSync > 0 || unified.updates > 0) ? 'warn' : 'muted');
+
+  const skillsParts = [`${unified.skills.total}`];
+  if (unified.skills.toSync > 0) skillsParts.push(`${unified.skills.toSync} to sync`);
+  if (unified.skills.conflicts > 0) skillsParts.push(`${unified.skills.conflicts} ${plural(unified.skills.conflicts, 'conflict')}`);
+  const skillsTone = unified.skills.conflicts > 0 ? 'err' : (unified.skills.toSync > 0 ? 'warn' : 'muted');
+
+  const projParts = [`${unified.projects.bound} bound`];
+  if (unified.projects.toSync > 0) projParts.push(`${unified.projects.toSync} to sync`);
+  if (unified.projects.untracked > 0) projParts.push(`${unified.projects.untracked} untracked`);
+  if (unified.projects.unbound > 0) projParts.push(`${unified.projects.unbound} unbound`);
+  const projTone = unified.projects.conflicts > 0
+    ? 'err'
+    : (unified.projects.toSync > 0 || unified.projects.untracked > 0 || unified.projects.unbound > 0 ? 'warn' : 'muted');
+
+  const mcpParts = [`${unified.mcp.total}`];
+  if (unified.mcp.toSync > 0) mcpParts.push(`${unified.mcp.toSync} to sync`);
+  if (unified.mcp.missingSecrets > 0) mcpParts.push(`${unified.mcp.missingSecrets} ${plural(unified.mcp.missingSecrets, 'secret')} missing`);
+  if (unified.mcp.conflicts > 0) mcpParts.push(`${unified.mcp.conflicts} ${plural(unified.mcp.conflicts, 'conflict')}`);
+  const mcpTone = unified.mcp.conflicts > 0
+    ? 'err'
+    : (unified.mcp.missingSecrets > 0 || unified.mcp.toSync > 0 ? 'warn' : 'muted');
 
   items.push(
     {
       value: 'sync',
       label: 'Sync',
-      ...(syncBadgeCount
-        ? badgeIf(syncBadgeCount, syncBadgeText, 'warn')
-        : { badge: isReadOnly ? 'read-only' : 'up to date', badgeTone: 'muted' }),
+      badge: syncBadge,
+      badgeTone: syncTone,
       mode: 'confirm',
       description: isReadOnly
-        ? 'read-only: fetch remote changes and apply projections only; never adopt, commit, or push.'
-        : 'Sync your skills & projects with your Git repo (preview changes & diff first).',
-      safetyNote: isReadOnly
-        ? 'read-only: pull + apply only. Refuses to overwrite local edits.'
-        : 'Shows one preview (with [d] full diff) and asks once before committing, pushing, or applying.',
+        ? 'read-only: pull and apply only.'
+        : 'Preview changes, then sync with your repo.',
     },
     {
       value: 'update',
       label: 'Update from GitHub',
-      ...(state.counts.upstreamUpdates
-        ? badgeIf(state.counts.upstreamUpdates, `${state.counts.upstreamUpdates} ${plural(state.counts.upstreamUpdates, 'update')}`, 'warn')
+      ...(unified.updates > 0
+        ? badgeIf(unified.updates, `${unified.updates} ${plural(unified.updates, 'update')}`, 'warn')
         : { badge: 'upstream skills', badgeTone: 'muted' }),
       mode: 'read-only',
-      description: 'Pull newer versions of external GitHub skills (distinct from Sync).',
-      safetyNote: 'Checks read-only first; asks confirmation before pulling.',
+      description: 'Pull newer versions of tracked GitHub skills.',
     },
     { spacer: true },
     {
       value: 'browse',
       label: 'Skills',
-      badge: state.counts.totalProjectSkills
-        ? `${state.counts.totalSkills} global · ${state.counts.totalProjectSkills} proj`
-        : `${state.counts.totalSkills} global`,
-      badgeTone: 'muted',
+      badge: skillsParts.join(' · '),
+      badgeTone: skillsTone,
       mode: 'read-only',
-      description: 'Browse, add [a], edit [e], open [o], move [m], or remove skills.',
-      safetyNote: 'Read-only browsing; add, edit, move, and delete confirm or validate before applying.',
+      description: 'Browse, add, edit, move, or remove skills.',
     },
     {
       value: 'projects',
       label: 'Projects',
-      ...projBadge,
+      badge: projParts.join(' · '),
+      badgeTone: projTone,
       mode: 'confirm',
-      description: 'Manage bound project folders and project-level skill isolation.',
-      safetyNote: 'Previews changes before binding or updating any project directory.',
+      description: 'Manage bound project folders and skills.',
     },
     {
       value: 'mcp',
       label: 'MCP',
-      ...(mcpConflicts
-        ? { badge: 'conflict', badgeTone: 'err' }
-        : mcpMissingCount
-          ? badgeIf(mcpMissingCount, `${state.counts.mcpServers} servers · ${mcpMissingCount} missing env`, 'warn')
-          : state.counts.mcpServers > 0
-            ? { badge: `${state.counts.mcpServers} server${state.counts.mcpServers === 1 ? '' : 's'}`, badgeTone: 'muted' }
-            : { badge: '0 servers', badgeTone: 'muted' }),
+      badge: mcpParts.join(' · '),
+      badgeTone: mcpTone,
       mode: 'read-only',
-      description: 'Inspect managed MCP server templates, host projection status, and missing env vars.',
-      safetyNote: 'Read-only listing; apply/import actions preview and confirm.',
+      description: 'Manage MCP servers and host projections.',
     },
     { spacer: true },
     {
       value: 'doctor',
       label: 'Doctor',
-      ...(state.totalConflicts
-        ? badgeIf(state.totalConflicts, `${state.totalConflicts} ${plural(state.totalConflicts, 'conflict')}`, 'err')
-        : { badge: 'health & token check', badgeTone: 'muted' }),
+      ...(unified.conflicts > 0
+        ? badgeIf(unified.conflicts, `${unified.conflicts} ${plural(unified.conflicts, 'conflict')}`, 'err')
+        : { badge: 'health & tokens', badgeTone: 'muted' }),
       mode: 'read-only',
-      description: 'Health checks, host/target diagnostics, duplicates, and context token analysis.',
-      safetyNote: 'Read-only diagnostics — makes no file changes.',
+      description: 'Check workspace health, duplicates, and tokens.',
     },
     {
       value: 'env',
       label: 'Secrets',
       ...(envBadgeParts.length
         ? { badge: envBadgeParts.join(' · '), badgeTone: 'warn' }
-        : { badge: 'local-only credentials', badgeTone: 'muted' }),
+        : { badge: 'this machine only', badgeTone: 'muted' }),
       mode: 'confirm',
-      description: 'Configure local-only credentials (mode 0600, never committed to Git).',
-      safetyNote: 'Uses masked terminal input; secrets never enter Git.',
+      description: 'Manage credentials stored on this machine only.',
     },
     {
       value: 'settings',
@@ -957,14 +980,13 @@ export function buildDashboardMenuItems(state) {
         ? badgeIf(unenabledCount, `${unenabledCount} unenabled`, 'warn')
         : { badge: 'AI tools · repo · updates', badgeTone: 'muted' }),
       mode: 'read-only',
-      description: 'AI tools, Repo setup, Shell completion, and Check for updates.',
-      safetyNote: 'Opens Settings sub-menu — Esc returns to Home.',
+      description: 'AI tools, repo setup, completion, and updates.',
     },
     {
       value: 'quit',
       label: 'Exit',
       mode: 'read-only',
-      description: 'Exit the interactive dashboard cleanly.',
+      description: 'Exit the dashboard.',
     },
   );
 

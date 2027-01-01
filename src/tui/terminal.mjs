@@ -620,13 +620,14 @@ export async function selectMenu({
         : rawLabel;
 
       if (highlightRow && isSelected) {
+        const plainLabel = stripAnsi(fittedLabel);
         const plainBadge = item.badge ? stripAnsi(String(item.badge)) : '';
-        const plainLeft = `${pointer} ${markPrefix}${stripAnsi(fittedLabel)}`;
-        const rightPart = plainBadge ? `  ${plainBadge} ` : ' ';
-        const gap = Math.max(1, rowWidth - visibleLength(plainLeft) - visibleLength(rightPart));
-        const inner = `${plainLeft}${' '.repeat(gap)}${rightPart}`;
-        const clipped = visibleLength(inner) > rowWidth ? clipVisible(inner, rowWidth) : inner;
-        bodyLines.push(`  ${t.rowHighlight(clipped)}`);
+        const leftPart = plainBadge
+          ? `${pointer} ${markPrefix}${padVisible(plainLabel, labelColumnWidth)}  ${plainBadge}`
+          : `${pointer} ${markPrefix}${plainLabel}`;
+        const clippedLeft = visibleLength(leftPart) > rowWidth ? clipVisible(leftPart, rowWidth) : leftPart;
+        const trailingPad = Math.max(0, rowWidth - visibleLength(clippedLeft));
+        bodyLines.push(`  ${t.rowHighlight(`${clippedLeft}${' '.repeat(trailingPad)}`)}`);
         continue;
       }
 

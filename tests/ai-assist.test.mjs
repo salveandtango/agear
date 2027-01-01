@@ -872,8 +872,8 @@ test('Owner Fix 2 & 6: runInteractiveDoctor renders 1 row per check and Esc pops
     const res = await runInteractiveDoctor({ io, noFetch: true, backLabel: 'Back to dashboard' });
     assert.equal(res.quit, false);
     const out = stripAnsi(io.frames.join('\n'));
-    assert.match(out, /Diagnostics \(doctor · read-only\)/);
-    assert.match(out, /Back to Doctor summary/);
+    assert.match(out, /Doctor \(offline\)/);
+    assert.match(out, /passed/);
   });
 });
 
@@ -958,7 +958,7 @@ test('Owner Fix 5 & 7: compact Home has <= 10 rows, no duplicate Attention for l
   assert.ok(values.includes('settings'));
   assert.equal(values.filter(v => v === 'sync').length, 1, 'Ordinary local changes must not duplicate Sync row');
   const syncItem = items.find(i => i.value === 'sync');
-  assert.match(syncItem.badge || '', /1 local/u);
+  assert.match(syncItem.badge || '', /1 to sync/u);
 });
 
 import { EventEmitter } from 'node:events';

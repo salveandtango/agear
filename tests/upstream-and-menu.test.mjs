@@ -184,7 +184,7 @@ test('skill named "prototype" updates and syncs cleanly end-to-end while dashboa
   assert.equal(oneSkillDash.counts.totalSkills, 1);
   assert.equal(oneSkillDash.counts.syncedSkills, 1);
   const oneSkillMenu = buildDashboardMenuItems(oneSkillDash);
-  assert.equal(oneSkillMenu.find(i => i.value === 'browse')?.badge, '1 global');
+  assert.equal(oneSkillMenu.find(i => i.value === 'browse')?.badge, '1');
 
   // Add second upstream skill (separate repo so updating prototype yields exactly 1 update) and built-in agear skill.
   await runCli(['add', upOtherBare, '--subpath', 'skills/engineering/other-skill']);
@@ -223,7 +223,7 @@ test('skill named "prototype" updates and syncs cleanly end-to-end while dashboa
   const oneMenu = buildDashboardMenuItems(oneUpdateDash);
   assert.equal(oneRec.badge, '1 update');
   assert.equal(oneMenu.find(i => i.value === 'sync')?.badge, '1 update');
-  assert.equal(oneMenu.find(i => i.value === 'browse')?.badge, '3 global');
+  assert.equal(oneMenu.find(i => i.value === 'browse')?.badge, '3');
   assert.doesNotMatch(JSON.stringify(oneMenu), /1 updates/);
 
   // Push v2 for other-skill too -> dashboard shows plural "2 updates".

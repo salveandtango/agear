@@ -9,7 +9,7 @@ import { runDiff } from '../commands/inspect.mjs';
 import { runList } from '../commands/list.mjs';
 import { runRemove } from '../commands/remove.mjs';
 import { runSelfUpdate } from '../commands/self-update.mjs';
-import { runAddSkill, runUpdateSkills } from '../commands/update.mjs';
+import { runAddSkill, runUpdateSkills, runUpstream } from '../commands/update.mjs';
 import {
   deriveTargetsFromTools,
   inferSelectedAiTools,
@@ -29,7 +29,7 @@ import {
   planEnvProfileRemoval,
 } from '../core/env.mjs';
 import { formatSecretFindings, loadAllowSecretRules, scanMappedFilesForSecrets } from '../core/safety.mjs';
-import { callout, formatInlineOrBulletList, icon, stripAnsi, truncateVisible, wrapVisible } from '../core/ui.mjs';
+import { callout, displayPath, formatInlineOrBulletList, formatNextSteps, icon, plural, stripAnsi, truncateVisible, wrapVisible } from '../core/ui.mjs';
 import { checkForStartupUpdate, getCachedUpdate, readUpdateCheckCache, shouldSkipUpdateCheck } from '../core/update-check.mjs';
 import { auditLocalSkills } from '../hosts/skills.mjs';
 import { runSkillBrowser } from './browser.mjs';
@@ -130,7 +130,7 @@ export async function runSecretRecoveryLoop({
 
     const headerLines = [
       `  ${icon.err()} ${t.heading('Sync Blocked — Secret Detected')}`,
-      `  ${t.muted(`Rule(s): ${rules.join(', ') || 'secret'} · Flagged file(s): ${flaggedFiles.length}`)}`,
+      `  ${t.muted(`${plural(rules.length, 'Rule')}: ${rules.join(', ') || 'secret'} · ${flaggedFiles.length} flagged ${plural(flaggedFiles.length, 'file')}`)}`,
       ...(hasSensitiveFilename
         ? [`  ${t.warn('!')} ${t.warn('Sensitive filename detected (e.g. .env, id_rsa) — editing contents cannot clear it; rename or remove the file.')}`]
         : []),
@@ -181,7 +181,7 @@ export async function runSecretRecoveryLoop({
         const rescanned = scanMappedFilesForSecrets(dedupEntries, allowRules);
         if (rescanned.length === 0) return { resolved: true, quit: false };
         currentFindings = rescanned;
-        statusBanner = `${icon.warn()} ${t.warn(`${rescanned.length} secret finding(s) still remain — resolve again.`)}`;
+        statusBanner = `${icon.warn()} ${t.warn(`${rescanned.length} secret ${plural(rescanned.length, 'finding')} still remain — resolve again.`)}`;
         continue;
       }
       if (outcome?.message) {
@@ -216,7 +216,7 @@ export async function runSecretRecoveryLoop({
         return { resolved: true, quit: false };
       }
       currentFindings = rescanned;
-      statusBanner = `${icon.warn()} ${t.warn(`${rescanned.length} secret finding(s) still remain — edit again and save.`)}`;
+      statusBanner = `${icon.warn()} ${t.warn(`${rescanned.length} secret ${plural(rescanned.length, 'finding')} still remain — edit again and save.`)}`;
     }
   }
 }
@@ -264,32 +264,51 @@ export async function runInteractiveDoctor({
   io,
   envOpts = {},
   noFetch = true,
-  backLabel = 'Back to dashboard',
+  backLabel = 'Back',
 } = {}) {
-  const doc = await runDoctorAsync({ noFetch, noExitCode: true, columns: Math.max(40, (io?.columns || 80) - 4), ...envOpts });
-  const checks = Array.isArray(doc?.checks) ? doc.checks : [];
+  let currentNoFetch = noFetch;
+  let doc = await runDoctorAsync({ noFetch: currentNoFetch, noExitCode: true, columns: Math.max(40, (io?.columns || 80) - 4), ...envOpts });
 
   while (true) {
-    const summaryText = `Pass: ${doc.summary?.pass ?? 0} · Warn: ${doc.summary?.warn ?? 0} · Fail: ${doc.summary?.fail ?? 0}`;
-    const items = checks.map((chk, idx) => {
+    const checks = Array.isArray(doc?.checks) ? doc.checks : [];
+    const passedChecks = checks.filter(c => c.status === 'pass' || c.status === 'ok');
+    const attentionChecks = checks.filter(c => c.status !== 'pass' && c.status !== 'ok');
+    const passCount = doc.summary?.pass ?? passedChecks.length;
+    const warnCount = doc.summary?.warn ?? 0;
+    const failCount = doc.summary?.fail ?? 0;
+    const needAttn = warnCount + failCount;
+    const summaryText = needAttn > 0
+      ? `${t.ok(`✓ ${passCount} passed`)} · ${t.warn(`! ${needAttn} need attention`)}`
+      : `${t.ok(`✓ ${passCount} passed`)}`;
+
+    const items = attentionChecks.map((chk, idx) => {
       const glyph = doctorStatusGlyph(chk.status);
       const subItems = splitDoctorDetailItems(chk.detail);
       const badgeText = subItems.length > 1
         ? `${subItems.length} items ›`
-        : truncateVisible(String(chk.detail || ''), 48);
+        : truncateVisible(String(chk.detail || ''), 42);
       return {
-        value: `chk:${idx}`,
+        value: `attn:${idx}`,
         label: `${glyph.text} ${chk.title}`,
         badge: badgeText,
         badgeTone: glyph.tone,
-        description: subItems.length > 1
-          ? `Press Enter to view all ${subItems.length} items vertically.`
-          : (chk.detail || chk.title),
-        ...(chk.fix ? { safetyNote: `Fix: ${chk.fix}` } : {}),
+        description: chk.fix ? `Fix  ${chk.fix}` : (chk.detail || chk.title),
         subItems,
         check: chk,
       };
     });
+
+    if (passedChecks.length > 0) {
+      items.push({
+        value: 'passed',
+        label: `✓ ${passedChecks.length} passed`,
+        badge: `${passedChecks.length} ${plural(passedChecks.length, 'check')} ›`,
+        badgeTone: 'ok',
+        description: 'Inspect passing health checks.',
+        subItems: passedChecks.map(c => `✓ ${c.title} — ${c.detail || 'ok'}`),
+        check: { title: `${passedChecks.length} passed`, status: 'pass', detail: '' },
+      });
+    }
 
     // Structured sub-view: Duplicate skills (when present)
     const dupGroups = [
@@ -300,21 +319,21 @@ export async function runInteractiveDoctor({
       const dupRows = dupGroups.map(g => {
         if (typeof g === 'string') return g;
         const id = g.id || g.skill || 'skill';
-        const where = Array.isArray(g.paths) ? g.paths.join(' · ') : (g.locations || g.project || '');
+        const where = Array.isArray(g.paths) ? g.paths.map(p => displayPath(p)).join(' · ') : (g.locations || g.project || '');
         return where ? `${id} — ${where}` : id;
       });
       items.push({
         value: 'dups',
         label: '! Duplicate skills',
-        badge: `${dupRows.length} group${dupRows.length === 1 ? '' : 's'} ›`,
+        badge: `${dupRows.length} ${plural(dupRows.length, 'group')} ›`,
         badgeTone: 'warn',
-        description: `Press Enter to view all ${dupRows.length} duplicate group(s) vertically.`,
+        description: `View ${dupRows.length} duplicate ${plural(dupRows.length, 'group')}.`,
         subItems: dupRows,
-        check: { title: 'Duplicate skills', status: 'warn', detail: `${dupRows.length} duplicate group(s)` },
+        check: { title: 'Duplicate skills', status: 'warn', detail: '' },
       });
     }
 
-    // Structured sub-view: Context token footprint
+    // Structured sub-view: Tokens
     const tokenEst = doc.skillsTokenEstimate ?? null;
     const totalTokens = tokenEst?.estimated_metadata_tokens ?? null;
     const topHeavy = Array.isArray(tokenEst?.top_heavy_skills) ? tokenEst.top_heavy_skills : [];
@@ -327,37 +346,47 @@ export async function runInteractiveDoctor({
         label: '• Tokens',
         badge: `~${totalTokens}t ›`,
         badgeTone: 'muted',
-        description: `Per-skill metadata token estimates.`,
+        description: 'Per-skill metadata token estimates.',
         subItems: tokenRows,
         check: { title: 'Tokens', status: 'info', detail: '' },
       });
     }
 
-    items.push({
-      value: 'back',
-      label: backLabel,
-      mode: 'read-only',
-      description: 'Return without modifying anything.',
-    });
+    if (currentNoFetch) {
+      items.push({
+        value: 'check-remote',
+        label: 'Check remote too',
+        badge: 'online',
+        badgeTone: 'muted',
+        mode: 'read-only',
+        description: 'Verify Git remote connectivity and auth.',
+      });
+    }
 
     const pick = await selectMenu({
       headerLines: [
-        `  ${icon.info()} ${t.heading(noFetch ? 'Diagnostics (doctor · read-only)' : 'Diagnostics (doctor · full check)')}`,
-        `  ${t.muted(summaryText)}`,
+        `  ${icon.info()} ${t.heading(currentNoFetch ? 'Doctor (offline)' : 'Doctor (full check)')}`,
+        `  ${summaryText}`,
       ],
       items,
-      footerHint: '↑/↓ Move · Enter Inspect · Esc Back',
+      footerHint: '↑/↓ Move · Enter Open · Esc Back',
       io,
     });
     if (pick.type === 'quit') return { quit: true };
     if (pick.type === 'cancel' || pick.type !== 'select' || pick.value === 'back') {
       return { quit: false };
     }
+    if (pick.value === 'check-remote') {
+      currentNoFetch = false;
+      io.render(`  ${t.heading('Checking Remote')}\n\n  ${t.muted('Probing Git remote reachability…')}`);
+      doc = await runDoctorAsync({ noFetch: false, noExitCode: true, columns: Math.max(40, (io?.columns || 80) - 4), ...envOpts });
+      continue;
+    }
 
     const selected = pick.item;
     if (!selected?.check) continue;
     const chk = selected.check;
-    const detailRows = selected.subItems?.length > 1
+    const detailRows = selected.subItems?.length > 0
       ? selected.subItems
       : [String(chk.detail || '(no details)')];
 
@@ -426,6 +455,8 @@ export async function runTui(opts = {}) {
   let cachedState = null;
   let startupUpdate = null;
   let enteredFromSettings = false;
+  let enteredJoinFromSources = false;
+  let lastBrowserState = null;
   let enteredAddFromBrowse = false;
   const updateEnv = opts.env ?? process.env;
   const updateCurrentVersion = opts.updateCheck?.currentVersion ?? pkg.version;
@@ -558,7 +589,12 @@ export async function runTui(opts = {}) {
             io,
           });
           if (urlPrompt.cancelled) {
-            if (enteredFromSettings) pendingSubAction = 'settings';
+            if (enteredJoinFromSources) {
+              enteredJoinFromSources = false;
+              pendingSubAction = 'joined-sources';
+            } else if (enteredFromSettings) {
+              pendingSubAction = 'settings';
+            }
             continue;
           }
           const dirPrompt = await textPrompt({
@@ -569,7 +605,12 @@ export async function runTui(opts = {}) {
             io,
           });
           if (dirPrompt.cancelled) {
-            if (enteredFromSettings) pendingSubAction = 'settings';
+            if (enteredJoinFromSources) {
+              enteredJoinFromSources = false;
+              pendingSubAction = 'joined-sources';
+            } else if (enteredFromSettings) {
+              pendingSubAction = 'settings';
+            }
             continue;
           }
           const { runJoin } = await import('../commands/sources.mjs');
@@ -582,18 +623,23 @@ export async function runTui(opts = {}) {
             await outputViewer({
               title: 'Join External Repo',
               content: jRes.text,
-              backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
+              backLabel: 'Back',
               io,
             });
           } catch (err) {
             await outputViewer({
               title: 'Join External Repo',
               content: `Error: ${err.message}`,
-              backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
+              backLabel: 'Back',
               io,
             });
           }
-          if (enteredFromSettings) pendingSubAction = 'settings';
+          if (enteredJoinFromSources) {
+            enteredJoinFromSources = false;
+            pendingSubAction = 'joined-sources';
+          } else if (enteredFromSettings) {
+            pendingSubAction = 'settings';
+          }
           continue;
         }
         if (action === 'joined-sources') {
@@ -620,6 +666,7 @@ export async function runTui(opts = {}) {
           });
           if (srcPick.type === 'quit') return { text: '' };
           if (srcPick.type === 'select' && srcPick.value === 'join') {
+            enteredJoinFromSources = true;
             pendingSubAction = 'join';
             continue;
           }
@@ -731,34 +778,41 @@ export async function runTui(opts = {}) {
           }
           let ok = false;
           const homeDir = process.env.HOME || process.env.USERPROFILE || '';
-          const maxPreviewRows = Math.max(2, Math.min(8, (Number(io?.rows) || 30) - 16));
+          const wrapSyncLine = (line) => wrapVisible(line, Math.max(24, Math.min((Number(io?.columns) || 80) - 8, 82)));
+          const willDoLines = plan.willDo.slice(0, 3).flatMap(l => {
+            const wrapped = wrapSyncLine(l);
+            return wrapped.map((w, idx) => (idx === 0 ? `    ${icon.bullet()} ${w}` : `      ${w}`));
+          });
+          const noticeLines = plan.notices?.length
+            ? ['', ...plan.notices.slice(0, 2).flatMap(n => {
+              const wrapped = wrapSyncLine(n);
+              return wrapped.map((w, idx) => (idx === 0 ? `    ${icon.warn()} ${t.warn(w)}` : `      ${t.warn(w)}`));
+            })]
+            : [];
+          // Dynamically budget preview rows so 80x24 NEVER overflows vertically.
+          const termRows = Number(io?.rows) || 30;
+          const fixedOverhead = 1 + willDoLines.length + noticeLines.length + 2 + 3 + (termRows <= 25 ? 4 : 6) + 2;
+          const maxPreviewRows = Math.max(1, Math.min(8, termRows - fixedOverhead));
           const compactPreviewLines = plan.previewText
             ? plan.previewText
               .split(/\r?\n/u)
               .map(line => {
-                let s = line;
-                if (homeDir) s = s.replaceAll(homeDir, '~');
+                let s = displayPath(line, homeDir, 72);
                 s = s.replace(/\s+·\s*$/u, '');
                 s = s.replace(/\(\s*1 file\(s\)\s*\):\s*·\s*/u, '(1 file): ');
                 s = s.replace(/\(\s*(\d+) file\(s\)\s*\):\s*·\s*/u, '($1 files): ');
+                s = s.replace(/\(\s*1 files\s*\)/u, '(1 file)');
                 return s;
               })
               .filter(line => !/^(?:---|\+\+\+|@@|diff --git |index )/u.test(stripAnsi(line).trimStart()))
               .slice(0, maxPreviewRows)
             : [];
-          const wrapSyncLine = (line) => wrapVisible(line, Math.max(24, Math.min((Number(io?.columns) || 80) - 8, 82)));
           while (true) {
             const syncPick = await selectMenu({
               headerLines: [
                 `  ${icon.info()} ${t.heading(plan.title)}`,
-                ...plan.willDo.slice(0, 3).flatMap(l => {
-                  const wrapped = wrapSyncLine(l);
-                  return wrapped.map((w, idx) => (idx === 0 ? `    ${icon.bullet()} ${w}` : `      ${w}`));
-                }),
-                ...(plan.notices?.length ? ['', ...plan.notices.slice(0, 2).flatMap(n => {
-                  const wrapped = wrapSyncLine(n);
-                  return wrapped.map((w, idx) => (idx === 0 ? `    ${icon.warn()} ${t.warn(w)}` : `      ${t.warn(w)}`));
-                })] : []),
+                ...willDoLines,
+                ...noticeLines,
                 ...(compactPreviewLines.length
                   ? ['', ...callout('Preview', compactPreviewLines, 'info').split('\n').map(l => `  ${l}`), '']
                   : []),
@@ -920,12 +974,18 @@ export async function runTui(opts = {}) {
           const res = await runSkillBrowser({
             io,
             envOpts,
+            initialFilter: lastBrowserState?.filter ?? 'all',
+            initialQuery: lastBrowserState?.query ?? '',
+            initialCursor: lastBrowserState?.cursor ?? 0,
             onMutated: () => { cachedState = null; },
           });
           if (res.quit) return { text: '' };
           if (res.navigateTo === 'add') {
+            lastBrowserState = res.browserState ?? null;
             enteredAddFromBrowse = true;
             pendingSubAction = 'add';
+          } else {
+            lastBrowserState = null;
           }
           continue;
         }
@@ -936,10 +996,10 @@ export async function runTui(opts = {}) {
           const checkRes = await runUpdateSkills([], { check: true, columns: viewerCols, ...envOpts });
           if (checkRes.available?.length > 0) {
             const okPull = await confirmAction({
-              title: `Pull ${checkRes.available.length} Upstream Skill Update(s)`,
+              title: `Pull ${checkRes.available.length} Upstream Skill ${plural(checkRes.available.length, 'Update')}`,
               willDo: [
-                `Fetch latest code for ${checkRes.available.length} tracked skill(s) into your local sync repo`,
-                'Update upstreams.json metadata and run secret scan',
+                `Fetch latest code for ${checkRes.available.length} tracked ${plural(checkRes.available.length, 'skill')} into your local sync repo`,
+                'Update upstream list metadata and run secret scan',
               ],
               willNotTouch: [
                 'Your Git remote (until you confirm `sync`)',
@@ -961,6 +1021,51 @@ export async function runTui(opts = {}) {
                 io,
               });
               if (v.action === 'quit') return { text: '' };
+            }
+          } else if (!checkRes.upToDate?.length && !checkRes.errors?.length) {
+            const emptyPick = await selectMenu({
+              headerLines: [
+                `  ${t.heading('Upstream GitHub Skills')}`,
+                `  ${t.muted('No upstream GitHub skills tracked yet.')}`,
+              ],
+              items: [
+                {
+                  value: 'import-lock',
+                  label: 'Import from skill lock',
+                  description: 'import GitHub sources from ~/.agents/.skill-lock.json',
+                },
+                {
+                  value: 'add',
+                  label: 'Add GitHub skill…',
+                  description: 'add a skill from owner/repo',
+                },
+              ],
+              footerHint: '↑/↓ Move · Enter Select · Esc Back',
+              io,
+            });
+            if (emptyPick.type === 'quit') return { text: '' };
+            if (emptyPick.type === 'select' && emptyPick.value === 'import-lock') {
+              try {
+                const imported = runUpstream(['import-lock'], envOpts);
+                const v = await outputViewer({
+                  title: 'Import from Skill Lock',
+                  content: imported.text,
+                  tone: 'ok',
+                  io,
+                });
+                if (v.action === 'quit') return { text: '' };
+              } catch (err) {
+                const v = await outputViewer({
+                  title: 'Import Failed',
+                  content: err instanceof Error ? err.message : String(err),
+                  tone: 'err',
+                  io,
+                });
+                if (v.action === 'quit') return { text: '' };
+              }
+            } else if (emptyPick.type === 'select' && emptyPick.value === 'add') {
+              pendingSubAction = 'add';
+              continue;
             }
           } else {
             const checkTone = checkRes.errors?.length ? 'err' : 'ok';
@@ -1320,59 +1425,11 @@ export async function runTui(opts = {}) {
         }
 
         if (action === 'doctor') {
-          if (!state.initialized) {
-            const dr = await runInteractiveDoctor({
-              io,
-              envOpts,
-              noFetch: true,
-              backLabel: 'Back to First-Run Home',
-            });
-            if (dr.quit) return { text: '' };
-            continue;
-          }
-          const modePick = await selectMenu({
-            headerLines: [
-              `  ${t.heading('Health Check (doctor)')}`,
-              `  ${t.muted('Offline (instant) or full check with remote')}`,
-            ],
-            items: [
-              {
-                value: 'offline',
-                label: 'Quick offline check (--no-fetch)',
-                mode: 'read-only',
-                description: 'Instant check of runtime, workspace, hosts, targets, local skills, projects, and secrets.',
-              },
-              {
-                value: 'online',
-                label: 'Full check (including remote reachability)',
-                mode: 'read-only',
-                description: 'Also verifies Git remote authentication and connectivity over the network.',
-              },
-              {
-                value: 'back',
-                label: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
-                mode: 'read-only',
-                description: enteredFromSettings ? 'Return to Settings.' : 'Return to dashboard.',
-              },
-            ],
-            footerHint: '↑/↓ Move · Enter Run · Esc Back',
-            io,
-          });
-          if (modePick.type === 'quit') return { text: '' };
-          if (modePick.type !== 'select' || modePick.value === 'back') {
-            if (enteredFromSettings) pendingSubAction = 'settings';
-            continue;
-          }
-
-          if (modePick.value === 'online') {
-            cachedState = null;
-            io.render(`  ${t.heading('Running Full Health Check')}\n\n  ${t.muted('Probing Git remote reachability and local environment...')}`);
-          }
           const dr = await runInteractiveDoctor({
             io,
             envOpts,
-            noFetch: modePick.value === 'offline',
-            backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
+            noFetch: true,
+            backLabel: 'Back',
           });
           if (dr.quit) return { text: '' };
           if (enteredFromSettings) pendingSubAction = 'settings';
@@ -1407,8 +1464,8 @@ export async function runTui(opts = {}) {
               const v = await outputViewer({
                 title: 'Local Secrets & Env Profiles',
                 content: statusBanner
-                  ? `${statusBanner}\n\n${t.muted(`No env profiles declared in ${state.cfg.repoPath} (env-profiles.json / projects/*/env-profiles.json).`)}`
-                  : t.muted(`No env profiles declared in ${state.cfg.repoPath} (env-profiles.json / projects/*/env-profiles.json).`),
+                  ? `${statusBanner}\n\n${t.muted('No secret profiles configured yet.')}`
+                  : t.muted('No secret profiles configured yet.'),
                 backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
                 io,
               });
@@ -1419,10 +1476,10 @@ export async function runTui(opts = {}) {
             const envPick = await selectMenu({
               headerLines: [
                 `  ${t.heading('Manage Local Secrets & Env Profiles')}`,
-                `  ${t.muted(`Stored locally in ${lookup.primaryPath} (mode 0600, never committed to Git).`)}`,
+                `  ${t.muted(`Stored on this machine only (${displayPath(lookup.primaryPath)}).`)}`,
                 `  ${t.muted('/ search · Space mark · Enter apply')}`,
                 ...(danglingProfileCount > 0
-                  ? [`  ${icon.warn()} ${t.warn(`${danglingProfileCount} profile(s) reference skill(s) that were already removed — mark with Space (or search "removed" + a) and press Enter twice to clean up.`)}`]
+                  ? [`  ${icon.warn()} ${t.warn(`${danglingProfileCount} ${plural(danglingProfileCount, 'profile')} reference removed skills — Space to mark, Enter twice to clean up.`)}`]
                   : []),
               ],
               items: [
@@ -1672,7 +1729,7 @@ export async function runTui(opts = {}) {
               title: r.ready ? `Reconfigure Env Profile "${r.profile}"` : `Configure Missing Vars for "${r.profile}"`,
               willDo: [
                 `Prompt interactively for ${r.ready ? 'all' : 'missing'} variables in "${r.profile}" (masked input for secrets)`,
-                `Save to local ${lookup.primaryPath} (mode 0600)`,
+                `Save to local ${displayPath(lookup.primaryPath)} (this machine only)`,
               ],
               willNotTouch: ['Your Git sync repository (secrets never enter Git)'],
               previewText: checkOut.text,

@@ -819,3 +819,56 @@ export function createProgress({ stream = process.stderr, enabled, onUpdate, int
     },
   };
 }
+
+/**
+ * Simple singular/plural helper eliminating `(s)` hacks in user-facing text.
+ */
+export function plural(count, singular, pluralForm = `${singular}s`) {
+  return Number(count) === 1 ? singular : pluralForm;
+}
+
+/**
+ * Human-friendly path display helper for TUI chrome:
+ * - Replaces `$HOME` prefix with `~`
+ * - Strips `/private/var/.../T/...` and `/tmp/...` noise cleanly
+ * - Middle-truncates long paths while preserving the last 2 segments
+ */
+export function displayPath(rawPath, homeDir = process.env.HOME || process.env.USERPROFILE || '', maxLen = 48) {
+  let s = String(rawPath ?? '').replace(/\\/gu, '/');
+  if (!s) return '';
+  if (homeDir) {
+    const normHome = String(homeDir).replace(/\\/gu, '/').replace(/\/+$/u, '');
+    if (normHome && s === normHome) return '~';
+    if (normHome && s.startsWith(`${normHome}/`)) {
+      s = `~${s.slice(normHome.length)}`;
+    }
+  }
+  // Strip noisy OS temp prefixes (/private/var/folders/.../T/..., /var/folders/.../T/..., /tmp/...)
+  s = s.replace(/^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\/(?:[^/]+\/)?/u, '…/');
+  s = s.replace(/^\/(?:private\/)?tmp\/(?:[^/]+\/)?/u, '…/');
+  if (s.length <= maxLen) return s;
+  const parts = s.split('/').filter(Boolean);
+  if (parts.length <= 2) return truncateVisible(s, maxLen);
+  const tail = parts.slice(-2).join('/');
+  const head = s.startsWith('~/') ? '~/' : (s.startsWith('…/') ? '…/' : (s.startsWith('/') ? '/' : ''));
+  const candidate = `${head}…/${tail}`;
+  return candidate.length <= maxLen ? candidate : truncateVisible(candidate, maxLen);
+}
+
+/**
+ * Format R4 command-first "Next steps" lines:
+ *   Next steps
+ *     <command>   <short explanation>
+ */
+export function formatNextSteps(entries = [], { indent = '  ' } = {}) {
+  const valid = (Array.isArray(entries) ? entries : []).filter(e => e && e.command);
+  if (!valid.length) return [];
+  const maxCmd = Math.max(...valid.map(e => String(e.command).length));
+  return [
+    `${indent}${style.dim('Next steps')}`,
+    ...valid.map(e => {
+      const cmd = String(e.command).padEnd(maxCmd);
+      return `${indent}  ${style.cmd(cmd)}${e.note ? `   ${style.dim(e.note)}` : ''}`;
+    }),
+  ];
+}

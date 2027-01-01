@@ -417,7 +417,7 @@ test('manual edit is blocked for conflict markers and plaintext secrets without 
       else process.env.PATH = prevPath;
       if (prevWinPath !== undefined) process.env.Path = prevWinPath;
     }
-    assertFrameText(noticeIO.frames, /No editor found on PATH|Editor exited with status/, 'missing editor should show a friendly notice');
+    assertFrameText(noticeIO.frames, /No editor found|Editor exited with status/, 'missing editor should show a friendly notice');
   }
 
   // 2. Editor writes leftover conflict markers: blocked in-page, nothing staged.
@@ -976,7 +976,7 @@ test('multi-hunk final validation failure keeps choices and lets the user revise
   const result = await runCliResult(['resolve'], { tuiIO: io });
   const text = stripAnsi(io.frames.join('\n'));
   assert.equal(result.exitCode, 0, text.slice(-2000));
-  assert.match(text, /SECRET_DETECTED: 2 potential secret\(s\) \[aws-access-key, generic-secret\]/);
+  assert.match(text, /SECRET_DETECTED: 2 potential secrets \[aws-access-key, generic-secret\]/);
   assert.match(text, /Hunk 1\/2/);
   assert.match(text, /Merge Conflicts Resolved \(1\/1 staged\)/);
   assert.match(readFileSync(join(repoB, 'skills', 'revise-me', 'SKILL.md'), 'utf8'), /remote-2/);

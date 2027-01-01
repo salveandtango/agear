@@ -22,7 +22,7 @@ import {
   setRemoteUrl,
   validateGitRemoteUrl,
 } from '../core/git.mjs';
-import { icon, renderAsciiBrandLines, style } from '../core/ui.mjs';
+import { displayPath, icon, plural, renderAsciiBrandLines, style } from '../core/ui.mjs';
 import {
   confirmAction,
   createTuiIO,
@@ -77,7 +77,7 @@ export async function runOnboardWizard(opts = {}) {
       const repoPrompt = await textPrompt({
         headerLines: brandHeader,
         title: 'Step 1/2 — Sync Repository',
-        subtitle: alreadyInit ? `Workspace: ${cfg.repoPath}` : '',
+        subtitle: alreadyInit ? `Workspace: ${displayPath(cfg.repoPath)}` : '',
         promptLabel: 'Git repo (owner/repo or URL):',
         defaultValue: initialRepoInput,
         placeholder: 'you/agent-skills (blank = local-only)',
@@ -167,7 +167,7 @@ export async function runOnboardWizard(opts = {}) {
             cloneRepo: opts.cloneRepo,
             ...envOpts,
           });
-          summarySteps.push(`Workspace ${initRes.action}: ${initRes.config.repoPath}`);
+          summarySteps.push(`Workspace ${initRes.action}: ${displayPath(initRes.config.repoPath)}`);
           if (initRes.companion_skill_installed) {
             summarySteps.push(`Installed built-in companion skill: skill/${BUILTIN_AGEAR_ID}`);
           }
@@ -175,7 +175,7 @@ export async function runOnboardWizard(opts = {}) {
           setRemoteUrl(cfg.repoPath, cfg.remote, remoteUrl);
           summarySteps.push(`Updated remote → ${safeRemoteUrl}`);
         } else {
-          summarySteps.push(`Workspace ready: ${cfg.repoPath}`);
+          summarySteps.push(`Workspace ready: ${displayPath(cfg.repoPath)}`);
         }
 
         cfg = saveConfig({
@@ -189,7 +189,7 @@ export async function runOnboardWizard(opts = {}) {
         const applyRes = await runApply({ adopt: true, migrateLegacy: true, ...envOpts });
         const appliedCount = applyRes?.skillActions?.filter?.(s => ['link', 'adopt-link', 'migrate-link', 'linked', 'updated', 'adopted'].includes(s.action)).length;
         if (typeof appliedCount === 'number' && appliedCount > 0) {
-          summarySteps.push(`Applied ${appliedCount} skill projection(s)`);
+          summarySteps.push(`Applied ${appliedCount} skill ${plural(appliedCount, 'projection')}`);
         }
       };
 

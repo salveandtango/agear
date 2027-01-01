@@ -11,9 +11,11 @@ import { loadShares } from '../core/shares.mjs';
 import { loadAllowSecretRules, scanBufferForSecrets } from '../core/safety.mjs';
 import { estimateSkillMetadataTokens, parseSkillFrontmatterMeta } from '../core/skill-meta.mjs';
 import {
+  displayPath,
   icon,
   matchesQuery,
   padVisible,
+  plural,
   stripControlChars,
   truncateVisible as clipVisible,
   visibleLength,
@@ -51,16 +53,11 @@ function itemRemoveArgs(item) {
 }
 
 function shortenPathForTui(p) {
-  const s = String(p ?? '');
-  const home = process.env.HOME;
-  if (home && (s === home || s.startsWith(`${home}/`))) {
-    return `~${s.slice(home.length)}`;
-  }
-  return s;
+  return displayPath(p, process.env.HOME || process.env.USERPROFILE || '', 48);
 }
 
 /**
- * Translate raw engine skill status enums into human-friendly TUI labels and tones.
+ * Translate raw engine skill status enums into the unified 5-word TUI vocabulary.
  * Keeps CLI JSON outputs unchanged for scripts.
  */
 export function formatSkillStatusForTui(rawStatus) {
@@ -75,7 +72,7 @@ export function formatSkillStatusForTui(rawStatus) {
     return { label: '● removed', tone: 'muted' };
   }
   if (s.includes('needs-') || s.includes('pending')) {
-    return { label: '● pending sync', tone: 'warn' };
+    return { label: '● to sync', tone: 'warn' };
   }
   if (s === 'adoptable' || s === 'untracked' || s === 'adoptable-symlink' || s === 'legacy-dir-symlink') {
     return { label: '● local only', tone: 'info' };
@@ -94,6 +91,7 @@ export async function runSkillBrowser({
   onMutated = null,
   initialFilter = 'all',
   initialQuery = '',
+  initialCursor = 0,
   editTextFn = editTextWithExternalEditor,
   openTextFn = openTextInDefaultAppAndWait,
 }) {
@@ -102,7 +100,7 @@ export async function runSkillBrowser({
   let searchEnteredFromTop = false;
   let statusBanner = '';
   let filterIdx = Math.max(0, FILTER_MODES.findIndex(m => m.id === initialFilter));
-  let cursor = 0;
+  let cursor = Math.max(0, Number(initialCursor) || 0);
   let needsReload = true;
   let allItems = [];
   const marked = new Set();
@@ -158,7 +156,7 @@ export async function runSkillBrowser({
       }
       if (failed.length > 0) {
         const v = await outputViewer({
-          title: `Removed ${succeeded.length}/${targets.length} item(s) (${failed.length} failed)`,
+          title: `Removed ${succeeded.length}/${targets.length} ${plural(targets.length, 'item')} (${failed.length} failed)`,
           content: errorBlocks.join('\n\n'),
           tone: 'warn',
           backLabel: 'Back to search results',
@@ -169,7 +167,7 @@ export async function runSkillBrowser({
       if (succeeded.length > 0) {
         statusBanner = succeeded.length === 1
           ? `${icon.ok()} ${t.ok(`Removed ${succeeded[0].label}`)}`
-          : `${icon.ok()} ${t.ok(`Removed ${succeeded.length} item(s)`)}`;
+          : `${icon.ok()} ${t.ok(`Removed ${succeeded.length} ${plural(succeeded.length, 'item')}`)}`;
       }
     }
     return { quit: false };
@@ -271,7 +269,7 @@ export async function runSkillBrowser({
       const findings = rawFindings.filter(f => !isAllowed(f));
       if (findings.length > 0) {
         const rules = [...new Set(findings.map(f => f.rule).filter(Boolean))].join(', ');
-        throw new Error(`SECRET_DETECTED: ${findings.length} potential secret(s) [${rules || 'secret'}] in ${repoRelPath}.`);
+        throw new Error(`SECRET_DETECTED: ${findings.length} potential ${plural(findings.length, 'secret')} [${rules || 'secret'}] in ${repoRelPath}.`);
       }
       const trimmed = String(text ?? '').replace(/^\uFEFF/u, '');
       if (trimmed.startsWith('---')) {
@@ -330,7 +328,7 @@ export async function runSkillBrowser({
         confirmTitle: `Move ${item.label} → global`,
         willDo: [
           `Move skill/${item.id} from project/${item.project} to global skills/`,
-          'Migrate upstreams.json, env-profiles.json, and local projections',
+          'Migrate upstream list, secret settings, and local links',
         ],
         confirmLabel: 'Move to global',
         successTitle: `Moved ${item.id} → global`,
@@ -373,7 +371,7 @@ export async function runSkillBrowser({
       confirmTitle: `Move ${item.label} → project/${targetProject}`,
       willDo: [
         `Move skill/${item.id} from global skills/ into projects/${targetProject}/skills/${item.id}`,
-        'Migrate upstreams.json, env-profiles.json, and local projections',
+        'Migrate upstream list, secret settings, and local links',
       ],
       confirmLabel: `Move to ${targetProject}`,
       successTitle: `Moved ${item.id} → project/${targetProject}`,
@@ -811,7 +809,11 @@ export async function runSkillBrowser({
         }
         continue;
       }
-      return { quit: false, navigateTo: 'add' };
+      return {
+        quit: false,
+        navigateTo: 'add',
+        browserState: { filter: mode.id, query, cursor },
+      };
     }
     if (marked.size > 0 && key.name === 'char' && key.char === 'u') {
       marked.clear();
@@ -852,144 +854,207 @@ export async function runSkillBrowser({
 
     if (openCurrentActions && current) {
       statusBanner = '';
-      const actions = [
-        ...(current.kind === 'skill' || current.kind === 'project-skill' ? [
-          {
-            value: 'edit',
-            label: '[e] Edit SKILL.md (external editor)',
-            mode: 'confirm',
-            description: 'Open SKILL.md in $VISUAL/$EDITOR or smart fallback; validates frontmatter & secrets on return.',
-          },
-          {
-            value: 'open',
-            label: '[o] Open SKILL.md (default app)',
-            mode: 'confirm',
-            description: 'Open SKILL.md in your OS default app, wait for save, and re-validate on Enter.',
-          },
-          {
-            value: 'move',
-            label: current.kind === 'skill'
-              ? '[m] Move to project scope'
-              : `[m] Move to global scope (from ${current.project})`,
-            mode: 'confirm',
-            description: 'Preview and move this skill between global and project scope (migrates metadata & links).',
-          },
-        ] : []),
-        {
-          value: 'diff',
-          label: 'View diff for this item',
-          mode: 'read-only',
-          description: 'Show any uncommitted workspace or bound-project changes for this item.',
-        },
-        ...(current.upstream && (current.kind === 'skill' || current.kind === 'project-skill') ? [{
-          value: 'check-update',
-          label: current.upstream === 'builtin:agear'
-            ? 'Check built-in agear update'
-            : 'Check upstream GitHub update',
-          mode: 'read-only',
-          description: current.upstream === 'builtin:agear'
-            ? 'Check whether your installed agear CLI bundles a newer version of this built-in skill.'
-            : `Check ${current.upstream} for newer commits (asks before pulling).`,
-        }] : []),
-        {
-          value: 'remove',
-          label: `Remove ${current.label}`,
-          mode: 'confirm',
-          description: 'Preview dry-run deletion and confirm removal from sync repo & local projections.',
-        },
-        {
-          value: 'back',
-          label: 'Back to search results',
-          mode: 'read-only',
-          description: 'Return to the skills & extensions browser keeping current search.',
-        },
-      ];
+      const targetLabel = current.label;
+      let detailBanner = '';
+      // Inner loop keeps the user strictly on Skill detail after every non-destructive action.
+      while (true) {
+        if (needsReload) {
+          const listed = runList([], {});
+          allItems = [
+            ...(listed.skills ?? []).map(s => {
+              const meta = parseSkillFrontmatterMeta(join(s.path, 'SKILL.md'));
+              return {
+                kind: 'skill',
+                id: s.id,
+                scope: 'global',
+                tokens: estimateSkillMetadataTokens({ id: s.id, name: meta.name, description: meta.description }),
+                label: `skill/${s.id}`,
+                status: s.status,
+                upstream: s.upstream ? stripControlChars(s.upstream) : null,
+                description: stripControlChars(s.description),
+                path: s.path,
+              };
+            }),
+            ...(listed.extensions ?? []).map(e => ({
+              kind: 'extension',
+              host: e.host,
+              id: e.id,
+              scope: `ext:${e.host}`,
+              tokens: null,
+              version: e.version,
+              label: `extension/${e.host}/${e.id}`,
+              status: e.status,
+              upstream: e.upstream ? stripControlChars(e.upstream) : null,
+              description: stripControlChars(e.description || ''),
+              path: e.path,
+            })),
+            ...(listed.projectSkills ?? []).map(ps => {
+              const meta = parseSkillFrontmatterMeta(join(ps.path, 'SKILL.md'));
+              return {
+                kind: 'project-skill',
+                project: ps.project,
+                id: ps.id,
+                scope: ps.project,
+                tokens: estimateSkillMetadataTokens({ id: ps.id, name: meta.name, description: meta.description }),
+                label: `project/${ps.project}/${ps.id}`,
+                status: ps.status,
+                upstream: ps.upstream ? stripControlChars(ps.upstream) : null,
+                description: stripControlChars(ps.description || ''),
+                path: ps.path,
+              };
+            }),
+          ];
+          needsReload = false;
+        }
+        const detailItem = allItems.find(it => it.label === targetLabel);
+        if (!detailItem) break;
 
-      const detailHeader = [
-        `  ${t.heading(current.label)}  ${statusBadge(current.status)}`,
-        `  ${t.muted('Source')}  ${current.upstream || 'local'}`,
-        `  ${t.muted('Path')}    ${t.muted(current.path)}`,
-        ...(current.description ? [`  ${t.muted(current.description)}`] : []),
-      ];
+        const isSkillLike = detailItem.kind === 'skill' || detailItem.kind === 'project-skill';
+        const hasDiff = detailItem.status !== 'synced';
+        const actions = [
+          ...(isSkillLike ? [
+            {
+              value: 'edit',
+              label: '[e] Edit',
+              mode: 'confirm',
+              description: 'Open SKILL.md in your editor.',
+            },
+            {
+              value: 'open',
+              label: '[o] Open folder',
+              mode: 'confirm',
+              description: 'Open SKILL.md in your default app.',
+            },
+            {
+              value: 'move',
+              label: detailItem.kind === 'skill'
+                ? '[m] Move to project…'
+                : `[m] Move to global (from ${detailItem.project})`,
+              mode: 'confirm',
+              description: 'Move this skill between global and project scope.',
+            },
+          ] : []),
+          ...(hasDiff ? [{
+            value: 'diff',
+            label: 'View diff',
+            mode: 'read-only',
+            description: 'Show uncommitted changes for this item.',
+          }] : []),
+          ...(detailItem.upstream && isSkillLike ? [{
+            value: 'check-update',
+            label: detailItem.upstream === 'builtin:agear'
+              ? 'Check built-in update'
+              : 'Check update',
+            mode: 'read-only',
+            description: detailItem.upstream === 'builtin:agear'
+              ? 'Check for a newer bundled version.'
+              : `Check ${detailItem.upstream} for newer commits.`,
+          }] : []),
+          {
+            value: 'remove',
+            label: `Remove ${detailItem.label}`,
+            mode: 'confirm',
+            description: 'Preview and remove from repo and tools.',
+          },
+        ];
 
-      const pick = await selectMenu({
-        headerLines: detailHeader,
-        items: actions,
-        footerHint: '↑/↓ Move · Enter Select · Esc Back',
-        io,
-      });
-      if (pick.type === 'quit') return { quit: true };
-      if (pick.type !== 'select' || pick.value === 'back') continue;
+        const detailHeader = [
+          `  ${t.heading(detailItem.label)}  ${statusBadge(detailItem.status)}`,
+          `  ${t.muted('Source')}  ${detailItem.upstream || 'local'}`,
+          `  ${t.muted('Path')}    ${t.muted(shortenPathForTui(detailItem.path))}`,
+          ...(detailItem.description ? [`  ${t.muted(detailItem.description)}`] : []),
+        ];
 
-      if (pick.value === 'edit') {
-        const res = await runEditSkillFlow(current, 'editor');
-        if (res.quit) return { quit: true };
-      } else if (pick.value === 'open') {
-        const res = await runEditSkillFlow(current, 'open');
-        if (res.quit) return { quit: true };
-      } else if (pick.value === 'move') {
-        const res = await runMoveSkillFlow(current);
-        if (res.quit) return { quit: true };
-      } else if (pick.value === 'diff') {
-        const diffFilter = current.kind === 'project-skill'
-          ? `${current.project}/${current.id}`
-          : current.id;
-        const diffRes = runDiff([diffFilter]);
-        const v = await outputViewer({
-          title: `Diff: ${current.label}`,
-          content: diffRes.text,
-          backLabel: 'Back to search results',
+        const pick = await selectMenu({
+          headerLines: detailHeader,
+          items: actions,
+          statusBanner: detailBanner,
+          hotkeys: { e: 'edit', o: 'open', m: 'move' },
+          footerHint: '↑/↓ Move · Enter Select · Esc Back',
           io,
         });
-        if (v.action === 'quit') return { quit: true };
-      } else if (pick.value === 'check-update') {
-        const updateTargetId = current.kind === 'project-skill'
-          ? `project/${current.project}/${current.id}`
-          : current.id;
-        const viewerCols = Math.max(24, Math.min((io?.columns || 80) - 4, 140));
-        const chk = await runUpdateSkills([updateTargetId], { check: true, columns: viewerCols, ...envOpts });
-        if (chk.available?.length > 0) {
-          const okPull = await confirmAction({
-            title: `Pull Upstream Update for ${current.label}`,
-            willDo: [
-              `Fetch latest commits from ${current.upstream} into your local sync repo`,
-              'Update upstreams.json commit metadata',
-            ],
-            willNotTouch: ['Other skills', 'Your Git remote (until you run sync)'],
-            previewText: chk.text,
-            confirmLabel: 'Pull update now',
-            io,
-          });
-          if (okPull) {
-            const pulled = await runUpdateSkills([updateTargetId], { columns: viewerCols, ...envOpts });
-            const pullTone = pulled.errors?.length ? 'err' : (pulled.skippedModified?.length ? 'warn' : 'ok');
-            needsReload = true;
-            if (onMutated) onMutated();
-            const v = await outputViewer({
-              title: pulled.updated?.length ? `Updated ${current.label}` : `Upstream Update Result: ${current.label}`,
-              content: pulled.text,
-              tone: pullTone,
-              backLabel: 'Back to search results',
-              io,
-            });
-            if (v.action === 'quit') return { quit: true };
-            if (pulled.updated?.length) {
-              statusBanner = `${icon.ok()} ${t.ok(`Updated ${current.label}`)}`;
-            }
-          }
-        } else {
+        detailBanner = '';
+        if (pick.type === 'quit') return { quit: true };
+        if (pick.type !== 'select') break;
+
+        if (pick.value === 'edit') {
+          const res = await runEditSkillFlow(detailItem, 'editor');
+          if (res.quit) return { quit: true };
+          if (statusBanner) { detailBanner = statusBanner; statusBanner = ''; }
+        } else if (pick.value === 'open') {
+          const res = await runEditSkillFlow(detailItem, 'open');
+          if (res.quit) return { quit: true };
+          if (statusBanner) { detailBanner = statusBanner; statusBanner = ''; }
+        } else if (pick.value === 'move') {
+          const res = await runMoveSkillFlow(detailItem);
+          if (res.quit) return { quit: true };
+          if (statusBanner) { detailBanner = statusBanner; statusBanner = ''; }
+        } else if (pick.value === 'diff') {
+          const diffFilter = detailItem.kind === 'project-skill'
+            ? `${detailItem.project}/${detailItem.id}`
+            : detailItem.id;
+          const diffRes = runDiff([diffFilter]);
           const v = await outputViewer({
-            title: `Upstream Check: ${current.label}`,
-            content: chk.text,
-            tone: 'ok',
-            backLabel: 'Back to search results',
+            title: `Diff: ${detailItem.label}`,
+            content: diffRes.text,
+            backLabel: 'Back',
             io,
           });
           if (v.action === 'quit') return { quit: true };
+        } else if (pick.value === 'check-update') {
+          const updateTargetId = detailItem.kind === 'project-skill'
+            ? `project/${detailItem.project}/${detailItem.id}`
+            : detailItem.id;
+          const viewerCols = Math.max(24, Math.min((io?.columns || 80) - 4, 88));
+          const chk = await runUpdateSkills([updateTargetId], { check: true, columns: viewerCols, ...envOpts });
+          if (chk.available?.length > 0) {
+            const okPull = await confirmAction({
+              title: `Pull Update for ${detailItem.label}`,
+              willDo: [
+                `Fetch latest from ${detailItem.upstream}`,
+                'Update upstream list metadata',
+              ],
+              willNotTouch: ['Other skills', 'Your Git remote until sync'],
+              previewText: chk.text,
+              confirmLabel: 'Pull update now',
+              io,
+            });
+            if (okPull) {
+              const pulled = await runUpdateSkills([updateTargetId], { columns: viewerCols, ...envOpts });
+              const pullTone = pulled.errors?.length ? 'err' : (pulled.skippedModified?.length ? 'warn' : 'ok');
+              needsReload = true;
+              if (onMutated) onMutated();
+              const v = await outputViewer({
+                title: pulled.updated?.length ? `Updated ${detailItem.label}` : `Update Result: ${detailItem.label}`,
+                content: pulled.text,
+                tone: pullTone,
+                backLabel: 'Back',
+                io,
+              });
+              if (v.action === 'quit') return { quit: true };
+              if (pulled.updated?.length) {
+                detailBanner = `${icon.ok()} ${t.ok(`Updated ${detailItem.label}`)}`;
+              }
+            }
+          } else {
+            const v = await outputViewer({
+              title: `Update Check: ${detailItem.label}`,
+              content: chk.text,
+              tone: 'ok',
+              backLabel: 'Back',
+              io,
+            });
+            if (v.action === 'quit') return { quit: true };
+          }
+        } else if (pick.value === 'remove') {
+          const res = await runBatchRemoveFlow([detailItem]);
+          if (res.quit) return { quit: true };
+          if (needsReload) {
+            // Confirmed removal deleted this item — pop cleanly 1 level to Skills list!
+            break;
+          }
+          if (statusBanner) { detailBanner = statusBanner; statusBanner = ''; }
         }
-      } else if (pick.value === 'remove') {
-        const res = await runBatchRemoveFlow([current]);
-        if (res.quit) return { quit: true };
       }
     }
   }

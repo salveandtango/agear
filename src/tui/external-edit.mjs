@@ -3,7 +3,7 @@ import { accessSync, constants as fsConstants, existsSync, mkdtempSync, readFile
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve, win32 as win32Path } from 'node:path';
 import { getPathEnvValue, getPathextList } from '../core/exec.mjs';
-import { icon } from '../core/ui.mjs';
+import { displayPath, icon } from '../core/ui.mjs';
 import { divider } from './terminal.mjs';
 import { t } from './theme.mjs';
 
@@ -376,7 +376,7 @@ function launchEditorOnPath(io, filePath, {
     return {
       ok: false,
       kind: 'notice',
-      message: 'No editor found on PATH. Set $VISUAL or $EDITOR (for example: export EDITOR=nano), or press [o] to open in your default app.',
+      message: 'No editor found. Run: export EDITOR=nano — or press [o] for default app.',
     };
   }
   const invocation = resolveEditorInvocation(resolved.command, filePath, {
@@ -385,7 +385,7 @@ function launchEditorOnPath(io, filePath, {
     exists,
   });
   if (!invocation.command) {
-    return { ok: false, kind: 'notice', message: 'Configured $VISUAL / $EDITOR is empty.' };
+    return { ok: false, kind: 'notice', message: 'Configured editor is empty. Run: export EDITOR=nano' };
   }
   return suspendRawForSubprocess(io, () => {
     const result = spawnFn(invocation.command, invocation.args, {
