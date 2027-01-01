@@ -360,7 +360,7 @@ export function runDiff(args = [], opts = {}) {
 
   if (matchedRepo.length) {
     const countLabel = filter ? `${matchedRepo.length}/${allRepoEntries.length}` : `${matchedRepo.length}`;
-    lines.push(`${section(`Sync workspace (${countLabel} file(s)):`)} ${style.dim(`· ${cfg.repoPath}`)}`);
+    lines.push(`${section(`Sync workspace (${countLabel} ${countLabel === 1 ? 'file' : 'files'}):`)} ${style.dim(cfg.repoPath)}`);
     for (const entry of matchedRepo) {
       const unitNote = entry.unit !== entry.rel ? `${entry.unit}, ` : '';
       lines.push(

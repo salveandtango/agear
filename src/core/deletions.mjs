@@ -133,6 +133,8 @@ export function applyLocalDeletions(repoDir, cfg, ledger, items, envOpts = {}) {
     skills: structuredClone(normalizeSkillLedger(ledger?.skills, cfg?.skillTargets?.[0])),
     extensions: structuredClone(ledger?.extensions ?? {}),
     projects: structuredClone(ledger?.projects ?? {}),
+    mcp: structuredClone(ledger?.mcp ?? {}),
+    sources: structuredClone(ledger?.sources ?? {}),
   };
 
   const upstreams = loadUpstreams(repoDir);

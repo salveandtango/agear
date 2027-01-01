@@ -65,6 +65,7 @@ export function runSyncWorkerTask(workerData, onProgress = () => {}) {
         if (msg.error?.name) err.name = msg.error.name;
         if (msg.error?.code) err.code = msg.error.code;
         if (msg.error?.exitCode !== undefined) err.exitCode = msg.error.exitCode;
+        if (msg.error?.details !== undefined) err.details = msg.error.details;
         finish(reject, err);
       }
     });

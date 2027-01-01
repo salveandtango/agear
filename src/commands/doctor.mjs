@@ -19,13 +19,15 @@ import {
   mergeInProgress,
   redactGitCredentials,
   remoteRefExists,
+  runGit,
   runWithGitCache,
   validateGitRemoteUrl,
 } from '../core/git.mjs';
 import { inspectOnboarding } from '../core/onboarding.mjs';
 import { directoryHash, isValidId } from '../core/safety.mjs';
+import { readSourceManifest, sourceCacheDir } from '../core/sources.mjs';
 import { summarizeSkillsTokenFootprint } from '../core/skill-meta.mjs';
-import { callout, formatSampleList, icon, section, stripControlChars, style } from '../core/ui.mjs';
+import { callout, formatSampleList, icon, plural, section, stripControlChars, style } from '../core/ui.mjs';
 import {
   detectDuplicateWorkspaceSkills,
   detectShadowedGlobalSkills,
@@ -133,7 +135,7 @@ function formatSkillsMetadataLines(estimate) {
   return lines;
 }
 
-function collectSkillInventory(cfg, repoInitialized, { platform = process.platform, repoSkills = null, recordedSkills = null, hashCache = new Map() } = {}) {
+export function collectSkillInventory(cfg, repoInitialized, { platform = process.platform, repoSkills = null, recordedSkills = null, hashCache = new Map() } = {}) {
   const configuredTargets = Array.isArray(cfg?.skillTargets) ? cfg.skillTargets.filter(Boolean) : [];
   const recordedByTarget = recordedSkills ? normalizeSkillLedger(recordedSkills, configuredTargets[0]) : {};
   const known = knownSkillTargets();
@@ -343,6 +345,7 @@ function addSkillTargetAndHygieneChecks(addCheck, cfg, repoInitialized, ledger =
   const audit = auditLocalSkills(repoLookup, scanTargets, {
     ignoredSkills: cfg.ignoredSkills,
     recordedSkills: ledger?.skills ?? null,
+    externalSources: ledger?.sources ?? null,
     repoSkillIds,
     hashCache,
   });
@@ -418,7 +421,7 @@ function addHostChecks(addCheck, cfg, ledger, repoInitialized) {
       id: 'hosts.extensions',
       title: 'Host extensions',
       status: 'fail',
-      detail: `${conflicts.length} unmanaged conflict(s): ${formatSampleList(conflicts, 4, i => `${i.host}/${i.id}`)}`,
+      detail: `${conflicts.length} unmanaged ${conflicts.length === 1 ? 'conflict' : 'conflicts'}: ${formatSampleList(conflicts, 4, i => `${i.host}/${i.id}`)}`,
       fix: 'agear apply --dry-run',
     });
   } else if (pending.length > 0) {
@@ -469,7 +472,7 @@ function addSkillProjectionCheck(addCheck, cfg, ledger, { repoSkills = null, has
       id: 'skills.projection',
       title: 'Skill projections',
       status: 'fail',
-      detail: `${uniqConflicts.length} unmanaged conflict(s): ${formatSampleList(uniqConflicts, 4, c => c.id)}`,
+      detail: `${uniqConflicts.length} unmanaged ${uniqConflicts.length === 1 ? 'conflict' : 'conflicts'}: ${formatSampleList(uniqConflicts, 4, c => c.id)}`,
       fix: 'agear apply --dry-run',
     });
   } else if (uniqPending.length > 0) {
@@ -477,7 +480,7 @@ function addSkillProjectionCheck(addCheck, cfg, ledger, { repoSkills = null, has
       id: 'skills.projection',
       title: 'Skill projections',
       status: 'warn',
-      detail: `${uniqPending.length} pending skill projection(s): ${formatSampleList(uniqPending, 4, s => `${s.id} (${s.status})`)}`,
+      detail: `${uniqPending.length} pending skill ${plural(uniqPending.length, 'projection')}: ${formatSampleList(uniqPending, 4, s => s.id)}`,
       fix: 'agear apply',
     });
   } else if (uniqAdoptable.length > 0) {
@@ -533,7 +536,7 @@ function addProjectChecks(addCheck, cfg, ledger, onboarding, { repoProjects = nu
   if (conflicts.length > 0) {
     projectIssues.push({
       severity: 'fail',
-      detail: `${conflicts.length} project conflict(s): ${formatSampleList(conflicts, 4)}`,
+      detail: `${conflicts.length} project ${conflicts.length === 1 ? 'conflict' : 'conflicts'}: ${formatSampleList(conflicts, 4)}`,
       fix: 'agear apply --dry-run',
     });
   }
@@ -703,7 +706,7 @@ function addMcpChecks(addCheck, cfg, ledger, opts) {
     const parts = [];
     const fixes = [];
     if (conflicts.length > 0) {
-      parts.push(`${conflicts.length} conflict(s): ${formatSampleList(conflicts, 4)}`);
+      parts.push(`${conflicts.length} ${conflicts.length === 1 ? 'conflict' : 'conflicts'}: ${formatSampleList(conflicts, 4)}`);
       fixes.push('agear mcp apply --force');
     }
     if (pending.length > 0) {
@@ -828,7 +831,7 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts, precomputedRemote = nu
       id: 'workspace.merge',
       title: 'Merge state',
       status: 'fail',
-      detail: `Merge in progress with ${conflicts.length} unresolved conflict(s): ${conflicts.join(', ') || '(none)'}`,
+      detail: `Merge in progress with ${conflicts.length} unresolved ${conflicts.length === 1 ? 'conflict' : 'conflicts'}: ${conflicts.join(', ') || '(none)'}`,
       fix: 'agear resolve && agear sync (or agear sync --continue / --abort)',
     });
   }
@@ -898,9 +901,9 @@ function addWorkspaceAndRemoteChecks(addCheck, cfg, opts, precomputedRemote = nu
   const unpushedBranch = Boolean(remoteUrl && headExists && !counts.hasRemoteBranch);
   if (dirty.length > 0 || counts.ahead > 0 || counts.behind > 0 || unpushedBranch) {
     const parts = [];
-    if (dirty.length > 0) parts.push(`${dirty.length} uncommitted file(s)`);
-    if (counts.ahead > 0) parts.push(`${counts.ahead} commit(s) ahead`);
-    if (counts.behind > 0) parts.push(`${counts.behind} commit(s) behind`);
+    if (dirty.length > 0) parts.push(`${dirty.length} uncommitted ${plural(dirty.length, 'file')}`);
+    if (counts.ahead > 0) parts.push(`${counts.ahead} ${plural(counts.ahead, 'commit')} ahead`);
+    if (counts.behind > 0) parts.push(`${counts.behind} ${plural(counts.behind, 'commit')} behind`);
     if (unpushedBranch) parts.push(`remote branch ${remoteName}/${branch} not pushed yet`);
     addCheck({
       id: 'workspace.sync',
@@ -991,6 +994,50 @@ function createCheckCollector() {
 /**
  * Run one-shot environment, workspace, remote, host, skill, project, and credential diagnostics.
  */
+function addExternalSourcesCheck(addCheck, cfg, opts = {}) {
+  const entries = Object.values(cfg?.sources ?? {});
+  if (!entries.length) return;
+  const issues = [];
+  for (const s of entries) {
+    const cacheDir = sourceCacheDir(s.id);
+    if (!existsSync(cacheDir)) {
+      issues.push(`${s.id}: cache missing`);
+      continue;
+    }
+    const manifestFile = join(cacheDir, 'agear-source.json');
+    if (existsSync(manifestFile) && !readSourceManifest(cacheDir)) {
+      issues.push(`${s.id}: invalid agear-source.json`);
+    }
+    if (!opts.noFetch && s.repo) {
+      const ls = runGit(['ls-remote', '--heads', s.repo, s.branch || 'main'], {
+        cwd: cacheDir,
+        env: opts.env,
+        timeout: 10_000,
+        allowFailure: true,
+      });
+      if (ls.status !== 0) {
+        issues.push(`${s.id}: remote unreachable`);
+      }
+    }
+  }
+  if (issues.length > 0) {
+    addCheck({
+      id: 'sources.external',
+      title: 'External sources',
+      status: 'warn',
+      detail: `${issues.length}/${entries.length} source(s) have issues: ${issues.join('; ')}`,
+      fix: 'agear update (or verify network/auth and repo URL)',
+    });
+  } else {
+    addCheck({
+      id: 'sources.external',
+      title: 'External sources',
+      status: 'pass',
+      detail: `${entries.length} joined source(s) healthy${opts.noFetch ? ' (offline check, --no-fetch)' : ''}`,
+    });
+  }
+}
+
 export function runDoctor(opts = {}) {
   return runWithGitCache(() => {
     const { checks, addCheck } = createCheckCollector();
@@ -1020,23 +1067,36 @@ export function runDoctor(opts = {}) {
         fix: 'Fix or reset your agear v2-config.json file',
       });
     } else if (!gitInstalled || !isGitRepo(cfg.repoPath, { env: opts.env })) {
+      const extSources = Object.values(cfg.sources ?? {});
+      const consumerMode = gitInstalled && extSources.length > 0;
       const invRes = collectSkillInventory(cfg, false, { platform: opts.platform, hashCache });
       skillInventory = invRes.inventory;
       skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
-      addCheck({
-        id: 'workspace.init',
-        title: 'Sync workspace',
-        status: 'fail',
-        detail: !gitInstalled
-          ? `Cannot inspect ${cfg.repoPath} while git is missing`
-          : `Not initialized at ${cfg.repoPath}`,
-        fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
-      });
-      addHostChecks(addCheck, cfg, null, false);
-      addSkillTargetAndHygieneChecks(addCheck, cfg, false, null, opts, skillInventory, { hashCache });
+      addCheck(consumerMode
+        ? {
+            id: 'workspace.init',
+            title: 'Sync workspace',
+            status: 'pass',
+            detail: `Consumer mode: ${extSources.length} joined source(s)`,
+          }
+        : {
+            id: 'workspace.init',
+            title: 'Sync workspace',
+            status: 'fail',
+            detail: !gitInstalled
+              ? `Cannot inspect ${cfg.repoPath} while git is missing`
+              : `Not initialized at ${cfg.repoPath}`,
+            fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
+          });
+      if (consumerMode) repoInitialized = true;
+      const consumerLedger = consumerMode ? loadApplied() : null;
+      addExternalSourcesCheck(addCheck, cfg, opts);
+      addHostChecks(addCheck, cfg, consumerLedger, false);
+      addSkillTargetAndHygieneChecks(addCheck, cfg, false, consumerLedger, opts, skillInventory, { hashCache });
     } else {
       repoInitialized = true;
       const ledger = loadApplied();
+      addExternalSourcesCheck(addCheck, cfg, opts);
       repoSkills = discoverRepoSkills(cfg.repoPath, { hashCache });
       const repoSkillIds = new Set(repoSkills.map(s => s.id));
       const repoProjects = discoverRepoProjects(cfg.repoPath, { hashCache });
@@ -1123,21 +1183,32 @@ export async function runDoctorAsync(opts = {}) {
     }
 
     if (!gitInstalled || !isGitRepo(cfg.repoPath, { env: opts.env })) {
+      const extSources = Object.values(cfg.sources ?? {});
+      const consumerMode = gitInstalled && extSources.length > 0;
       const invRes = collectSkillInventory(cfg, false, { platform: opts.platform, hashCache });
       const skillInventory = invRes.inventory;
       const skillsTokenEstimate = summarizeSkillsTokenFootprint(invRes.uniqueSkillEntries, { scope: 'global-unique' });
-      addCheck({
-        id: 'workspace.init',
-        title: 'Sync workspace',
-        status: 'fail',
-        detail: !gitInstalled
-          ? `Cannot inspect ${cfg.repoPath} while git is missing`
-          : `Not initialized at ${cfg.repoPath}`,
-        fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
-      });
-      addHostChecks(addCheck, cfg, null, false);
-      addSkillTargetAndHygieneChecks(addCheck, cfg, false, null, opts, skillInventory, { hashCache });
-      return finalizeDoctorResult(checks, cfg, false, {
+      addCheck(consumerMode
+        ? {
+            id: 'workspace.init',
+            title: 'Sync workspace',
+            status: 'pass',
+            detail: `Consumer mode: ${extSources.length} joined source(s)`,
+          }
+        : {
+            id: 'workspace.init',
+            title: 'Sync workspace',
+            status: 'fail',
+            detail: !gitInstalled
+              ? `Cannot inspect ${cfg.repoPath} while git is missing`
+              : `Not initialized at ${cfg.repoPath}`,
+            fix: !gitInstalled ? 'Install Git, then run `agear doctor` again' : 'agear init <git-remote-url>',
+          });
+      const consumerLedger = consumerMode ? loadApplied() : null;
+      addExternalSourcesCheck(addCheck, cfg, opts);
+      addHostChecks(addCheck, cfg, consumerLedger, false);
+      addSkillTargetAndHygieneChecks(addCheck, cfg, false, consumerLedger, opts, skillInventory, { hashCache });
+      return finalizeDoctorResult(checks, cfg, consumerMode, {
         mcpSummary: null,
         skillInventory,
         skillsTokenEstimate,
@@ -1222,6 +1293,7 @@ export async function runDoctorAsync(opts = {}) {
       fetchDone: true,
       fetchError,
     });
+    addExternalSourcesCheck(addCheck, cfg, opts);
     checks.push(...localCollector.checks);
 
     return finalizeDoctorResult(checks, cfg, true, {

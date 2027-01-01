@@ -52,9 +52,16 @@ export async function runResolve(args = [], opts = {}) {
         ? Boolean(opts.interactive)
         : (opts.io ? Boolean(opts.io.interactive) : Boolean(process.stdin.isTTY && process.stdout.isTTY)));
     if (interactive && hasConflicts) {
-      const { runConflictResolver } = await import('../tui/conflict-flow.mjs');
+      const [{ runConflictResolver }, { buildAiConflictAction }] = await Promise.all([
+        import('../tui/conflict-flow.mjs'),
+        import('../tui/ai-assist.mjs'),
+      ]);
       const io = opts.io ?? (await import('../tui/terminal.mjs')).createTuiIO();
       if (io.interactive) {
+        const extraConflictActions = opts.extraConflictActions ?? buildAiConflictAction({
+          env: opts.env ?? process.env,
+          preferredCli: cfg?.aiAssist?.preferredCli ?? null,
+        });
         const flow = await runConflictResolver({
           io,
           envOpts: {
@@ -63,6 +70,7 @@ export async function runResolve(args = [], opts = {}) {
             checkGhAuth: opts.checkGhAuth,
           },
           syncDeps: opts.syncDeps,
+          extraConflictActions,
           backLabel: opts.backLabel ?? 'Exit',
         });
         const remaining = collectConflicts(cfg, loadApplied()).map(c => serializeConflict(c));

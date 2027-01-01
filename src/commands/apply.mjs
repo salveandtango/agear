@@ -19,6 +19,7 @@ import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { applyMcp } from '../hosts/mcp.mjs';
 import { applyProjects, auditBoundProjects, discoverRepoProjectSkillEntries } from '../hosts/projects.mjs';
 import { applySkillsAsync, auditLocalSkills, discoverRepoSkillsAsync, uniqueUntrackedSkills } from '../hosts/skills.mjs';
+import { applyAllExternalSources } from './sources.mjs';
 
 export async function runApply(opts = {}) {
   return runWithGitCache(() => runApplyInner(opts));
@@ -26,7 +27,10 @@ export async function runApply(opts = {}) {
 
 async function runApplyInner(opts = {}) {
   const cfg = loadConfig();
-  if (!isGitRepo(cfg.repoPath, { env: opts.env })) {
+  const hasPersonalRepo = isGitRepo(cfg.repoPath, { env: opts.env });
+  const hasExternalSources = Object.keys(cfg.sources ?? {}).length > 0;
+  const consumerMode = !hasPersonalRepo && hasExternalSources;
+  if (!hasPersonalRepo && !hasExternalSources) {
     if (!checkGitInstalled(opts.env)) {
       throw new AgearError('git is required on PATH.', {
         exitCode: EXIT_CODES.ERROR,
@@ -43,6 +47,49 @@ async function runApplyInner(opts = {}) {
   const adopt = opts.noAdopt ? false : (opts.adopt ?? true);
   const prune = opts.noPrune ? false : true;
   const ledger = loadApplied();
+  if (consumerMode) {
+    const extRes = applyAllExternalSources(cfg, ledger, {
+      dryRun,
+      platform: opts.platform,
+      linkOps: opts.linkOps,
+      env: opts.env,
+    });
+    if (!dryRun) {
+      saveApplied({ ...ledger, sources: extRes.nextSources });
+    }
+    const data = {
+      consumer_mode: true,
+      dryRun,
+      skills: [],
+      extensions: [],
+      projects: [],
+      mcp: [],
+      externalSources: extRes.actions,
+      warnings: extRes.warnings,
+      conflicts: [],
+    };
+    const lines = [
+      dryRun
+        ? `${icon.info()} ${style.yellow('Dry run — consumer mode external source projection:')}`
+        : `${icon.ok()} ${style.white('Applied external source projection (consumer mode):')}`,
+      ...(extRes.actions.length
+        ? extRes.actions.map(a => `  ${icon.bullet()} ${style.white(`${a.source}/${a.id}`)}: ${formatActionTag(a.action)}`)
+        : [`  ${style.dim('All joined sources are up to date.')}`]),
+      ...extRes.warnings.map(w => `  ${icon.warn()} ${style.yellow(w)}`),
+    ];
+    return {
+      text: opts.json ? JSON.stringify(jsonEnvelope(data, { warnings: extRes.warnings }), null, 2) : lines.join('\n'),
+      data,
+      conflicts: [],
+      exitCode: EXIT_CODES.OK,
+      skillActions: [],
+      hostActions: [],
+      projectActions: [],
+      mcpActions: [],
+      mcpWarnings: [],
+      reloadHints: [],
+    };
+  }
   const ownsProgress = !opts.progress;
   const progress = opts.progress ?? createProgress({
     stream: opts.stderr ?? process.stderr,
@@ -134,6 +181,15 @@ async function runApplyInner(opts = {}) {
         })
       : { actions: [], nextMcp: ledger.mcp ?? {}, warnings: [], conflicts: [], missingEnv: [], invalidTemplates: [] };
 
+    const extResult = hasExternalSources
+      ? applyAllExternalSources(cfg, { ...ledger, skills: skillResult.nextSkills, projects: projectResult.nextProjects }, {
+          dryRun,
+          platform: opts.platform,
+          linkOps: opts.linkOps,
+          env: opts.env,
+        })
+      : { actions: [], warnings: [], nextSources: ledger.sources ?? {} };
+
     if (!dryRun) {
       progress.update('Saving projection state...');
       saveApplied({
@@ -142,6 +198,7 @@ async function runApplyInner(opts = {}) {
         extensions: nextExtensions,
         projects: projectResult.nextProjects,
         mcp: mcpResult.nextMcp,
+        sources: extResult.nextSources,
       });
     }
 
@@ -149,13 +206,14 @@ async function runApplyInner(opts = {}) {
     audit = auditLocalSkills(cfg.repoPath, cfg.skillTargets, {
       ignoredSkills: cfg.ignoredSkills,
       recordedSkills: ledger.skills,
+      externalSources: extResult.nextSources,
       repoSkillIds,
       hashCache,
     });
     const repoProjectSkills = opts.host ? null : discoverRepoProjectSkillEntries(cfg.repoPath);
     projectAudit = opts.host
       ? { byProject: {}, untrackedSkills: [], invalidEntries: [] }
-      : auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache });
+      : auditBoundProjects(cfg.repoPath, cfg, { repoProjectSkills, hashCache, ledger: { ...ledger, sources: extResult.nextSources } });
     onboarding = inspectOnboarding(cfg, cfg.repoPath, {
       env: opts.env,
       secretsFile: opts.secretsFile,

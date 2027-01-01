@@ -25,6 +25,8 @@ const TOP_LEVEL_COMMANDS = Object.freeze([
   ['ignore', 'Never auto-adopt specific local skills on this machine'],
   ['import', 'Import local skills or host extensions into the repo'],
   ['init', 'Clone or initialize sync workspace & auto-detect tools'],
+  ['join', 'Join a shared/team or standalone project skills repo'],
+  ['leave', 'Leave a joined external skills source'],
   ['list', 'List managed skills, extensions & project skills'],
   ['ls', 'Alias for list'],
   ['mcp', 'Manage & project canonical MCP server templates'],
@@ -38,6 +40,7 @@ const TOP_LEVEL_COMMANDS = Object.freeze([
   ['search', 'Search managed skills, extensions & project skills'],
   ['self-update', 'Check for or install the latest agear CLI'],
   ['setup', 'Alias for onboard'],
+  ['share', 'Publish a selective skill subset to an external Git repo'],
   ['status', 'Show Git sync state, tools health & pending changes'],
   ['sync', 'Adopt, harvest, scan secrets, commit, merge, push & apply'],
   ['tui', 'Launch the interactive TUI control center'],
@@ -55,6 +58,7 @@ const PROJECT_SUBCOMMANDS = Object.freeze([
   ['targets', 'View or set project skill subdirectories'],
   ['import', 'Import local skills into a repo project'],
   ['move', 'Move skills between global and project scope'],
+  ['detach', 'Detach an embedded project into a standalone repo'],
   ['rename', 'Rename a project across repo, bindings & ledger'],
   ['unbind', 'Remove the local binding for a project'],
   ['remove', 'Remove a project from repo and local bindings'],
@@ -107,11 +111,21 @@ const CONFIG_KEYS = Object.freeze([
   ['branch', 'Git branch used for sync'],
   ['syncMode', 'read-write or read-only sync mode'],
   ['ignoredSkills', 'Machine-local ignored skill entries'],
+  ['preferredCli', 'Preferred local AI CLI for conflict & secret assist'],
 ]);
 
 const SYNC_MODE_VALUES = Object.freeze([
   ['read-write', 'Normal bidirectional sync (default)'],
   ['read-only', 'Pull and apply only; no repo writes'],
+]);
+
+const PREFERRED_CLI_VALUES = Object.freeze([
+  ['auto', 'Auto-detect installed AI CLI'],
+  ['claude', 'Claude Code'],
+  ['codex', 'Codex CLI'],
+  ['gemini', 'Gemini CLI'],
+  ['opencode', 'OpenCode'],
+  ['pi', 'Pi'],
 ]);
 
 const TOOL_VALUES = Object.freeze([
@@ -212,7 +226,7 @@ const VALUE_FLAGS = new Set([
   '-m', '--message', '--path', '-b', '--branch', '--host', '--project',
   '--skill-dirs', '--targets', '-p', '--profile', '-s', '--skill',
   '-a', '--agent', '--subpath', '--name', '--ref', '--exclude',
-  '--command', '--arg', '--url', '--header', '--env', '--delivery', '--hosts',
+  '--command', '--arg', '--url', '--header', '--env', '--delivery', '--hosts', '--skills',
 ]);
 
 const REPEATABLE_FLAGS = new Set(['-p', '--profile', '--arg', '--header', '--env', '--hosts', '--exclude']);
@@ -394,6 +408,72 @@ const COMMAND_FLAGS = Object.freeze({
     ['--help', 'Show help'],
     ['-h', 'Show help'],
   ],
+  'project detach': [
+    ['--read-only', 'Register detached source as read-only'],
+    ['--no-pointer', 'Remove project without leaving source.json'],
+    ['--branch', 'Branch name in standalone repo'],
+    ['-b', 'Branch name in standalone repo'],
+    ['--dry-run', 'Preview detach without modifying files'],
+    ['--json', 'Output structured JSON'],
+    ['-j', 'Output structured JSON'],
+    ['--help', 'Show help'],
+    ['-h', 'Show help'],
+  ],
+  join: [
+    ['--project', 'Join as project-scoped source (optional dir)'],
+    ['--read-write', 'Join in read-write mode'],
+    ['--branch', 'Branch name (default: main)'],
+    ['-b', 'Branch name (default: main)'],
+    ['--json', 'Output structured JSON'],
+    ['-j', 'Output structured JSON'],
+    ['--help', 'Show help'],
+    ['-h', 'Show help'],
+  ],
+  leave: JSON_HELP_FLAGS,
+  share: [
+    ['--project', 'Share from a project instead of global skills'],
+    ['--skills', 'Comma-separated skill IDs to include'],
+    ['--branch', 'Target branch name (default: main)'],
+    ['-b', 'Target branch name (default: main)'],
+    ['--all', 'Push all configured shares'],
+    ['--create-repo', 'Create missing private GitHub repo via gh'],
+    ['--dry-run', 'Preview diff without modifying remote'],
+    ['--json', 'Output structured JSON'],
+    ['-j', 'Output structured JSON'],
+    ['--help', 'Show help'],
+    ['-h', 'Show help'],
+  ],
+  'share create': [
+    ['--project', 'Share from a project instead of global skills'],
+    ['--skills', 'Comma-separated skill IDs to include'],
+    ['--branch', 'Target branch name (default: main)'],
+    ['-b', 'Target branch name (default: main)'],
+    ['--create-repo', 'Create missing private GitHub repo via gh'],
+    ['--dry-run', 'Preview diff without modifying remote'],
+    ['--json', 'Output structured JSON'],
+    ['-j', 'Output structured JSON'],
+    ['--help', 'Show help'],
+    ['-h', 'Show help'],
+  ],
+  'share push': [
+    ['--skills', 'Override comma-separated skill IDs'],
+    ['--all', 'Push all configured shares'],
+    ['--create-repo', 'Create missing private GitHub repo via gh'],
+    ['--dry-run', 'Preview diff without modifying remote'],
+    ['--json', 'Output structured JSON'],
+    ['-j', 'Output structured JSON'],
+    ['--help', 'Show help'],
+    ['-h', 'Show help'],
+  ],
+  'share pull': [
+    ['--dry-run', 'Preview import without modifying files'],
+    ['--json', 'Output structured JSON'],
+    ['-j', 'Output structured JSON'],
+    ['--help', 'Show help'],
+    ['-h', 'Show help'],
+  ],
+  'share list': JSON_HELP_FLAGS,
+  'share remove': JSON_HELP_FLAGS,
   mcp: [
     ['--dry-run', 'Preview changes without writing files'],
     ['--force', 'Overwrite conflicting local MCP entries'],
@@ -604,11 +684,54 @@ const COMMAND_ALIASES = Object.freeze({
   unlink: 'eject',
 });
 
+const SHARE_SUBCOMMANDS = Object.freeze([
+  ['create', 'Create and push a selective skill share'],
+  ['push', 'Push updates for a share (or --all)'],
+  ['pull', 'Pull remote share changes back locally'],
+  ['list', 'List configured shares from shares.json'],
+  ['remove', 'Remove share config and local cache'],
+]);
+
 const SUBCOMMAND_ALIASES = Object.freeze({
   project: Object.freeze({ ls: 'list', mv: 'rename', rm: 'remove', 'skill-dirs': 'targets' }),
   mcp: Object.freeze({ ls: 'list', rm: 'remove' }),
   env: Object.freeze({ ls: 'list', rm: 'unset' }),
+  share: Object.freeze({ ls: 'list', rm: 'remove' }),
 });
+
+function listShareEntriesFast(state, env = process.env) {
+  const candidates = [];
+  if (state.repoPath && existsSync(join(state.repoPath, '.git'))) {
+    candidates.push(join(state.repoPath, 'shares.json'));
+  }
+  const home = resolveHome(env);
+  if (home || env?.AGEAR_CONFIG_DIR || env?.XDG_CONFIG_HOME) {
+    const cfgDir = env?.AGEAR_CONFIG_DIR
+      ? resolve(expandHome(env.AGEAR_CONFIG_DIR, home))
+      : join(env?.XDG_CONFIG_HOME ? resolve(expandHome(env.XDG_CONFIG_HOME, home)) : join(home, '.config'), 'agear');
+    candidates.push(join(cfgDir, 'shares.json'));
+  }
+  for (const file of candidates) {
+    try {
+      if (!existsSync(file)) continue;
+      const raw = readSmallRegularFile(file);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (!parsed?.shares || typeof parsed.shares !== 'object' || Array.isArray(parsed.shares)) continue;
+      return Object.entries(parsed.shares).sort(([a], [b]) => a.localeCompare(b)).map(([name, entry]) => {
+        const scope = entry?.source?.kind === 'project' ? `project/${entry.source.project}` : 'global';
+        const count = Array.isArray(entry?.skills) ? entry.skills.length : 0;
+        return {
+          value: sanitizeValue(name),
+          description: sanitizeText(`${scope} · ${count} skill(s) · ${entry?.repo || ''}`),
+        };
+      });
+    } catch {
+      // try next candidate
+    }
+  }
+  return [];
+}
 
 function readSmallRegularFile(filePath) {
   const info = statSync(filePath);
@@ -713,7 +836,15 @@ function loadFastState(env = process.env) {
     ? raw.ignoredSkills.filter(entry => typeof entry === 'string' && entry.trim()).map(entry => entry.trim())
     : [];
 
-  return { repoPath, projects, ignoredSkills };
+  const sources = Object.create(null);
+  if (raw.sources && typeof raw.sources === 'object' && !Array.isArray(raw.sources)) {
+    for (const [k, v] of Object.entries(raw.sources)) {
+      if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (v && typeof v === 'object') sources[k] = v;
+    }
+  }
+
+  return { repoPath, projects, ignoredSkills, sources };
 }
 
 function isDirectoryEntry(parentDir, dirent) {
@@ -1114,6 +1245,28 @@ export function getCompletions({ shell: _shell = '', cword, words = [], env = pr
       if (prev === '--host') return filterAndRank(toItems(HOST_VALUES), current);
       if (prev === '--hosts') return filterAndRank(completeCommaSeparated(toItems(MCP_HOST_VALUES), current), current);
       if (prev === '--delivery') return filterAndRank(toItems(DELIVERY_VALUES), current);
+      if (prev === '--skills' && canonical === 'share') {
+        const posForShare = extractPositionals(argsBefore);
+        const shareSub = SUBCOMMAND_ALIASES.share[posForShare[0]] || posForShare[0];
+        let projName = null;
+        for (let i = 0; i < argsBefore.length; i++) {
+          const tok = argsBefore[i];
+          if (tok === '--project' && i + 1 < argsBefore.length) {
+            projName = argsBefore[i + 1];
+          } else if (tok.startsWith('--project=')) {
+            projName = tok.slice('--project='.length);
+          }
+        }
+        if (!projName && shareSub === 'push' && posForShare[1]) {
+          const shareItem = listShareEntriesFast(state, env).find(s => s.value === posForShare[1]);
+          const scopeMatch = shareItem?.description?.match(/^project\/([^ ]+)/u);
+          if (scopeMatch) projName = scopeMatch[1];
+        }
+        const candidates = projName
+          ? listProjectSkills(state.repoPath, projName)
+          : listGlobalSkills(state.repoPath);
+        return filterAndRank(completeCommaSeparated(candidates, current), current);
+      }
       return [];
     }
 
@@ -1128,7 +1281,7 @@ export function getCompletions({ shell: _shell = '', cword, words = [], env = pr
     if (canonical === 'project') {
       if (pos.length === 0) return filterAndRank(toItems(PROJECT_SUBCOMMANDS), current);
       const sub = pos[0];
-      if (pos.length === 1 && ['move', 'bind', 'targets', 'import', 'rename', 'unbind', 'remove', 'rm', 'mv', 'skill-dirs'].includes(sub)) {
+      if (pos.length === 1 && ['move', 'detach', 'bind', 'targets', 'import', 'rename', 'unbind', 'remove', 'rm', 'mv', 'skill-dirs'].includes(sub)) {
         return filterAndRank(listProjects(state), current);
       }
       if (sub === 'move' && pos.length >= 2) {
@@ -1196,6 +1349,31 @@ export function getCompletions({ shell: _shell = '', cword, words = [], env = pr
       ], pos), current);
     }
 
+    // Handle `leave`
+    if (canonical === 'leave') {
+      if (pos.length === 0) {
+        const sourceItems = Object.entries(state.sources ?? {}).map(([id, entry]) => ({
+          value: id,
+          description: sanitizeText(`${entry.mode || 'read-only'} · ${entry.scope || 'global'} · ${entry.repo || ''}`),
+        }));
+        return filterAndRank(sourceItems, current);
+      }
+      return [];
+    }
+
+    // Handle `share`
+    if (canonical === 'share') {
+      if (pos.length === 0) {
+        return filterAndRank(toItems(SHARE_SUBCOMMANDS), current);
+      }
+      const sub = SUBCOMMAND_ALIASES.share[pos[0]] || pos[0];
+      if (['push', 'pull', 'remove'].includes(sub) && pos.length === 1) {
+        const shareItems = listShareEntriesFast(state, env);
+        return filterAndRank(shareItems, current);
+      }
+      return [];
+    }
+
     // Handle `ignore` / `unignore`
     if (canonical === 'ignore') {
       const excluded = [...pos, ...state.ignoredSkills];
@@ -1255,6 +1433,7 @@ export function getCompletions({ shell: _shell = '', cword, words = [], env = pr
       if (sub === 'set' && pos.length === 2) {
         const key = pos[1];
         if (key === 'syncMode') return filterAndRank(toItems(SYNC_MODE_VALUES), current);
+        if (key === 'preferredCli') return filterAndRank(toItems(PREFERRED_CLI_VALUES), current);
         if (key === 'tools') return filterAndRank(completeCommaSeparated(toItems(TOOL_VALUES), current), current);
         if (key === 'hosts') return filterAndRank(completeCommaSeparated(toItems([...HOST_VALUES, ['auto', 'Auto-detect hosts']]), current), current);
         if (key === 'skillTargets') return filterAndRank(completeCommaSeparated(toItems(SKILL_TARGET_VALUES), current), current);

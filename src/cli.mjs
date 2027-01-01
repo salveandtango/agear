@@ -30,6 +30,9 @@ export function renderMainHelp() {
     row('sync', 'Adopt new skills, confirm deletions, commit, pull/merge, push & apply'),
     row('add <url|cmd|path|agear>', 'Universal add: GitHub URL, npx skills add, local skill, or project'),
     row('remove <id...>', 'Cleanly remove skill(s), project skill(s), or extension(s) (alias: rm)'),
+    row('join <url> [--project]', 'Join a shared/team or standalone project repo (works without init)'),
+    row('leave <source>', 'Leave a joined external source (preserves dirty local copies)'),
+    row('share [create|push|pull|...]', 'Publish a selective skill subset to an external Git repo'),
     row('list [scope] [query]', 'List or search skills, extensions & project skills (also: search / find)'),
     row('status', 'Show Git sync state, AI tools health, new/deleted skills & updates'),
     row('project [add|list|...]', 'Declare a project with one path (`project add .`) and manage its skills'),
@@ -450,6 +453,85 @@ Remove the local binding for <name> from v2-config.json (does not delete local f
   'project remove': `Usage: agear project remove <name> [--dry-run] [-j]
 Remove <repo>/projects/<name>, clean project upstreams, unbind this machine, and delete unmodified managed copies.`,
 
+  'project detach': `Usage: agear project detach <project> <repo-url> [options]
+
+Detach an embedded project (<repo>/projects/<project>) into its own standalone Git repository.
+Pushes the standalone repository FIRST (rolling back cleanly on failure with 0 changes to your personal repo).
+Writes <repo>/projects/<project>/source.json unless --no-pointer is passed so other machines auto-switch on \`agear sync\`.
+
+Options:
+  --read-only               Write migration pointer & register locally as read-only
+  --no-pointer              Remove projects/<project>/ completely without leaving source.json
+  -b, --branch <name>       Target branch name in standalone repo (default: main)
+  --dry-run                 Preview detach without modifying files or remotes
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  join: `Usage: agear join <repo-url> [--project [dir]] [--read-write] [-b <branch>] [-j]
+
+Join an external shared/team skills repo or standalone project repo without requiring \`agear init\`.
+Defaults to read-only consumer mode (zero harvest into any personal repo).
+
+Options:
+  --project [dir]           Project scope (uses cwd when dir is omitted)
+  --read-write              Join in read-write mode (syncs edits back on \`agear sync\`)
+  -b, --branch <name>       Branch name (default: main)
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  leave: `Usage: agear leave <source-id|repo|project> [-j]
+
+Leave a joined external source, removing only unmodified managed projections and its .git/info/exclude entries.
+Locally modified dirty copies are always preserved.
+
+Options:
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  share: `Usage: agear share [create|push|pull|list|remove] [args] [options]
+
+Publish a selective subset of global or project skills to an external Git repository
+so teammates can subscribe with \`agear join <repo>\`. Running \`agear share\` with no
+subcommand launches the interactive wizard in a TTY (or lists shares otherwise).
+
+Subcommands:
+  create <name> <repo>      Create and push a new selective skill share
+  push [name]               Push updates for a share (or --all) with secret scanning
+  pull <name> [skill...]    Pull remote share changes back (secret-scanned before import)
+  list                      List configured shares from shares.json
+  remove <name>             Remove share config and local cache (never touches remote)
+
+Options:
+  --project <name>          Share from project/<name> instead of global skills
+  --skills <a,b>            Comma-separated skill IDs to include in the share
+  -b, --branch <name>       Target branch name (default: main)
+  --all                     Push all configured shares (with \`share push\`)
+  --create-repo             Create missing private GitHub repo via \`gh\` (non-TTY)
+  --dry-run                 Preview diff without touching remote or local files
+  -j, --json                Output structured JSON (schema_version: 1)
+  -h, --help                Show this help`,
+
+  'share create': `Usage: agear share create <name> <repo> [--project <proj>] [--skills <a,b>] [-b <branch>] [--create-repo] [--dry-run] [-j]
+
+Create a share definition in shares.json and push selected skills to <repo>
+with unified \`agear-source.json\` manifest and \`README.md\`.`,
+
+  'share push': `Usage: agear share push [name] [--skills <a,b>] [--all] [--dry-run] [--create-repo] [-j]
+
+Scan selected skills for secrets (exit 3 on hit), generate deprecated tombstones for
+deselected skills, and push updates to the target Git repository.`,
+
+  'share pull': `Usage: agear share pull <name> [skill...] [--dry-run] [-j]
+
+Pull changes from the target share repository, run a mandatory pre-import secret scan
+(exit 3 on hit), and copy updated skills back into your global or project directory.`,
+
+  'share list': `Usage: agear share list [-j]
+List all configured shares from shares.json.`,
+
+  'share remove': `Usage: agear share remove <name> [-j]
+Remove <name> from shares.json and delete its local push cache. Never touches the remote repo.`,
+
   status: `Usage: agear status [options]
 
 Show local vs remote Git sync state, current project context, dangling env checks, local projections,
@@ -803,7 +885,10 @@ const COMMAND_FLAG_KEYS = Object.freeze({
   eject: ['restoreCopies', 'dryRun', 'json'],
   list: ['host', 'project', 'json', 'issues'],
   search: ['host', 'project', 'json', 'issues'],
-  project: ['name', 'skillDirs', 'importProjectSkills', 'noImport', 'overwrite', 'noApply', 'dryRun', 'toGlobal', 'yes', 'json'],
+  project: ['name', 'skillDirs', 'importProjectSkills', 'noImport', 'overwrite', 'noApply', 'dryRun', 'toGlobal', 'yes', 'readOnly', 'noPointer', 'branch', 'noPush', 'json'],
+  join: ['project', 'readWrite', 'branch', 'json'],
+  leave: ['json'],
+  share: ['project', 'skills', 'branch', 'all', 'createRepo', 'dryRun', 'json'],
   env: ['json', 'all', 'stdin', 'dryRun', 'overwrite', 'skill', 'project', 'profiles'],
   status: ['noFetch', 'host', 'json'],
   diff: ['json'],
@@ -919,6 +1004,7 @@ const LONG_VALUE_FLAGS = new Set([
   '--env',
   '--delivery',
   '--hosts',
+  '--skills',
 ]);
 
 const BOOLEAN_LONG_FLAGS = new Set([
@@ -950,6 +1036,9 @@ const BOOLEAN_LONG_FLAGS = new Set([
   '--no-push',
   '--no-apply',
   '--read-only',
+  '--read-write',
+  '--create-repo',
+  '--no-pointer',
   '--pull-only',
   '--no-agear-skill',
   '--no-prune',
@@ -1044,7 +1133,12 @@ function parseFlags(argv) {
       flags.host = valueFor(arg);
       mark(arg, 'host');
     } else if (arg === '--project') {
-      flags.project = valueFor(arg);
+      const next = argv[i + 1];
+      if (!hasInlineValue && (next === undefined || next.startsWith('-')) && positionals[0] === 'join') {
+        flags.project = true;
+      } else {
+        flags.project = valueFor(arg);
+      }
       mark(arg, 'project');
     } else if (arg === '--skill-dirs' || arg === '--targets') {
       flags.skillDirs = valueFor(arg);
@@ -1076,6 +1170,12 @@ function parseFlags(argv) {
     } else if (arg === '--skill' || arg === '-s') {
       flags.skill = valueFor(arg);
       mark(arg, 'skill');
+    } else if (arg === '--skills') {
+      flags.skills = valueFor(arg);
+      mark(arg, 'skills');
+    } else if (arg === '--create-repo') {
+      flags.createRepo = true;
+      mark(arg, 'createRepo');
     } else if (arg === '-a' || arg === '--agent') {
       flags.agent = valueFor(arg);
       mark(arg, 'agent');
@@ -1176,6 +1276,12 @@ function parseFlags(argv) {
     } else if (arg === '--read-only') {
       flags.readOnly = true;
       mark(arg, 'readOnly');
+    } else if (arg === '--read-write') {
+      flags.readWrite = true;
+      mark(arg, 'readWrite');
+    } else if (arg === '--no-pointer') {
+      flags.noPointer = true;
+      mark(arg, 'noPointer');
     } else if (arg === '--pull-only') {
       flags.pullOnly = true;
       mark(arg, 'pullOnly');
@@ -1432,6 +1538,10 @@ async function dispatchCli(argv, deps = {}) {
         dryRun: flags.dryRun,
         toGlobal: flags.toGlobal,
         yes: flags.yes,
+        readOnly: Boolean(flags.readOnly),
+        noPointer: Boolean(flags.noPointer),
+        branch: flags.branch,
+        noPush: Boolean(flags.noPush),
         json: flags.json,
         interactive: isInteractiveTerminal(deps),
         tuiIO: deps.tuiIO,
@@ -1448,6 +1558,42 @@ async function dispatchCli(argv, deps = {}) {
         }
         return wrapGenericJson(res);
       }
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    }
+    case 'join': {
+      const { runJoin } = await import('./commands/sources.mjs');
+      res = await runJoin(rest, {
+        project: flags.project,
+        readWrite: Boolean(flags.readWrite),
+        branch: flags.branch,
+        interactive: isInteractiveTerminal(deps),
+        json: flags.json,
+        ...deps,
+      });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    }
+    case 'leave': {
+      const { runLeave } = await import('./commands/sources.mjs');
+      res = runLeave(rest, {
+        json: flags.json,
+        ...deps,
+      });
+      return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
+    }
+    case 'share': {
+      const { runShare } = await import('./commands/share.mjs');
+      res = await runShare(rest, {
+        project: flags.project,
+        skills: flags.skills,
+        branch: flags.branch,
+        all: Boolean(flags.all),
+        createRepo: Boolean(flags.createRepo),
+        dryRun: Boolean(flags.dryRun),
+        interactive: isInteractiveTerminal(deps),
+        json: flags.json,
+        usedOptions,
+        ...deps,
+      });
       return { text: res.text, exitCode: res.exitCode ?? EXIT_CODES.OK, data: res };
     }
     case 'mcp': {
@@ -1569,9 +1715,10 @@ async function dispatchCli(argv, deps = {}) {
         if (!effectiveReadOnly) {
           const { collectConflicts } = await import('./core/conflicts.mjs');
           if (collectConflicts(cfg, loadApplied()).length > 0) {
-            const [{ createTuiIO }, { runConflictResolver }] = await Promise.all([
+            const [{ createTuiIO }, { runConflictResolver }, { buildAiConflictAction }] = await Promise.all([
               import('./tui/terminal.mjs'),
               import('./tui/conflict-flow.mjs'),
+              import('./tui/ai-assist.mjs'),
             ]);
             const io = deps.tuiIO ?? createTuiIO();
             const syncDeps = { ...(deps.syncDeps ?? {}) };
@@ -1580,6 +1727,10 @@ async function dispatchCli(argv, deps = {}) {
             }
             if (flags.message) syncDeps.message = flags.message;
             if (flags.host) syncDeps.host = flags.host;
+            const extraConflictActions = deps.extraConflictActions ?? buildAiConflictAction({
+              env: deps.env ?? process.env,
+              preferredCli: cfg?.aiAssist?.preferredCli ?? null,
+            });
             const flow = await runConflictResolver({
               io,
               envOpts: {
@@ -1588,6 +1739,7 @@ async function dispatchCli(argv, deps = {}) {
                 checkGhAuth: deps.checkGhAuth,
               },
               syncDeps,
+              extraConflictActions,
               backLabel: 'Exit',
             });
             if (flow.action === 'finished' || flow.action === 'aborted') {

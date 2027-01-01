@@ -47,7 +47,9 @@ const CONFIG_KEYS = [
   { key: 'branch', desc: 'Git branch name used for sync (default: main)' },
   { key: 'syncMode', desc: 'Machine-local sync mode: read-write (default) or read-only (pull + apply only)' },
   { key: 'ignoredSkills', desc: 'Machine-local skill ids never auto-adopted (<id> or project/<name>/<id>; +id/-id; none)' },
+  { key: 'preferredCli', desc: 'Preferred local AI CLI for conflict/secret assist (claude|codex|gemini|opencode|pi|auto)' },
 ];
+const VALID_PREFERRED_CLIS = new Set(['claude', 'codex', 'gemini', 'opencode', 'pi', 'auto']);
 const CONFIG_KEY_WIDTH = Math.max(14, ...CONFIG_KEYS.map(k => k.key.length));
 
 function formatConfigKeyRows() {
@@ -399,6 +401,7 @@ export async function runConfig(args, opts = {}) {
       `  ${kv('hosts:', style.white(Array.isArray(cfg.hosts) ? cfg.hosts.join(',') : cfg.hosts))}`,
       `  ${kv('skillTargets:', style.path(cfg.skillTargets.join(',')))}`,
       `  ${kv('ignoredSkills:', cfg.ignoredSkills?.length ? style.white(cfg.ignoredSkills.join(',')) : style.dim('(none)'))}`,
+      `  ${kv('preferredCli:', style.white(cfg.aiAssist?.preferredCli || 'auto'))}`,
       callout('Tip', [
         `Run ${style.cmd('agear config set <key>')} without a value to see detected options and examples.`,
       ], 'info'),
@@ -407,7 +410,7 @@ export async function runConfig(args, opts = {}) {
   }
 
   if (sub === 'get') {
-    if (!key) throw new Error('Usage: agear config get <tools|repo|remote|branch|syncMode|hosts|skillTargets|ignoredSkills>');
+    if (!key) throw new Error('Usage: agear config get <tools|repo|remote|branch|syncMode|hosts|skillTargets|ignoredSkills|preferredCli>');
     const map = {
       tools: Array.isArray(cfg.tools) && cfg.tools.length ? cfg.tools.join(',') : (inferSelectedAiTools(cfg).join(',') || 'auto'),
       repo: cfg.repoPath,
@@ -419,6 +422,7 @@ export async function runConfig(args, opts = {}) {
       hosts: Array.isArray(cfg.hosts) ? cfg.hosts.join(',') : cfg.hosts,
       skillTargets: cfg.skillTargets.join(','),
       ignoredSkills: (cfg.ignoredSkills ?? []).join(','),
+      preferredCli: cfg.aiAssist?.preferredCli || 'auto',
     };
     if (!Object.hasOwn(map, key)) throw new Error(`Unknown config key: ${key}`);
     if (opts.json) {
@@ -536,6 +540,16 @@ export async function runConfig(args, opts = {}) {
       nextHint = `Run ${style.cmd('agear apply')} to link shared skills into the updated target directories.`;
     } else if (key === 'ignoredSkills') {
       next.ignoredSkills = parseIgnoredSkillsValue(value, cfg.ignoredSkills ?? []);
+    } else if (key === 'preferredCli') {
+      const clean = String(value ?? '').trim().toLowerCase();
+      if (!VALID_PREFERRED_CLIS.has(clean)) {
+        throw new Error(`Invalid preferredCli "${value}". Expected one of: claude, codex, gemini, opencode, pi, auto.`);
+      }
+      if (clean === 'auto') {
+        delete next.aiAssist;
+      } else {
+        next.aiAssist = { ...(next.aiAssist && typeof next.aiAssist === 'object' ? next.aiAssist : {}), preferredCli: clean };
+      }
     } else {
       throw new Error(`Unknown config key: ${key}. Run \`agear config set\` to list valid keys.`);
     }
@@ -549,7 +563,9 @@ export async function runConfig(args, opts = {}) {
         ? saved.skillTargets.join(', ')
         : key === 'ignoredSkills'
           ? (saved.ignoredSkills.join(', ') || '(none)')
-          : value;
+          : key === 'preferredCli'
+            ? (saved.aiAssist?.preferredCli || 'auto')
+            : value;
     if (opts.json) {
       const payload = {
         schema_version: SCHEMA_VERSION,

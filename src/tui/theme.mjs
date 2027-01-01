@@ -24,6 +24,11 @@ export const t = {
   err: text => style.red(text),
   danger: text => style.red(text),
   bold: text => style.bold(text),
+  rowHighlight(text) {
+    const s = String(text ?? '');
+    if (style.dim('x') === 'x' || process.env.NO_COLOR) return s;
+    return `\x1b[48;5;236m\x1b[1;97m${s}\x1b[0m`;
+  },
   badge(text, tone = 'muted') {
     if (text === undefined || text === null || text === '') return '';
     const fn = BADGE_TONES[tone] ?? style.dim;
@@ -42,9 +47,9 @@ export const t = {
 };
 
 export function modeLabel(mode) {
-  if (mode === 'confirm') return 'preview + confirm';
-  if (mode === 'read-only') return 'read-only';
-  if (mode === 'wizard') return 'guided wizard';
+  if (mode === 'confirm') return '[preview first]';
+  if (mode === 'read-only') return '[Read-only · no file changes]';
+  if (mode === 'wizard') return '[preview first]';
   return '';
 }
 

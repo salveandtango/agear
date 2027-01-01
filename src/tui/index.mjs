@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runApply } from '../commands/apply.mjs';
+import { getCompletionInstallHint, SUPPORTED_COMPLETION_SHELLS } from '../commands/completion.mjs';
 import { runDoctorAsync } from '../commands/doctor.mjs';
 import { runEnv } from '../commands/env.mjs';
 import { runImport } from '../commands/import.mjs';
@@ -8,7 +9,7 @@ import { runDiff } from '../commands/inspect.mjs';
 import { runList } from '../commands/list.mjs';
 import { runRemove } from '../commands/remove.mjs';
 import { runSelfUpdate } from '../commands/self-update.mjs';
-import { runAddSkill, runUpdateSkills } from '../commands/update.mjs';
+import { runAddSkill, runUpdateSkills, runUpstream } from '../commands/update.mjs';
 import {
   deriveTargetsFromTools,
   inferSelectedAiTools,
@@ -27,16 +28,21 @@ import {
   loadAllEnvProfiles,
   planEnvProfileRemoval,
 } from '../core/env.mjs';
-import { formatInlineOrBulletList, icon } from '../core/ui.mjs';
-import { checkForStartupUpdate, getCachedUpdate, readUpdateCheckCache } from '../core/update-check.mjs';
+import { formatSecretFindings, loadAllowSecretRules, scanMappedFilesForSecrets } from '../core/safety.mjs';
+import { callout, displayPath, formatInlineOrBulletList, formatNextSteps, icon, plural, stripAnsi, truncateVisible, wrapVisible } from '../core/ui.mjs';
+import { checkForStartupUpdate, getCachedUpdate, readUpdateCheckCache, shouldSkipUpdateCheck } from '../core/update-check.mjs';
 import { auditLocalSkills } from '../hosts/skills.mjs';
 import { runSkillBrowser } from './browser.mjs';
+import { buildAiConflictAction, buildAiSecretAction } from './ai-assist.mjs';
 import { runConflictResolver } from './conflict-flow.mjs';
 import {
   buildDashboardMenuItems,
   buildDashboardState,
+  computeState,
   renderDashboardHeader,
 } from './dashboard.mjs';
+import { editFileInExternalEditor, openFileInDefaultAppAndWait } from './external-edit.mjs';
+import { runMcpScreen } from './mcp.mjs';
 import { runOnboardWizard } from './onboard.mjs';
 import { runProjectsManager } from './projects.mjs';
 import {
@@ -53,6 +59,418 @@ import { executeSyncWithProgress, prepareSyncPreviewTask } from './sync-worker-c
 import { t } from './theme.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+
+/**
+ * Modular action builder for secret-block recovery prompts.
+ * PR-2 can pass `extraActions` (e.g. `[A] Ask local AI CLI to assist`) without refactoring PR-1.
+ */
+export function buildSecretRecoveryItems(flaggedFiles = [], { extraActions = [] } = {}) {
+  const extras = Array.isArray(extraActions) ? extraActions.filter(Boolean) : [];
+  const items = [];
+  if (flaggedFiles.length > 0) {
+    items.push(
+      {
+        value: 'edit',
+        label: `[e] Edit ${flaggedFiles[0]} (external editor)`,
+        mode: 'confirm',
+        description: 'Open the flagged file in smart external editor, remove or replace the secret, and save to re-scan.',
+        safetyNote: 'Sync resumes automatically once secret scan returns 0 findings.',
+      },
+      {
+        value: 'open',
+        label: `[o] Open ${flaggedFiles[0]} (default app)`,
+        mode: 'confirm',
+        description: 'Open the flagged file in your OS default app, save changes, and press Enter to re-scan.',
+        safetyNote: 'Sync resumes automatically once secret scan returns 0 findings.',
+      },
+    );
+  }
+  items.push(
+    ...extras,
+    {
+      value: 'cancel',
+      label: 'Cancel & return to dashboard',
+      mode: 'read-only',
+      description: 'Leave the file unchanged and abort this sync.',
+    },
+  );
+  return items;
+}
+
+/**
+ * Interactive recovery loop when `agear sync` is blocked by `SECRET_DETECTED` (exit 3).
+ * Lets the user edit `[e]` or open `[o]` the flagged file, re-scans automatically,
+ * and returns `{ resolved: true }` only when 0 findings remain.
+ */
+export async function runSecretRecoveryLoop({
+  io,
+  repoPath,
+  findings = [],
+  envOpts = {},
+  extraSecretActions = [],
+  editFn = editFileInExternalEditor,
+  openFn = openFileInDefaultAppAndWait,
+} = {}) {
+  let currentFindings = Array.isArray(findings) ? findings : [];
+  let statusBanner = '';
+
+  while (true) {
+    const flaggedFiles = [...new Set(currentFindings.map(f => f.file).filter(Boolean))];
+    if (!flaggedFiles.length) {
+      return { resolved: true, quit: false };
+    }
+    const primaryFinding = currentFindings[0];
+    const targetRel = primaryFinding.file;
+    const targetAbs = primaryFinding.path || join(repoPath, targetRel);
+    const hasSensitiveFilename = currentFindings.some(f => f.rule === 'sensitive-filename');
+    const rules = [...new Set(currentFindings.map(f => f.rule).filter(Boolean))];
+    const findingSummary = String(formatSecretFindings(currentFindings, { repoDir: repoPath }) || '')
+      .split(/\r?\n/u)
+      .filter(Boolean)
+      .slice(0, 6);
+
+    const headerLines = [
+      `  ${icon.err()} ${t.heading('Sync Blocked — Secret Detected')}`,
+      `  ${t.muted(`${plural(rules.length, 'Rule')}: ${rules.join(', ') || 'secret'} · ${flaggedFiles.length} flagged ${plural(flaggedFiles.length, 'file')}`)}`,
+      ...(hasSensitiveFilename
+        ? [`  ${t.warn('!')} ${t.warn('Sensitive filename detected (e.g. .env, id_rsa) — editing contents cannot clear it; rename or remove the file.')}`]
+        : []),
+      '',
+      ...findingSummary.map(line => `  ${t.warn(line)}`),
+    ];
+    const items = buildSecretRecoveryItems(flaggedFiles, { extraActions: extraSecretActions });
+    const hotkeys = { e: 'edit', o: 'open' };
+    for (const extra of (Array.isArray(extraSecretActions) ? extraSecretActions : [])) {
+      if (extra?.hotkey && extra?.value) {
+        const hk = String(extra.hotkey).toLowerCase();
+        if (!Object.prototype.hasOwnProperty.call(hotkeys, hk)) hotkeys[hk] = extra.value;
+      }
+    }
+    const hasAi = (Array.isArray(extraSecretActions) ? extraSecretActions : []).some(a => String(a?.hotkey || '').toLowerCase() === 'a');
+    const pick = await selectMenu({
+      headerLines,
+      items,
+      statusBanner,
+      footerHint: hasAi
+        ? '↑/↓ Move · Enter Select · a AI · e Edit · o Open · Esc Cancel'
+        : '↑/↓ Move · Enter Select · e Edit · o Open · Esc Cancel',
+      hotkeys,
+      io,
+    });
+    statusBanner = '';
+    if (pick.type === 'quit') return { resolved: false, quit: true };
+    if (pick.type === 'cancel' || pick.value === 'cancel') return { resolved: false, quit: false };
+
+    if (typeof pick.item?.onSelect === 'function') {
+      const outcome = await pick.item.onSelect({
+        scope: 'secret-block',
+        findings: currentFindings,
+        flaggedFiles,
+        targetRel,
+        targetAbs,
+        repoPath,
+        io,
+        envOpts,
+      });
+      if (outcome?.quit || outcome?.status === 'quit') return { resolved: false, quit: true };
+      if (outcome?.status === 'cancelled') return { resolved: false, quit: false };
+      if (outcome?.status === 'resolved') {
+        const allowRules = loadAllowSecretRules(repoPath);
+        const dedupEntries = [...new Map(
+          currentFindings.map(f => [f.file, { fullPath: f.path || join(repoPath, f.file), relativePath: f.file }]),
+        ).values()];
+        const rescanned = scanMappedFilesForSecrets(dedupEntries, allowRules);
+        if (rescanned.length === 0) return { resolved: true, quit: false };
+        currentFindings = rescanned;
+        statusBanner = `${icon.warn()} ${t.warn(`${rescanned.length} secret ${plural(rescanned.length, 'finding')} still remain — resolve again.`)}`;
+        continue;
+      }
+      if (outcome?.message) {
+        statusBanner = outcome.kind === 'error'
+          ? `${icon.err()} ${t.err(outcome.message)}`
+          : `${icon.warn()} ${t.warn(outcome.message)}`;
+      }
+      continue;
+    }
+
+    if (pick.value === 'edit' || pick.value === 'open') {
+      if (hasSensitiveFilename && primaryFinding.rule === 'sensitive-filename') {
+        statusBanner = `${icon.warn()} ${t.warn(`Cannot clear sensitive filename "${targetRel}" by editing contents — rename or remove ${targetAbs}.`)}`;
+        continue;
+      }
+      const editRes = pick.value === 'open'
+        ? await openFn(io, targetAbs, { title: `Secret Recovery · ${targetRel}`, env: envOpts.env })
+        : await editFn(io, targetAbs, { env: envOpts.env });
+      if (editRes?.quit) return { resolved: false, quit: true };
+      if (!editRes?.ok) {
+        statusBanner = editRes?.kind === 'notice'
+          ? `${icon.warn()} ${t.warn(editRes.message)}`
+          : `${icon.err()} ${t.err(editRes?.message || 'Could not edit file.')}`;
+        continue;
+      }
+      const allowRules = loadAllowSecretRules(repoPath);
+      const dedupEntries = [...new Map(
+        currentFindings.map(f => [f.file, { fullPath: f.path || join(repoPath, f.file), relativePath: f.file }]),
+      ).values()];
+      const rescanned = scanMappedFilesForSecrets(dedupEntries, allowRules);
+      if (rescanned.length === 0) {
+        return { resolved: true, quit: false };
+      }
+      currentFindings = rescanned;
+      statusBanner = `${icon.warn()} ${t.warn(`${rescanned.length} secret ${plural(rescanned.length, 'finding')} still remain — edit again and save.`)}`;
+    }
+  }
+}
+
+/**
+ * Paren-depth-aware splitter for Doctor check detail strings so e.g.
+ * `(offline check, --no-fetch)` is never split mid-parenthesis.
+ */
+export function splitDoctorDetailItems(detail) {
+  const raw = String(detail ?? '').trim();
+  if (!raw) return [];
+  const parts = [];
+  let current = '';
+  let depth = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    if (depth === 0 && (ch === ';' || ch === ',')) {
+      const trimmed = current.trim();
+      if (trimmed) parts.push(trimmed);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  const tail = current.trim();
+  if (tail) parts.push(tail);
+  return parts.length > 1 ? parts : [];
+}
+
+function doctorStatusGlyph(status) {
+  if (status === 'pass' || status === 'ok') return { text: '✓', tone: 'ok' };
+  if (status === 'fail' || status === 'err') return { text: '×', tone: 'err' };
+  if (status === 'warn') return { text: '!', tone: 'warn' };
+  return { text: '•', tone: 'muted' };
+}
+
+/**
+ * Interactive vertical Doctor summary view (FIX 2 / P1-3).
+ * Uses paren-aware splitting and structured fields from runDoctorAsync for
+ * Context token footprint and Duplicate skills vertical sub-lists.
+ */
+export async function runInteractiveDoctor({
+  io,
+  envOpts = {},
+  noFetch = true,
+  backLabel = 'Back',
+} = {}) {
+  let currentNoFetch = noFetch;
+  let doc = await runDoctorAsync({ noFetch: currentNoFetch, noExitCode: true, columns: Math.max(40, (io?.columns || 80) - 4), ...envOpts });
+
+  while (true) {
+    const checks = Array.isArray(doc?.checks) ? doc.checks : [];
+    const isLocalOnlyRemote = c => (c.id === 'workspace.remote' || c.title === 'Git remote')
+      && /No ".*" remote URL configured|local-only/iu.test(String(c.detail || ''));
+    const passedChecks = checks.filter(c => c.status === 'pass' || c.status === 'ok');
+    const infoRemoteChecks = checks.filter(c => c.status !== 'pass' && c.status !== 'ok' && isLocalOnlyRemote(c));
+    const attentionChecks = checks.filter(c => c.status !== 'pass' && c.status !== 'ok' && !isLocalOnlyRemote(c));
+    const passCount = passedChecks.length;
+    const needAttn = attentionChecks.length;
+    const summaryText = needAttn > 0
+      ? `${t.ok(`✓ ${passCount} passed`)} · ${t.warn(`! ${needAttn} need attention`)}`
+      : `${t.ok(`✓ ${passCount} passed`)}`;
+
+    let dashState = null;
+    try {
+      dashState = computeState(buildDashboardState({ ...envOpts, checkGhAuth: false }));
+    } catch {
+      dashState = null;
+    }
+
+    const items = attentionChecks.map((chk, idx) => {
+      const glyph = doctorStatusGlyph(chk.status);
+      const subItems = splitDoctorDetailItems(chk.detail);
+      let label = `${glyph.text} ${chk.title}`;
+      let badgeText = subItems.length > 1
+        ? `${subItems.length} items ›`
+        : truncateVisible(String(chk.detail || ''), 36);
+      if (chk.id === 'workspace.sync' || chk.id === 'skills.projections') {
+        label = `${glyph.text} Sync`;
+        const n = dashState?.toSync ?? subItems.length;
+        badgeText = `${n} to sync`;
+      } else if (chk.id === 'env.credentials' || chk.title === 'Env credentials') {
+        label = `${glyph.text} Secrets`;
+        const n = dashState?.missingSecrets ?? Math.max(1, subItems.length);
+        badgeText = `${n} missing`;
+      } else if (chk.id === 'mcp.configs' || chk.title === 'MCP configs') {
+        label = `${glyph.text} MCP`;
+        const mcpParts = [];
+        if (dashState) {
+          if (dashState.mcp.toSync > 0) mcpParts.push(`${dashState.mcp.toSync} to sync`);
+          if (dashState.mcp.missingSecrets > 0) mcpParts.push(`${dashState.mcp.missingSecrets} missing`);
+          badgeText = mcpParts.length ? mcpParts.join(' · ') : `${dashState.mcp.total} configured`;
+        } else {
+          badgeText = `${subItems.length} items ›`;
+        }
+      }
+      return {
+        value: `attn:${idx}`,
+        label,
+        badge: badgeText,
+        badgeTone: glyph.tone,
+        description: chk.fix ? `Fix  ${chk.fix}` : (chk.detail || chk.title),
+        subItems,
+        check: chk,
+      };
+    });
+
+    for (let i = 0; i < infoRemoteChecks.length; i += 1) {
+      const chk = infoRemoteChecks[i];
+      items.push({
+        value: `info:remote:${i}`,
+        label: '• Git remote',
+        badge: 'local only',
+        badgeTone: 'muted',
+        description: 'Local-only workspace (no remote configured).',
+        subItems: ['No Git remote configured — workspace stays local on this machine.'],
+        check: { ...chk, status: 'info', fix: undefined },
+      });
+    }
+
+    if (passedChecks.length > 0) {
+      items.push({
+        value: 'passed',
+        label: '✓ Passed',
+        badge: `${passedChecks.length} ›`,
+        badgeTone: 'ok',
+        description: 'Inspect passing health checks.',
+        subItems: passedChecks.map(c => `✓ ${c.title} — ${c.detail || 'ok'}`),
+        check: { title: `${passedChecks.length} passed`, status: 'pass', detail: '' },
+      });
+    }
+
+    // Structured sub-view: Duplicate skills (when present)
+    const dupGroups = [
+      ...(Array.isArray(doc.duplicateWorkspaceSkills) ? doc.duplicateWorkspaceSkills : []),
+      ...(Array.isArray(doc.shadowedGlobalSkills) ? doc.shadowedGlobalSkills : []),
+    ];
+    if (dupGroups.length > 0) {
+      const dupRows = dupGroups.map(g => {
+        if (typeof g === 'string') return g;
+        const id = g.id || g.skill || 'skill';
+        const where = Array.isArray(g.paths) ? g.paths.map(p => displayPath(p)).join(' · ') : (g.locations || g.project || '');
+        return where ? `${id} — ${where}` : id;
+      });
+      items.push({
+        value: 'dups',
+        label: '! Duplicate skills',
+        badge: `${dupRows.length} ${plural(dupRows.length, 'group')} ›`,
+        badgeTone: 'warn',
+        description: `View ${dupRows.length} duplicate ${plural(dupRows.length, 'group')}.`,
+        subItems: dupRows,
+        check: { title: 'Duplicate skills', status: 'warn', detail: '' },
+      });
+    }
+
+    // Structured sub-view: Tokens
+    const tokenEst = doc.skillsTokenEstimate ?? null;
+    const totalTokens = tokenEst?.estimated_metadata_tokens ?? null;
+    const topHeavy = Array.isArray(tokenEst?.top_heavy_skills) ? tokenEst.top_heavy_skills : [];
+    if (totalTokens !== null) {
+      const tokenRows = topHeavy.length > 0
+        ? topHeavy.map(s => `${s.id} — ~${s.estimated_tokens}t`)
+        : [`~${totalTokens} tokens / session`];
+      items.push({
+        value: 'tokens',
+        label: '• Tokens',
+        badge: `~${totalTokens}t ›`,
+        badgeTone: 'muted',
+        description: 'Per-skill metadata token estimates.',
+        subItems: tokenRows,
+        check: { title: 'Tokens', status: 'info', detail: '' },
+      });
+    }
+
+    if (currentNoFetch) {
+      items.push({
+        value: 'check-remote',
+        label: 'Check remote too',
+        mode: 'read-only',
+        description: 'Verify Git remote connectivity and auth.',
+      });
+    }
+
+    const pick = await selectMenu({
+      headerLines: [
+        `  ${icon.info()} ${t.heading(currentNoFetch ? 'Doctor (offline)' : 'Doctor (full check)')}`,
+        `  ${summaryText}`,
+      ],
+      items,
+      footerHint: '↑/↓ Move · Enter Open · Esc Back',
+      io,
+    });
+    if (pick.type === 'quit') return { quit: true };
+    if (pick.type === 'cancel' || pick.type !== 'select' || pick.value === 'back') {
+      return { quit: false };
+    }
+    if (pick.value === 'check-remote') {
+      currentNoFetch = false;
+      io.render(`  ${t.heading('Checking Remote')}\n\n  ${t.muted('Probing Git remote reachability…')}`);
+      doc = await runDoctorAsync({ noFetch: false, noExitCode: true, columns: Math.max(40, (io?.columns || 80) - 4), ...envOpts });
+      continue;
+    }
+
+    const selected = pick.item;
+    if (!selected?.check) continue;
+    const chk = selected.check;
+    const detailRows = selected.subItems?.length > 0
+      ? selected.subItems
+      : [String(chk.detail || '(no details)')];
+
+    while (true) {
+      const subPick = await selectMenu({
+        headerLines: [
+          `  ${icon.info()} ${t.heading(chk.title)}`,
+          `  ${t.muted(`Status: ${chk.status}`)}`,
+          ...(chk.fix ? [`  ${t.warn(`Fix: ${chk.fix}`)}`] : []),
+        ],
+        items: [
+          ...detailRows.map((row, idx) => ({
+            value: `row:${idx}`,
+            label: row,
+            mode: 'read-only',
+            description: row,
+          })),
+          {
+            value: 'back',
+            label: 'Back to Doctor summary',
+            mode: 'read-only',
+          },
+        ],
+        footerHint: '↑/↓ Move · Esc Back to Doctor summary',
+        io,
+      });
+      if (subPick.type === 'quit') return { quit: true };
+      if (subPick.type === 'cancel' || subPick.type !== 'select' || subPick.value === 'back') {
+        break;
+      }
+    }
+  }
+}
+
+const DASHBOARD_HELP_LINES = [
+  `${t.heading('↑ / ↓')}      Move selection`,
+  `${t.heading('Enter')}      Open selected screen or action`,
+  `${t.heading('?')}          Show this keyboard shortcuts overlay`,
+  `${t.heading('Esc')}        Go back / Exit dashboard`,
+  `${t.heading('Ctrl+C')}     Quit immediately`,
+  '',
+  t.muted('Inside Skills Browser: [e] Edit SKILL.md · [o] Default app · [m] Move scope · [/] Search'),
+  t.muted('Inside Conflicts & Secret Recovery: [e] Smart editor · [o] Default app + re-check'),
+];
 
 /**
  * Persistent interactive TUI loop ("Status + Recommended Action" Control Center).
@@ -73,52 +491,65 @@ export async function runTui(opts = {}) {
 
   const viewerCols = Math.max(24, Math.min((io?.columns || 80) - 4, 140));
   let pendingSubAction = null;
-  let returnToSettings = false;
-  let settingsCursor = 0;
-  let attemptedAutoSetup = false;
+  let pendingEnvQuery = '';
   let cachedState = null;
+  let startupUpdate = null;
+  let enteredFromSettings = false;
+  let enteredJoinFromSources = false;
+  let lastBrowserState = null;
+  let enteredAddFromBrowse = false;
   const updateEnv = opts.env ?? process.env;
   const updateCurrentVersion = opts.updateCheck?.currentVersion ?? pkg.version;
-  const startupUpdate = checkForStartupUpdate({
-    argv: ['tui'],
-    mode: 'tui',
-    currentVersion: updateCurrentVersion,
-    env: updateEnv,
-    stderr: opts.stderr ?? process.stderr,
-    ...(opts.updateCheck ?? {}),
-  });
   try {
     while (true) {
       const state = cachedState ?? buildDashboardState(envOpts);
       cachedState = state;
-      if (!state.initialized && !pendingSubAction && !attemptedAutoSetup && opts.autoSetup !== false) {
-        attemptedAutoSetup = true;
-        const wiz = await runOnboardWizard({ ...opts, io, sharedIO: true });
-        cachedState = null;
-        if (wiz.completed) continue;
+      // Strict zero-write invariant: never spawn startup update check until initialized.
+      if (state.initialized && startupUpdate === null) {
+        startupUpdate = checkForStartupUpdate({
+          argv: ['tui'],
+          mode: 'tui',
+          currentVersion: updateCurrentVersion,
+          env: updateEnv,
+          stderr: opts.stderr ?? process.stderr,
+          ...(opts.updateCheck ?? {}),
+        });
       }
       let action;
-      let enteredFromSettings = false;
       if (pendingSubAction) {
         action = pendingSubAction;
         pendingSubAction = null;
-        enteredFromSettings = action !== 'settings' && returnToSettings;
-        if (action === 'settings') returnToSettings = false;
       } else {
-        const updateInfo = startupUpdate.skipped
+        enteredFromSettings = false;
+        const skipUpdate = opts.updateCheck?.skip
+          || (startupUpdate
+            ? startupUpdate.skipped
+            : shouldSkipUpdateCheck({
+              argv: ['tui'],
+              mode: 'tui',
+              env: updateEnv,
+              stderr: opts.stderr ?? process.stderr,
+              ...(opts.updateCheck ?? {}),
+            }).skip);
+        const updateInfo = skipUpdate
           ? null
           : getCachedUpdate(
             readUpdateCheckCache({ cacheFile: opts.updateCheck?.cacheFile, env: updateEnv }),
             updateCurrentVersion,
           );
-        const headerLines = renderDashboardHeader(state, pkg.version, { columns: io.columns, updateInfo });
+        const headerLines = renderDashboardHeader(state, pkg.version, { columns: io.columns, rows: io.rows, updateInfo });
         const items = buildDashboardMenuItems(state);
+        const defaultIdx = !state.initialized ? items.findIndex(it => it.value === 'onboard') : -1;
         const pick = await selectMenu({
           headerLines,
           items,
+          initialIndex: defaultIdx,
           footerHint: state.cfg?.syncMode === 'read-only'
-            ? 'read-only: pull + apply only · ↑/↓ Move · Enter Select · Esc Exit'
-            : '↑/↓ Move · Enter Select · Esc Exit',
+            ? 'read-only · ↑↓ move · Enter open · ? help'
+            : '↑↓ move · Enter open · ? help',
+          helpLines: DASHBOARD_HELP_LINES,
+          showDetailBox: false,
+          highlightRow: true,
           io,
         });
 
@@ -130,6 +561,171 @@ export async function runTui(opts = {}) {
       }
 
       try {
+        if (action === 'settings') {
+          const unenabledCount = state.onboarding?.unenabledTargets?.length ?? 0;
+          const settingsPick = await selectMenu({
+            headerLines: [
+              `  ${t.heading('Settings')}`,
+              `  ${t.muted('Configure AI tools, repository connection, shell completion, and updates.')}`,
+            ],
+            items: [
+              {
+                value: 'ai-tools',
+                label: 'AI tools',
+                ...(unenabledCount
+                  ? { badge: `${unenabledCount} unenabled`, badgeTone: 'warn' }
+                  : { badge: `${state.counts.hostCount} host${state.counts.hostCount === 1 ? '' : 's'}`, badgeTone: 'muted' }),
+                description: 'Toggle which AI hosts agear projects skills and extensions to.',
+              },
+              {
+                value: 'onboard',
+                label: 'Repo setup',
+                description: 'Re-run the 2-step wizard to update your Git repository connection or AI tools.',
+              },
+              {
+                value: 'completion',
+                label: 'Shell completion',
+                description: 'Check or install fast Tab completion for zsh, bash, fish, or PowerShell.',
+              },
+              {
+                value: 'self-update',
+                label: 'Check for updates',
+                description: `Currently v${pkg.version} — check npm for a newer Agear release.`,
+              },
+              {
+                value: 'joined-sources',
+                label: 'Joined sources',
+                ...(Object.keys(state.cfg?.sources ?? {}).length > 0
+                  ? { badge: `${Object.keys(state.cfg.sources).length} source${Object.keys(state.cfg.sources).length === 1 ? '' : 's'}`, badgeTone: 'muted' }
+                  : {}),
+                description: 'Inspect joined external team/project repos or leave a source.',
+              },
+              {
+                value: 'back',
+                label: 'Back to dashboard',
+                mode: 'read-only',
+                description: 'Return to Home.',
+              },
+            ],
+            footerHint: '↑/↓ Move · Enter Select · Esc Back to dashboard',
+            io,
+          });
+          if (settingsPick.type === 'quit') return { text: '' };
+          if (settingsPick.type !== 'select' || settingsPick.value === 'back') {
+            enteredFromSettings = false;
+            continue;
+          }
+          enteredFromSettings = true;
+          pendingSubAction = settingsPick.value;
+          continue;
+        }
+        if (action === 'join') {
+          cachedState = null;
+          const urlPrompt = await textPrompt({
+            title: 'Join External Repo',
+            promptLabel: 'Repo URL / path:',
+            placeholder: 'https://github.com/team/skills.git',
+            allowEmpty: false,
+            io,
+          });
+          if (urlPrompt.cancelled) {
+            if (enteredJoinFromSources) {
+              enteredJoinFromSources = false;
+              pendingSubAction = 'joined-sources';
+            } else if (enteredFromSettings) {
+              pendingSubAction = 'settings';
+            }
+            continue;
+          }
+          const dirPrompt = await textPrompt({
+            title: 'Optional Project Directory',
+            promptLabel: 'Project dir (optional):',
+            placeholder: '(blank = global)',
+            allowEmpty: true,
+            io,
+          });
+          if (dirPrompt.cancelled) {
+            if (enteredJoinFromSources) {
+              enteredJoinFromSources = false;
+              pendingSubAction = 'joined-sources';
+            } else if (enteredFromSettings) {
+              pendingSubAction = 'settings';
+            }
+            continue;
+          }
+          const { runJoin } = await import('../commands/sources.mjs');
+          try {
+            const jRes = await runJoin([urlPrompt.value], {
+              project: dirPrompt.value.trim() || undefined,
+              env: opts.env,
+              checkGhAuth: opts.checkGhAuth,
+            });
+            await outputViewer({
+              title: 'Join External Repo',
+              content: jRes.text,
+              backLabel: 'Back',
+              io,
+            });
+          } catch (err) {
+            await outputViewer({
+              title: 'Join External Repo',
+              content: `Error: ${err.message}`,
+              backLabel: 'Back',
+              io,
+            });
+          }
+          if (enteredJoinFromSources) {
+            enteredJoinFromSources = false;
+            pendingSubAction = 'joined-sources';
+          } else if (enteredFromSettings) {
+            pendingSubAction = 'settings';
+          }
+          continue;
+        }
+        if (action === 'joined-sources') {
+          const cfgNow = loadConfig();
+          const entries = Object.values(cfgNow.sources ?? {});
+          const srcPick = await selectMenu({
+            title: `Joined sources (${entries.length})`,
+            headerLines: [
+              entries.length
+                ? `Select a source to leave, or press Esc to go back.`
+                : 'No external sources joined yet. Run `agear join <repo-url>` to join one.',
+            ],
+            items: [
+              ...entries.map(e => ({
+                value: e.id,
+                label: `${e.id}  ${e.mode === 'read-write' ? '[ext · rw]' : '[ext · ro]'}`,
+                description: `${e.scope}${e.project ? `:${e.project}` : ''} → ${e.repo}`,
+              })),
+              { value: 'join', label: 'Join external project/team repo…', description: 'Join a standalone project or team skills repo.' },
+              { value: 'back', label: 'Back', mode: 'read-only' },
+            ],
+            footerHint: '↑/↓ Move · Enter Select · Esc Back',
+            io,
+          });
+          if (srcPick.type === 'quit') return { text: '' };
+          if (srcPick.type === 'select' && srcPick.value === 'join') {
+            enteredJoinFromSources = true;
+            pendingSubAction = 'join';
+            continue;
+          }
+          if (srcPick.type === 'select' && srcPick.value !== 'back') {
+            const { runLeave } = await import('../commands/sources.mjs');
+            const lRes = runLeave([srcPick.value], { env: opts.env });
+            cachedState = null;
+            await outputViewer({
+              title: 'Left External Source',
+              content: lRes.text,
+              backLabel: 'Back to settings',
+              io,
+            });
+            pendingSubAction = 'joined-sources';
+            continue;
+          }
+          if (enteredFromSettings) pendingSubAction = 'settings';
+          continue;
+        }
         if (action === 'onboard') {
           cachedState = null;
           await runOnboardWizard({ ...opts, io, sharedIO: true });
@@ -159,10 +755,15 @@ export async function runTui(opts = {}) {
 
         if (action === 'conflicts') {
           cachedState = null;
+          const extraConflictActions = opts.extraConflictActions ?? buildAiConflictAction({
+            env: opts.env ?? process.env,
+            preferredCli: state.cfg?.aiAssist?.preferredCli ?? null,
+          });
           const flow = await runConflictResolver({
             io,
             envOpts,
             syncDeps: opts.syncDeps,
+            extraConflictActions,
             backLabel: 'Back to dashboard',
           });
           if (flow.action === 'quit') return { text: '' };
@@ -215,19 +816,89 @@ export async function runTui(opts = {}) {
             if (v.action === 'quit') return { text: '' };
             continue;
           }
-          const ok = await confirmAction({
-            title: plan.title,
-            willDo: plan.willDo,
-            willNotTouch: [
-              'Local secrets in secrets.env (never committed to Git)',
-              'Unmanaged conflicting local files (protected, never overwritten)',
-            ],
-            notices: plan.notices,
-            previewText: plan.previewText,
-            confirmLabel: plan.confirmLabel,
-            cancelLabel: plan.cancelLabel,
-            io,
+          let ok = false;
+          const homeDir = process.env.HOME || process.env.USERPROFILE || '';
+          const wrapSyncLine = (line) => wrapVisible(line, Math.max(24, Math.min((Number(io?.columns) || 80) - 8, 82)));
+          const willDoLines = plan.willDo.slice(0, 3).flatMap(l => {
+            const wrapped = wrapSyncLine(l);
+            return wrapped.map((w, idx) => (idx === 0 ? `    ${icon.bullet()} ${w}` : `      ${w}`));
           });
+          const noticeLines = plan.notices?.length
+            ? ['', ...plan.notices.slice(0, 2).flatMap(n => {
+              const wrapped = wrapSyncLine(n);
+              return wrapped.map((w, idx) => (idx === 0 ? `    ${icon.warn()} ${t.warn(w)}` : `      ${t.warn(w)}`));
+            })]
+            : [];
+          // Dynamically budget preview rows so 80x24 NEVER overflows vertically.
+          const termRows = Number(io?.rows) || 30;
+          const fixedOverhead = 1 + willDoLines.length + noticeLines.length + 2 + 3 + (termRows <= 25 ? 4 : 6) + 2;
+          const maxPreviewRows = Math.max(1, Math.min(8, termRows - fixedOverhead));
+          const compactPreviewLines = plan.previewText
+            ? plan.previewText
+              .split(/\r?\n/u)
+              .map(line => {
+                let s = displayPath(line, homeDir, 72);
+                s = s.replace(/\s+·\s*$/u, '');
+                s = s.replace(/\(\s*1 file\(s\)\s*\):\s*·\s*/u, '(1 file): ');
+                s = s.replace(/\(\s*(\d+) file\(s\)\s*\):\s*·\s*/u, '($1 files): ');
+                s = s.replace(/\(\s*1 files\s*\)/u, '(1 file)');
+                return s;
+              })
+              .filter(line => !/^(?:---|\+\+\+|@@|diff --git |index )/u.test(stripAnsi(line).trimStart()))
+              .slice(0, maxPreviewRows)
+            : [];
+          while (true) {
+            const syncPick = await selectMenu({
+              headerLines: [
+                `  ${icon.info()} ${t.heading(plan.title)}`,
+                ...willDoLines,
+                ...noticeLines,
+                ...(compactPreviewLines.length
+                  ? ['', ...callout('Preview', compactPreviewLines, 'info').split('\n').map(l => `  ${l}`), '']
+                  : []),
+              ],
+              items: [
+                {
+                  value: 'sync',
+                  label: `[y] ${plan.confirmLabel}`,
+                  recommended: true,
+                  description: 'Proceed with this sync.',
+                },
+                {
+                  value: 'diff',
+                  label: '[d] View full diff',
+                  mode: 'read-only',
+                  description: 'Inspect pending workspace & bound-project diffs before syncing.',
+                },
+                {
+                  value: 'cancel',
+                  label: `[n] ${plan.cancelLabel}`,
+                  description: 'Leave everything unchanged and return to dashboard.',
+                },
+              ],
+              footerHint: 'y Sync · d Full diff · n/Esc Cancel',
+              hotkeys: { y: 'sync', d: 'diff', n: 'cancel' },
+              io,
+            });
+            if (syncPick.type === 'quit') return { text: '' };
+            if (syncPick.type !== 'select' || syncPick.value === 'cancel') {
+              ok = false;
+              break;
+            }
+            if (syncPick.value === 'diff') {
+              const diffRes = runDiff([]);
+              const v = await outputViewer({
+                title: 'Pending Diffs (Workspace & Bound Projects)',
+                content: diffRes.text,
+                backLabel: 'Back to sync preview',
+                io,
+              });
+              if (v.action === 'quit') return { text: '' };
+              continue;
+            }
+            ok = true;
+            break;
+          }
           if (ok) {
             cachedState = null;
             const isReadOnlySync = state.cfg?.syncMode === 'read-only' || Boolean(opts.syncDeps?.pullOnly);
@@ -240,17 +911,51 @@ export async function runTui(opts = {}) {
                 ? { confirmDeletions: preview.deletedItems.map(i => i.label) }
                 : {}),
             };
-            const res = await runTuiTask({
+            const runSyncAttempt = () => runTuiTask({
               io,
               title: 'Sync In Progress',
               initialMessage: 'Loading sync…',
               task: setMessage => executeSyncWithProgress(syncOpts, setMessage),
             });
+            let res;
+            while (true) {
+              try {
+                res = await runSyncAttempt();
+                break;
+              } catch (syncErr) {
+                const isSecretBlock = syncErr?.code === 'SECRET_DETECTED' || syncErr?.exitCode === 3;
+                const findings = Array.isArray(syncErr?.details?.findings) ? syncErr.details.findings : [];
+                if (isSecretBlock && findings.length > 0 && !isReadOnlySync) {
+                  const extraSecretActions = opts.extraSecretActions ?? buildAiSecretAction({
+                    env: opts.env ?? process.env,
+                    preferredCli: state.cfg?.aiAssist?.preferredCli ?? null,
+                  });
+                  const rec = await runSecretRecoveryLoop({
+                    io,
+                    repoPath: loadConfig().repoPath,
+                    findings,
+                    envOpts,
+                    extraSecretActions,
+                  });
+                  if (rec.quit) return { text: '' };
+                  if (rec.resolved) continue;
+                  res = null;
+                  break;
+                }
+                throw syncErr;
+              }
+            }
+            if (!res) continue;
             if (res.status === 'conflicts' && !isReadOnlySync && collectConflicts(loadConfig(), loadApplied()).length > 0) {
+              const extraConflictActions = opts.extraConflictActions ?? buildAiConflictAction({
+                env: opts.env ?? process.env,
+                preferredCli: state.cfg?.aiAssist?.preferredCli ?? null,
+              });
               const flow = await runConflictResolver({
                 io,
                 envOpts,
                 syncDeps: opts.syncDeps,
+                extraConflictActions,
                 backLabel: 'Back to dashboard',
               });
               if (flow.action === 'quit') return { text: '' };
@@ -309,9 +1014,19 @@ export async function runTui(opts = {}) {
           const res = await runSkillBrowser({
             io,
             envOpts,
+            initialFilter: lastBrowserState?.filter ?? 'all',
+            initialQuery: lastBrowserState?.query ?? '',
+            initialCursor: lastBrowserState?.cursor ?? 0,
             onMutated: () => { cachedState = null; },
           });
           if (res.quit) return { text: '' };
+          if (res.navigateTo === 'add') {
+            lastBrowserState = res.browserState ?? null;
+            enteredAddFromBrowse = true;
+            pendingSubAction = 'add';
+          } else {
+            lastBrowserState = null;
+          }
           continue;
         }
 
@@ -321,10 +1036,10 @@ export async function runTui(opts = {}) {
           const checkRes = await runUpdateSkills([], { check: true, columns: viewerCols, ...envOpts });
           if (checkRes.available?.length > 0) {
             const okPull = await confirmAction({
-              title: `Pull ${checkRes.available.length} Upstream Skill Update(s)`,
+              title: `Pull ${checkRes.available.length} Upstream Skill ${plural(checkRes.available.length, 'Update')}`,
               willDo: [
-                `Fetch latest code for ${checkRes.available.length} tracked skill(s) into your local sync repo`,
-                'Update upstreams.json metadata and run secret scan',
+                `Fetch latest code for ${checkRes.available.length} tracked ${plural(checkRes.available.length, 'skill')} into your local sync repo`,
+                'Update upstream list metadata and run secret scan',
               ],
               willNotTouch: [
                 'Your Git remote (until you confirm `sync`)',
@@ -347,6 +1062,51 @@ export async function runTui(opts = {}) {
               });
               if (v.action === 'quit') return { text: '' };
             }
+          } else if (!checkRes.upToDate?.length && !checkRes.errors?.length) {
+            const emptyPick = await selectMenu({
+              headerLines: [
+                `  ${t.heading('Upstream GitHub Skills')}`,
+                `  ${t.muted('No upstream GitHub skills tracked yet.')}`,
+              ],
+              items: [
+                {
+                  value: 'import-lock',
+                  label: 'Import from skill lock',
+                  description: 'import GitHub sources from ~/.agents/.skill-lock.json',
+                },
+                {
+                  value: 'add',
+                  label: 'Add GitHub skill…',
+                  description: 'add a skill from owner/repo',
+                },
+              ],
+              footerHint: '↑/↓ Move · Enter Select · Esc Back',
+              io,
+            });
+            if (emptyPick.type === 'quit') return { text: '' };
+            if (emptyPick.type === 'select' && emptyPick.value === 'import-lock') {
+              try {
+                const imported = runUpstream(['import-lock'], envOpts);
+                const v = await outputViewer({
+                  title: 'Import from Skill Lock',
+                  content: imported.text,
+                  tone: 'ok',
+                  io,
+                });
+                if (v.action === 'quit') return { text: '' };
+              } catch (err) {
+                const v = await outputViewer({
+                  title: 'Import Failed',
+                  content: err instanceof Error ? err.message : String(err),
+                  tone: 'err',
+                  io,
+                });
+                if (v.action === 'quit') return { text: '' };
+              }
+            } else if (emptyPick.type === 'select' && emptyPick.value === 'add') {
+              pendingSubAction = 'add';
+              continue;
+            }
           } else {
             const checkTone = checkRes.errors?.length ? 'err' : 'ok';
             const v = await outputViewer({
@@ -366,13 +1126,18 @@ export async function runTui(opts = {}) {
           cachedState = null;
           const specPrompt = await textPrompt({
             title: 'Add Skill or Project',
-            subtitle: 'Paste a GitHub repo/folder URL, `npx skills add ...`, a local skill or project path, or `agear`.',
             promptLabel: 'URL, command, or path:',
-            placeholder: 'e.g. owner/repo, https://github.com/o/r/tree/main/skills/x, or ~/my-app',
+            placeholder: 'owner/repo or ~/my-app',
             allowEmpty: false,
             io,
           });
-          if (specPrompt.cancelled) continue;
+          if (specPrompt.cancelled) {
+            if (enteredAddFromBrowse) {
+              enteredAddFromBrowse = false;
+              pendingSubAction = 'browse';
+            }
+            continue;
+          }
           const rawInput = specPrompt.value.trim();
           const isBuiltin = rawInput === 'agear' || rawInput === 'builtin:agear';
           const ok = await confirmAction({
@@ -397,6 +1162,10 @@ export async function runTui(opts = {}) {
             const res = await runAddSkill([rawInput], { columns: viewerCols, ...envOpts });
             const v = await outputViewer({ title: 'Added', content: res.text, tone: 'ok', io });
             if (v.action === 'quit') return { text: '' };
+          }
+          if (enteredAddFromBrowse) {
+            enteredAddFromBrowse = false;
+            pendingSubAction = 'browse';
           }
           continue;
         }
@@ -605,55 +1374,104 @@ export async function runTui(opts = {}) {
           if (enteredFromSettings) pendingSubAction = 'settings';
           continue;
         }
-        if (action === 'doctor') {
-          const modePick = await selectMenu({
-            headerLines: [
-              `  ${t.heading('Health Check (doctor)')}`,
-              `  ${t.muted('Choose offline check (instant) or full check including remote Git reachability.')}`,
-            ],
-            items: [
-              {
-                value: 'offline',
-                label: 'Quick offline check (--no-fetch)',
-                mode: 'read-only',
-                description: 'Instant check of runtime, workspace, hosts, targets, local skills, projects, and secrets.',
-              },
-              {
-                value: 'online',
-                label: 'Full check (including remote reachability)',
-                mode: 'read-only',
-                description: 'Also verifies Git remote authentication and connectivity over the network.',
-              },
-              {
-                value: 'back',
-                label: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
-                mode: 'read-only',
-                description: enteredFromSettings ? 'Return to Settings & Tools.' : 'Return to dashboard.',
-              },
-            ],
-            footerHint: '↑/↓ Move · Enter Run · Esc Back',
+        if (action === 'mcp') {
+          cachedState = null;
+          const res = await runMcpScreen({
+            io,
+            envOpts,
+            onMutated: () => { cachedState = null; },
+          });
+          if (res.quit) return { text: '' };
+          if (res.navigateTo === 'env') {
+            pendingEnvQuery = res.profile ? String(res.profile) : '';
+            pendingSubAction = 'env';
+          }
+          continue;
+        }
+
+        if (action === 'ai-tools') {
+          cachedState = null;
+          const freshState = buildDashboardState(envOpts);
+          const catalog = knownAiTools();
+          const current = new Set(inferSelectedAiTools(freshState.cfg, catalog));
+          const picked = await multiSelect({
+            title: 'Select AI Tools You Use',
+            subtitle: 'Choose once: agear derives global skill dirs, project skill dirs, and extension hosts automatically.',
+            minSelected: 1,
+            items: catalog.map(c => ({
+              value: c.id,
+              label: `${c.name} (${c.id})`,
+              hint: `${c.detected ? 'detected' : 'not found'}${c.projectRel ? ` · ${c.projectRel}` : ''}${c.host ? ` · ext:${c.host}` : ''}`,
+              checked: current.has(c.id),
+            })),
             io,
           });
-          if (modePick.type === 'quit') return { text: '' };
-          if (modePick.type !== 'select' || modePick.value === 'back') {
-            if (enteredFromSettings) pendingSubAction = 'settings';
-            continue;
+          if (!picked.cancelled) {
+            const derived = deriveTargetsFromTools(picked.values, catalog);
+            const okSave = await confirmAction({
+              title: 'Save AI Tool Selection',
+              willDo: [
+                `AI tools: ${derived.tools.join(', ')}`,
+                `Global skill dirs: ${derived.skillTargets.join(', ')}`,
+                `Extension hosts: ${derived.hosts.join(', ') || '(none)'}`,
+              ],
+              willNotTouch: ['Your Git commits or local secrets'],
+              confirmLabel: 'Save & apply',
+              io,
+            });
+            if (okSave) {
+              const latest = loadConfig();
+              saveConfig({
+                ...latest,
+                tools: derived.tools,
+                skillTargets: derived.skillTargets,
+                hosts: derived.hosts,
+              });
+              const applied = await runApply({ columns: viewerCols, ...envOpts });
+              const v = await outputViewer({
+                title: 'AI Tools Updated',
+                content: applied.text,
+                tone: 'ok',
+                backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
+                io,
+              });
+              if (v.action === 'quit') return { text: '' };
+            }
           }
+          if (enteredFromSettings) pendingSubAction = 'settings';
+          continue;
+        }
 
-          if (modePick.value === 'online') {
-            cachedState = null;
-            io.render(`  ${t.heading('Running Full Health Check')}\n\n  ${t.muted('Probing Git remote reachability and local environment...')}`);
-          }
-          const doc = await runDoctorAsync({ noFetch: modePick.value === 'offline', noExitCode: true, columns: viewerCols, ...envOpts });
-          const tone = doc.summary.fail > 0 ? 'err' : doc.summary.warn > 0 ? 'warn' : 'ok';
+        if (action === 'completion') {
+          const hintLines = SUPPORTED_COMPLETION_SHELLS.map(shell => (
+            `${t.heading(shell.padEnd(11))} ${getCompletionInstallHint(shell)}`
+          ));
           const v = await outputViewer({
-            title: 'agear doctor',
-            content: doc.text,
-            tone,
+            title: 'Shell Completion Setup',
+            content: [
+              'Enable fast Tab completion for your shell:',
+              '',
+              ...hintLines,
+              '',
+              t.muted('Tip: run `agear completion <shell>` to inspect the generated script.'),
+            ].join('\n'),
+            tone: 'info',
             backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
             io,
           });
           if (v.action === 'quit') return { text: '' };
+          if (enteredFromSettings) pendingSubAction = 'settings';
+          continue;
+        }
+
+        if (action === 'doctor') {
+          const dr = await runInteractiveDoctor({
+            io,
+            envOpts,
+            noFetch: true,
+            backLabel: 'Back',
+          });
+          if (dr.quit) return { text: '' };
           if (enteredFromSettings) pendingSubAction = 'settings';
           continue;
         }
@@ -667,7 +1485,8 @@ export async function runTui(opts = {}) {
 
         if (action === 'env') {
           cachedState = null;
-          let envQuery = '';
+          let envQuery = pendingEnvQuery;
+          pendingEnvQuery = '';
           let markedValues = [];
           let statusBanner = '';
           while (true) {
@@ -685,8 +1504,8 @@ export async function runTui(opts = {}) {
               const v = await outputViewer({
                 title: 'Local Secrets & Env Profiles',
                 content: statusBanner
-                  ? `${statusBanner}\n\n${t.muted(`No env profiles declared in ${state.cfg.repoPath} (env-profiles.json / projects/*/env-profiles.json).`)}`
-                  : t.muted(`No env profiles declared in ${state.cfg.repoPath} (env-profiles.json / projects/*/env-profiles.json).`),
+                  ? `${statusBanner}\n\n${t.muted('No secret profiles configured yet.')}`
+                  : t.muted('No secret profiles configured yet.'),
                 backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
                 io,
               });
@@ -697,10 +1516,10 @@ export async function runTui(opts = {}) {
             const envPick = await selectMenu({
               headerLines: [
                 `  ${t.heading('Manage Local Secrets & Env Profiles')}`,
-                `  ${t.muted(`Stored locally in ${lookup.primaryPath} (mode 0600, never committed to Git).`)}`,
-                `  ${t.muted('Press / to search, Space to mark items (a for all visible), then Enter twice to remove or configure.')}`,
+                `  ${t.muted(`Stored on this machine only (${displayPath(lookup.primaryPath)}).`)}`,
+                `  ${t.muted('/ search · Space mark · Enter apply')}`,
                 ...(danglingProfileCount > 0
-                  ? [`  ${icon.warn()} ${t.warn(`${danglingProfileCount} profile(s) reference skill(s) that were already removed — mark with Space (or search "removed" + a) and press Enter twice to clean up.`)}`]
+                  ? [`  ${icon.warn()} ${t.warn(`${danglingProfileCount} ${plural(danglingProfileCount, 'profile')} reference removed skills — Space to mark, Enter twice to clean up.`)}`]
                   : []),
               ],
               items: [
@@ -950,7 +1769,7 @@ export async function runTui(opts = {}) {
               title: r.ready ? `Reconfigure Env Profile "${r.profile}"` : `Configure Missing Vars for "${r.profile}"`,
               willDo: [
                 `Prompt interactively for ${r.ready ? 'all' : 'missing'} variables in "${r.profile}" (masked input for secrets)`,
-                `Save to local ${lookup.primaryPath} (mode 0600)`,
+                `Save to local ${displayPath(lookup.primaryPath)} (this machine only)`,
               ],
               willNotTouch: ['Your Git sync repository (secrets never enter Git)'],
               previewText: checkOut.text,
@@ -987,157 +1806,6 @@ export async function runTui(opts = {}) {
           continue;
         }
 
-        if (action === 'settings') {
-          cachedState = null;
-          while (true) {
-            const freshState = buildDashboardState(envOpts);
-            const activeTools = inferSelectedAiTools(freshState.cfg);
-            const unenabledCount = freshState.onboarding.unenabledTargets.length;
-            const missingEnvCount = freshState.onboarding.missingEnvProfiles.length;
-            const staleEnvCount = freshState.counts.danglingEnvProfiles ?? 0;
-            const aiToolsBadge = unenabledCount > 0
-              ? `${activeTools.length} active · ${unenabledCount} unenabled`
-              : (activeTools.length ? activeTools.join(', ') : 'auto');
-            const envBadgeParts = [
-              ...(missingEnvCount ? [`${missingEnvCount} missing`] : []),
-              ...(staleEnvCount ? [`${staleEnvCount} removed`] : []),
-            ];
-            const pick = await selectMenu({
-              headerLines: [
-                `  ${t.heading('Settings & Tools')}`,
-                `  ${t.muted('Configure your AI tools, manage secrets, batch-remove items, or run diagnostics.')}`,
-              ],
-              initialIndex: settingsCursor,
-              items: [
-                {
-                  value: 'ai-tools',
-                  label: 'AI tools',
-                  badge: aiToolsBadge,
-                  badgeTone: unenabledCount ? 'warn' : 'muted',
-                  mode: 'confirm',
-                  description: unenabledCount > 0
-                    ? `Detected tools not enabled yet: ${freshState.onboarding.unenabledTargets.map(u => u.alias).join(', ')}. Select to update your AI tools.`
-                    : 'Pick which AI tools you use once (Claude Code, Codex, OpenCode, Cursor, OMP...); agear derives dirs & hosts.',
-                },
-                {
-                  value: 'env',
-                  label: 'Local secrets (env)',
-                  ...(envBadgeParts.length
-                    ? { badge: envBadgeParts.join(' · '), badgeTone: 'warn' }
-                    : {}),
-                  mode: 'confirm',
-                  description: 'Search & mark profiles with Space (a for all) to remove/clean up, or configure masked local secrets.',
-                },
-                {
-                  value: 'remove',
-                  label: 'Batch remove skills / extensions',
-                  mode: 'confirm',
-                  description: 'Live search, mark items with Space (a for all), and delete in two Enters.',
-                },
-                {
-                  value: 'update',
-                  label: 'Check upstream updates',
-                  ...(freshState.counts.upstreamUpdates
-                    ? { badge: `${freshState.counts.upstreamUpdates} ${freshState.counts.upstreamUpdates === 1 ? 'update' : 'updates'}`, badgeTone: 'warn' }
-                    : {}),
-                  mode: 'read-only',
-                  description: 'Check tracked GitHub skill repos for newer commits and pull updates.',
-                },
-                {
-                  value: 'diff',
-                  label: 'View pending diffs',
-                  mode: 'read-only',
-                  description: 'Inspect colored diffs of uncommitted workspace and bound-project changes.',
-                },
-                {
-                  value: 'doctor',
-                  label: 'Health check (doctor)',
-                  ...(freshState.totalConflicts
-                    ? { badge: `${freshState.totalConflicts} ${freshState.totalConflicts === 1 ? 'conflict' : 'conflicts'}`, badgeTone: 'err' }
-                    : {}),
-                  mode: 'read-only',
-                  description: 'Inspect runtime, Git/gh auth, AI tools, projects, and secrets.',
-                },
-                {
-                  value: 'onboard',
-                  label: 'Setup wizard (onboard)',
-                  mode: 'wizard',
-                  description: 'Re-run 2-step setup for Git remote, GitHub auth, and AI tools.',
-                },
-                {
-                  value: 'self-update',
-                  label: 'Check CLI update',
-                  mode: 'read-only',
-                  description: 'Check if a newer agear CLI version is available.',
-                },
-                {
-                  value: '__back__',
-                  label: 'Back to dashboard',
-                  mode: 'read-only',
-                  description: 'Return to the main dashboard.',
-                  pinned: true,
-                },
-              ],
-              footerHint: '↑/↓ Move · Enter Select · Esc Back',
-              io,
-            });
-            if (typeof pick.index === 'number' && pick.index >= 0) {
-              settingsCursor = pick.index;
-            }
-            if (pick.type === 'quit') return { text: '' };
-            if (pick.type !== 'select' || pick.value === '__back__') break;
-
-            if (pick.value === 'ai-tools') {
-              const catalog = knownAiTools();
-              const current = new Set(inferSelectedAiTools(freshState.cfg, catalog));
-              const picked = await multiSelect({
-                title: 'Select AI Tools You Use',
-                subtitle: 'Choose once: agear derives global skill dirs, project skill dirs, and extension hosts automatically.',
-                minSelected: 1,
-                items: catalog.map(c => ({
-                  value: c.id,
-                  label: `${c.name} (${c.id})`,
-                  hint: `${c.detected ? 'detected' : 'not found'}${c.projectRel ? ` · ${c.projectRel}` : ''}${c.host ? ` · ext:${c.host}` : ''}`,
-                  checked: current.has(c.id),
-                })),
-                io,
-              });
-              if (!picked.cancelled) {
-                const derived = deriveTargetsFromTools(picked.values, catalog);
-                const okSave = await confirmAction({
-                  title: 'Save AI Tool Selection',
-                  willDo: [
-                    `AI tools: ${derived.tools.join(', ')}`,
-                    `Global skill dirs: ${derived.skillTargets.join(', ')}`,
-                    `Extension hosts: ${derived.hosts.join(', ') || '(none)'}`,
-                  ],
-                  willNotTouch: ['Your Git commits or local secrets'],
-                  confirmLabel: 'Save & apply',
-                  io,
-                });
-                if (okSave) {
-                  const latest = loadConfig();
-                  saveConfig({
-                    ...latest,
-                    tools: derived.tools,
-                    skillTargets: derived.skillTargets,
-                    hosts: derived.hosts,
-                  });
-                  const applied = await runApply({ columns: viewerCols, ...envOpts });
-                  const v = await outputViewer({ title: 'AI Tools Updated', content: applied.text, tone: 'ok', io });
-                  if (v.action === 'quit') return { text: '' };
-                }
-              }
-              continue;
-            }
-
-            pendingSubAction = pick.value;
-            returnToSettings = true;
-            break;
-          }
-          continue;
-        }
-
         if (action === 'self-update') {
           cachedState = null;
           io.render(`  ${t.heading('Checking for agear CLI Updates')}\n\n  ${t.muted('Querying latest version...')}`);
@@ -1153,11 +1821,23 @@ export async function runTui(opts = {}) {
             });
             if (okUp) {
               const upgraded = await runSelfUpdate({ ...opts.selfUpdateDeps, ...envOpts });
-              const v = await outputViewer({ title: 'agear Upgraded', content: upgraded.text, tone: 'ok', io });
+              const v = await outputViewer({
+                title: 'agear Upgraded',
+                content: upgraded.text,
+                tone: 'ok',
+                backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
+                io,
+              });
               if (v.action === 'quit') return { text: '' };
             }
           } else {
-            const v = await outputViewer({ title: 'agear Self-Update Check', content: chk.text, tone: 'ok', io });
+            const v = await outputViewer({
+              title: 'agear Self-Update Check',
+              content: chk.text,
+              tone: 'ok',
+              backLabel: enteredFromSettings ? 'Back to settings' : 'Back to dashboard',
+              io,
+            });
             if (v.action === 'quit') return { text: '' };
           }
           if (enteredFromSettings) pendingSubAction = 'settings';

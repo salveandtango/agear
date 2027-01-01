@@ -152,11 +152,19 @@ Manage canonical MCP server definitions under `<repo>/mcp/<id>.json` (`stdio` or
 - Remove safely (protects `mcp-modified` unless `--force`): `agear mcp remove <id> [--dry-run] [--force] -j`
 - `agear mcp add` and `agear mcp remove` are blocked in `read-only` mode (`READ_ONLY_MODE`, exit `2`). Plaintext secrets in `mcp/*.json` or `--env KEY=VAL` are blocked with exit `3` (`SECRET_DETECTED`). Locally modified host entries are protected until `agear mcp apply --force` or `agear apply --force-mcp`.
 
+## Workflow 5b — Local AI CLI Assist & Zero-Egress Secret Refactor (v0.3.0)
+
+- Pick the local AI CLI used for conflict merge and secret refactor assists: `agear config set preferredCli <claude|codex|gemini|opencode|pi|auto>` (`auto` detects installed CLIs).
+- In the TUI, `[a]` asks the local AI CLI to merge a conflicted file or refactor a blocked secret (`SECRET_DETECTED`, exit `3`). It confirms explicitly first, then the result must pass three deterministic checks: zero leftover conflict markers, valid `SKILL.md` frontmatter (skill files), zero secret findings.
+- Secret refactor is zero-egress: Node replaces each detected secret with `<SECRET_PLACEHOLDER_N>` in local memory and sends only the redacted prompt so the CLI rewrites hardcoded literals into env-var references. Real values are saved only to the local `0600` `~/.config/agear/secrets.env` and `env-profiles.json` (never written back into the synced skill file); PEM private keys are intercepted for manual handling.
+
 ## Workflow 6 — Quick Command Reference
 
 - **Inspect**: `agear status [--no-fetch] [-j]`, `agear diff [filter] [-j]`, `agear list [skills|extensions|projects] [query] [--issues] [-j]`, `agear search [skills|extensions|projects] <query> [-j]`, `agear doctor [--no-fetch] [-j]`, `agear path`
 - **Add / Update / Pin**: `agear add <github-url|owner/repo|"npx skills add ..."|local-dir|agear> [--project <name>] [--name <id>] [-j]`, `agear update [--check|--sync|--force] [id...] [-j]`, `agear upstream [list|import-lock|pin <id> [commit]|remove <id>] [-j]`
 - **MCP Templates**: `agear mcp [list|add|remove|apply|import --dry-run] [-j]`
-- **Tools & Projects**: `agear config set tools claude,codex,opencode,cursor,omp`, `agear project [list|add|bind|targets|import|move|rename|unbind|remove]`
+- **Tools & Projects**: `agear config set tools claude,codex,opencode,cursor,omp`, `agear config set preferredCli <claude|codex|gemini|opencode|pi|auto>`, `agear project [list|add|bind|targets|import|move|rename|unbind|remove]`
 - **Shell Completion**: `agear completion <bash|zsh|fish|powershell> [-j]`
 - **Removal & Offboarding**: `agear remove skill/<id> extension/<host>/<id> project/<project>[/<id>] env/<profile> [--dry-run] [-j]` (alias: `agear rm`) / `agear remove [skill] <id...> --keep-local [--dry-run] [-j]` / `agear remove project <proj>/<id...> --keep-local [--dry-run] [-j]` / `agear eject [--restore-copies] [--dry-run] [-j]` (alias: `agear unlink`) / `agear env remove <profile> [--dry-run] [-j]`
+- **External Sources & Consumer Mode**: `agear join <repo-url> [--project [dir]] [--read-write] [-b <branch>] [-j]` (no `agear init` required; defaults to read-only) / `agear leave <source-id|repo|project> [-j]` / `agear project detach <project> <repo-url> [--read-only] [--no-pointer] [-b <branch>] [--dry-run] [-j]`
+- **Selective Subset Sharing**: `agear share` (interactive wizard on TTY) / `agear share create <name> <repo> [--project <proj>] [--skills <a,b>] [-b <branch>] [--create-repo] [--dry-run] [-j]` / `agear share push [name] [--skills <a,b>] [--all] [--dry-run] [--create-repo] [-j]` / `agear share pull <name> [skill...] [--dry-run] [-j]` / `agear share list [-j]` / `agear share remove <name> [-j]` (all secret-scanned with empty external allow-rules; exit `3` on secret hit)

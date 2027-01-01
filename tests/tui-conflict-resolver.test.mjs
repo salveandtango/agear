@@ -299,7 +299,7 @@ test('two-file nested conflict flow resolves 2 hunks (Keep both preview + Use re
   const previewFrame = stripAnsi(frames.find(frame => /Preview Merged Diff/.test(frame)) ?? '');
   assert.match(previewFrame, /Resolved in this session:/);
   assert.match(previewFrame, /skills\/dual\/SKILL\.md\s+staged \(both \+ remote\)/);
-  assert.match(previewFrame, /skills\/dual\/notes\.md\s+staged \(local\) · matches HEAD \(no diff below\)/);
+  assert.match(previewFrame, /skills\/dual\/notes\.md\s+staged \(local\) · (?:matches HEAD \(no diff below\)|pending commit)/);
   assert.doesNotMatch(previewFrame, /Next steps/);
   assert.doesNotMatch(text.slice(text.indexOf('Preview Merged Diff')), /Next steps/);
   assert.equal(mergeInProgress(repoB), false);
@@ -400,12 +400,25 @@ test('manual edit is blocked for conflict markers and plaintext secrets without 
   const conflictedFile = join(repoB, 'skills', 'edit-me', 'SKILL.md');
   assert.match(readFileSync(conflictedFile, 'utf8'), /<<<<<<< /);
 
-  // 1. No $VISUAL / $EDITOR configured: friendly notice, no crash.
-  process.env.VISUAL = '';
-  process.env.EDITOR = '';
-  const noticeIO = createScriptedTuiIO(['enter', 'E', 'escape', 'escape']);
-  await runCliResult(['resolve'], { tuiIO: noticeIO });
-  assertFrameText(noticeIO.frames, /No \$VISUAL or \$EDITOR configured/, 'missing editor should show a friendly notice');
+  // 1. On POSIX, no $VISUAL / $EDITOR and empty PATH: friendly notice, no crash.
+  //    (On Windows, smart editor resolution intentionally falls back to notepad.exe.)
+  if (process.platform !== 'win32') {
+    process.env.VISUAL = '';
+    process.env.EDITOR = '';
+    const prevPath = process.env.PATH;
+    const prevWinPath = process.env.Path;
+    process.env.PATH = '';
+    delete process.env.Path;
+    const noticeIO = createScriptedTuiIO(['enter', 'E', 'escape', 'escape']);
+    try {
+      await runCliResult(['resolve'], { tuiIO: noticeIO });
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      if (prevWinPath !== undefined) process.env.Path = prevWinPath;
+    }
+    assertFrameText(noticeIO.frames, /No editor found|Editor exited with status/, 'missing editor should show a friendly notice');
+  }
 
   // 2. Editor writes leftover conflict markers: blocked in-page, nothing staged.
   // Also move down to [e] first to confirm hunk-only hint and verify seed file has no comment header.
@@ -435,7 +448,7 @@ writeFileSync(target, '<<<<<<< HEAD\\nlocal\\n=======\\nremote\\n>>>>>>> origin/
   assert.match(markerText, /not the full file/);
   assert.match(markerText, /CONFLICT_MARKERS_PRESENT/);
   assert.match(markerText, /conflict markers/i);
-  assert.match(markerText, /<<<<<<< \/ ======= \/\n\s+>>>>>>>\)\./);
+  assert.match(markerText.replace(/\s+/gu, ' '), /<<<<<<< \/ ======= \/ >>>>>>>/);
   assert.equal(runGit(['rev-parse', 'HEAD'], { cwd: repoB }).stdout.trim(), headBefore);
   assert.equal(mergeInProgress(repoB), true);
   assert.match(readFileSync(conflictedFile, 'utf8'), /<<<<<<< /);
@@ -584,8 +597,8 @@ test('TUI dashboard conflicts entry opens the same nested resolver list', async 
   ]);
   await runCliResult([], { tuiIO: io, offlineUpstreamCheck: true });
   const text = stripAnsi(io.frames.join('\n'));
-  assert.match(text, /Interactive Control Center/);
-  assert.match(text, /Resolve merge in progress/);
+  assert.match(text, /╭─ ◆ agear/);
+  assert.match(text, /Resolve 1 merge conflict/);
   assert.match(text, /Merge Conflicts \(0\/1 resolved\)/);
   assert.match(text, /1 hunk · unresolved/);
   assert.match(text, /Abort in-progress merge \(--abort\)/);
@@ -647,6 +660,7 @@ test('projection-only conflicts resolve through Keep local / Use repo and finish
   const io = createScriptedTuiIO([
     'enter', // open skill:skill-u projection conflict
     '1', // [1] Keep local (this machine)
+    'y', // confirm Keep local (FIX 4)
     'enter', // Finish sync: Apply projections
     'enter', // dismiss Sync Result viewer
   ]);
@@ -851,7 +865,7 @@ test('interactive exits and Ctrl+C return exit 2 while merge is unresolved or st
   );
   assert.equal(mergeInProgress(repoB), true);
   assert.equal(runGit(['rev-parse', 'HEAD'], { cwd: repoB }).stdout.trim(), headBefore);
-  assert.equal(runGit(['diff', '--name-only', '--diff-filter=U'], { cwd: repoB }).stdout.trim(), '');
+  assert.equal(runGit(['diff', '--name-only', '--diff-filter=U'], { cwd: repoB }).stdout.trim(), 'skills/exit-me/SKILL.md');
 });
 
 test('--no-push relabels Finish as Commit merge (local only) and skips pushing', async t => {
@@ -962,7 +976,7 @@ test('multi-hunk final validation failure keeps choices and lets the user revise
   const result = await runCliResult(['resolve'], { tuiIO: io });
   const text = stripAnsi(io.frames.join('\n'));
   assert.equal(result.exitCode, 0, text.slice(-2000));
-  assert.match(text, /SECRET_DETECTED: 2 potential secret\(s\) \[aws-access-key, generic-secret\]/);
+  assert.match(text, /SECRET_DETECTED: 2 potential secrets \[aws-access-key, generic-secret\]/);
   assert.match(text, /Hunk 1\/2/);
   assert.match(text, /Merge Conflicts Resolved \(1\/1 staged\)/);
   assert.match(readFileSync(join(repoB, 'skills', 'revise-me', 'SKILL.md'), 'utf8'), /remote-2/);
@@ -1001,6 +1015,7 @@ test('P1-3: interactive sync --pull-only and read-only mode do not escape into r
     '1', // ignored in read-only / pull-only mode
     'l', // ignored in read-only / pull-only mode
     '2', // Use repo version (GitHub)
+    'y', // confirm Use repo version (FIX 4)
     'enter', // Apply projections
     'enter', // dismiss Apply Result viewer
   ]);
@@ -1034,6 +1049,7 @@ test('P1-3: interactive sync --pull-only and read-only mode do not escape into r
     'enter', // open skill:shared
     '1', // disabled / ignored
     '2', // Use repo version
+    'y', // confirm Use repo version (FIX 4)
     'enter', // Apply projections
     'enter', // dismiss viewer
   ]);

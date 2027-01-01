@@ -94,6 +94,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   projects: {},
   projectSkillTargets: {},
   ignoredSkills: [],
+  sources: {},
 });
 
 const IGNORE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/u;
@@ -174,6 +175,10 @@ export function appliedFile() {
 
 export function defaultRepoDir() {
   return join(stateDir(), 'repo');
+}
+
+export function sourcesDir() {
+  return join(stateDir(), 'sources');
 }
 
 export function skillsTargetDir() {
@@ -584,7 +589,65 @@ export function loadConfig() {
   const ignoredSkills = normalizeIgnoredSkillsList(stored.ignoredSkills);
   const syncMode = stored.syncMode === 'read-only' ? 'read-only' : 'read-write';
   const tools = Array.isArray(stored.tools) ? [...new Set(stored.tools.map(String).filter(Boolean))] : null;
-  return { ...merged, repoPath, syncMode, tools, skillTargets, projects, projectSkillTargets, ignoredSkills };
+  const aiAssist = normalizeAiAssist(stored.aiAssist);
+  const sources = normalizeSourcesMap(stored.sources);
+  return {
+    ...merged,
+    repoPath,
+    syncMode,
+    tools,
+    skillTargets,
+    projects,
+    projectSkillTargets,
+    ignoredSkills,
+    sources,
+    ...(aiAssist ? { aiAssist } : {}),
+  };
+}
+
+function normalizeSourceEntry(id, raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const entryId = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : id;
+  const repo = typeof raw.repo === 'string' && raw.repo.trim() ? raw.repo.trim() : null;
+  if (!entryId || !repo) return null;
+  const branch = typeof raw.branch === 'string' && raw.branch.trim() ? raw.branch.trim() : 'main';
+  const mode = raw.mode === 'read-write' ? 'read-write' : 'read-only';
+  const scope = raw.scope === 'project' ? 'project' : 'global';
+  const origin = raw.origin === 'detached-project' ? 'detached-project' : 'join';
+  const joinedAt = typeof raw.joinedAt === 'string' && raw.joinedAt.trim() ? raw.joinedAt.trim() : new Date().toISOString();
+  const out = { id: entryId, repo, branch, mode, scope, origin, joinedAt };
+  if (typeof raw.project === 'string' && raw.project.trim() && isValidProjectName(raw.project.trim())) {
+    out.project = raw.project.trim();
+  }
+  if (typeof raw.projectDir === 'string' && raw.projectDir.trim()) {
+    out.projectDir = resolve(expandHome(raw.projectDir.trim()));
+  }
+  if (typeof raw.name === 'string' && raw.name.trim()) {
+    out.name = raw.name.trim();
+  }
+  if (typeof raw.kind === 'string' && (raw.kind === 'project' || raw.kind === 'share')) {
+    out.kind = raw.kind;
+  }
+  return out;
+}
+
+function normalizeSourcesMap(rawMap) {
+  const out = {};
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return out;
+  for (const [id, entry] of Object.entries(rawMap).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const clean = normalizeSourceEntry(id, entry);
+    if (clean) out[clean.id] = clean;
+  }
+  return out;
+}
+
+function normalizeAiAssist(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const preferredCli = typeof raw.preferredCli === 'string' && raw.preferredCli.trim()
+    ? raw.preferredCli.trim().toLowerCase()
+    : null;
+  if (!preferredCli) return null;
+  return { preferredCli };
 }
 
 function normalizeProjectSkillTargetMap(rawMap) {
@@ -623,6 +686,8 @@ export function saveConfig(next) {
   const tools = Array.isArray(next.tools) && next.tools.length
     ? [...new Set(next.tools.map(String).filter(Boolean))]
     : null;
+  const aiAssist = normalizeAiAssist(next.aiAssist);
+  const sources = normalizeSourcesMap(next.sources);
   const normalized = {
     version: 2,
     repoPath: next.repoPath ? resolve(expandHome(next.repoPath)) : defaultRepoDir(),
@@ -637,6 +702,8 @@ export function saveConfig(next) {
     projects,
     ...(Object.keys(projectSkillTargets).length ? { projectSkillTargets } : {}),
     ...(ignoredSkills.length ? { ignoredSkills } : {}),
+    ...(Object.keys(sources).length ? { sources } : {}),
+    ...(aiAssist ? { aiAssist } : {}),
   };
   writeJsonAtomic(configFile(), normalized);
   return {
@@ -645,6 +712,8 @@ export function saveConfig(next) {
     tools,
     projectSkillTargets,
     ignoredSkills,
+    sources,
+    ...(aiAssist ? { aiAssist } : {}),
     skillTargets: normalized.skillTargets ?? [skillsTargetDir()],
   };
 }
@@ -652,7 +721,7 @@ export function saveConfig(next) {
 export function loadApplied() {
   const file = appliedFile();
   if (!existsSync(file)) {
-    return { version: 1, skills: {}, extensions: {}, projects: {}, mcp: {} };
+    return { version: 1, skills: {}, extensions: {}, projects: {}, mcp: {}, sources: {} };
   }
   try {
     const raw = JSON.parse(readFileSync(file, 'utf8'));
@@ -662,6 +731,7 @@ export function loadApplied() {
       extensions: raw.extensions && typeof raw.extensions === 'object' ? raw.extensions : {},
       projects: raw.projects && typeof raw.projects === 'object' ? raw.projects : {},
       mcp: raw.mcp && typeof raw.mcp === 'object' && !Array.isArray(raw.mcp) ? raw.mcp : {},
+      sources: raw.sources && typeof raw.sources === 'object' && !Array.isArray(raw.sources) ? raw.sources : {},
     };
   } catch (error) {
     throw new Error(`Invalid applied ledger at ${file}: ${error.message}`);
@@ -675,6 +745,7 @@ export function saveApplied(ledger) {
     extensions: ledger.extensions ?? {},
     projects: ledger.projects ?? {},
     mcp: ledger.mcp ?? {},
+    sources: ledger.sources ?? {},
   };
   writeJsonAtomic(appliedFile(), clean);
   return clean;

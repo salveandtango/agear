@@ -819,3 +819,110 @@ export function createProgress({ stream = process.stderr, enabled, onUpdate, int
     },
   };
 }
+
+/**
+ * Simple singular/plural helper eliminating `(s)` hacks in user-facing text.
+ */
+export function plural(count, singular, pluralForm = `${singular}s`) {
+  return Number(count) === 1 ? singular : pluralForm;
+}
+
+/**
+ * Human-friendly path display helper for TUI chrome:
+ * - Replaces `$HOME` prefix with `~`
+ * - Strips `/private/var/.../T/...` and `/tmp/...` noise cleanly
+ * - Middle-truncates long paths while preserving the last 2 segments
+ */
+export function displayPath(rawPath, homeDir = process.env.HOME || process.env.USERPROFILE || '', maxLen = 48) {
+  let s = String(rawPath ?? '').replace(/\\/gu, '/');
+  if (!s) return '';
+  if (homeDir) {
+    const normHome = String(homeDir).replace(/\\/gu, '/').replace(/\/+$/u, '');
+    if (normHome && s === normHome) return '~';
+    if (normHome && s.startsWith(`${normHome}/`)) {
+      s = `~${s.slice(normHome.length)}`;
+    }
+  }
+  // Strip noisy OS temp prefixes (/private/var/folders/.../T/..., /var/folders/.../T/..., /tmp/...)
+  s = s.replace(/^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\/(?:[^/]+\/)?/u, '…/');
+  s = s.replace(/^\/(?:private\/)?tmp\/(?:[^/]+\/)?/u, '…/');
+  if (s.length <= maxLen) return s;
+  const parts = s.split('/').filter(Boolean);
+  if (parts.length <= 2) return truncateVisible(s, maxLen);
+  const tail = parts.slice(-2).join('/');
+  const head = s.startsWith('~/') ? '~/' : (s.startsWith('…/') ? '…/' : (s.startsWith('/') ? '/' : ''));
+  const candidate = `${head}…/${tail}`;
+  return candidate.length <= maxLen ? candidate : truncateVisible(candidate, maxLen);
+}
+
+/**
+ * Format R4 command-first "Next steps" lines:
+ *   Next steps
+ *     <command>   <short explanation>
+ */
+export function formatNextSteps(entries = [], { indent = '  ' } = {}) {
+  const valid = (Array.isArray(entries) ? entries : []).filter(e => e && e.command);
+  if (!valid.length) return [];
+  const maxCmd = Math.max(...valid.map(e => String(e.command).length));
+  return [
+    `${indent}${style.dim('Next steps')}`,
+    ...valid.map(e => {
+      const cmd = String(e.command).padEnd(maxCmd);
+      return `${indent}  ${style.cmd(cmd)}${e.note ? `   ${style.dim(e.note)}` : ''}`;
+    }),
+  ];
+}
+
+const INTENTIONAL_ELLIPSIS_WORDS = new Set([
+  'project', 'skill', 'share', 'repo', 'file', 'files', 'more', 'progress',
+  'loading', 'checking', 'scanning', 'probing', 'syncing', 'fetching',
+  'building', 'cloning', 'applying', 'join', 'search', 'add', 'edit',
+  'remove', 'rename', 'move', 'create', 'open', 'settings', 'connect',
+  'import', 'export', 'update', 'updating', 'wait', 'please',
+]);
+
+/**
+ * Lint a rendered plain-text TUI frame for R2 violations:
+ * - `(s)` placeholder plurals
+ * - leaked internal enums (`needs-`, `stdio/`)
+ * - shell env jargon (`$VISUAL`, `$EDITOR`)
+ * - raw OS temp paths (`/private/`, `/tmp/`)
+ * - mid-word truncation clipping (`(local-…`, `GITHUB_PERSO…`, etc.)
+ * - vertical overflow beyond `maxRows`
+ */
+export function lintTuiFrame(text, { maxRows = 24 } = {}) {
+  const plain = stripAnsi(String(text ?? ''));
+  const errors = [];
+  const forbidden = [
+    { re: /\(s\)/u, name: 'placeholder plural "(s)"' },
+    { re: /\bneeds-/u, name: 'internal enum "needs-*"' },
+    { re: /stdio\//u, name: 'internal transport "stdio/"' },
+    { re: /\$VISUAL/u, name: 'env jargon "$VISUAL"' },
+    { re: /\$EDITOR/u, name: 'env jargon "$EDITOR"' },
+    { re: /\/private\//u, name: 'raw path "/private/"' },
+    { re: /\/tmp\//u, name: 'raw path "/tmp/"' },
+  ];
+  for (const rule of forbidden) {
+    if (rule.re.test(plain)) {
+      errors.push(`forbidden ${rule.name}`);
+    }
+  }
+  // Detect mid-word truncation clipping (`local-…`, `GITHUB_PERSO…`, `footpri…`) while allowing intentional action ellipses.
+  const ellipsisMatches = plain.matchAll(/([A-Za-z0-9_-]+)([…])/gu);
+  for (const m of ellipsisMatches) {
+    const token = m[1];
+    const endsWithPunct = token.endsWith('-') || token.endsWith('_');
+    const isAllCaps = /^[A-Z0-9_]{3,}$/u.test(token);
+    const isAllowedWord = INTENTIONAL_ELLIPSIS_WORDS.has(token.toLowerCase());
+    if (endsWithPunct || isAllCaps || !isAllowedWord) {
+      errors.push(`mid-word clip "${token}…"`);
+    }
+  }
+  if (maxRows > 0) {
+    const lines = plain.replace(/\n$/u, '').split('\n');
+    if (lines.length > maxRows) {
+      errors.push(`frame height ${lines.length} exceeds ${maxRows} rows`);
+    }
+  }
+  return errors;
+}

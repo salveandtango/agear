@@ -27,8 +27,10 @@ import {
   knownProjectSkillTargets,
 } from '../hosts/projects.mjs';
 import { discoverRepoSkillIds } from '../hosts/skills.mjs';
+import { readProjectSourcePointer } from '../core/sources.mjs';
 import { runProjectMove } from './project-move.mjs';
 import { removeWholeProject } from './remove.mjs';
+import { runJoin, runProjectDetach } from './sources.mjs';
 
 function formatProjectImportSummary(projectName, result, cfg, opts = {}) {
   const width = getTerminalWidth({ columns: opts.columns });
@@ -133,6 +135,7 @@ const PROJECT_SUBCOMMAND_CANONICAL = Object.freeze({
   'skill-dirs': 'targets',
   import: 'import',
   move: 'move',
+  detach: 'detach',
   rename: 'rename',
   mv: 'rename',
   unbind: 'unbind',
@@ -150,6 +153,7 @@ const PROJECT_SUBCOMMAND_ALLOWED_FLAGS = Object.freeze({
   import: new Set(['overwrite', 'noApply', 'json']),
   remove: new Set(['dryRun', 'json']),
   move: new Set(['dryRun', 'overwrite', 'noApply', 'toGlobal', 'yes', 'json']),
+  detach: new Set(['readOnly', 'noPointer', 'branch', 'dryRun', 'noPush', 'json']),
 });
 
 function inferProjectUsedOptions(opts = {}) {
@@ -163,6 +167,10 @@ function inferProjectUsedOptions(opts = {}) {
   if (opts.dryRun) keys.push({ key: 'dryRun', token: '--dry-run' });
   if (opts.toGlobal) keys.push({ key: 'toGlobal', token: '--to-global' });
   if (opts.yes) keys.push({ key: 'yes', token: '--yes' });
+  if (opts.readOnly) keys.push({ key: 'readOnly', token: '--read-only' });
+  if (opts.noPointer) keys.push({ key: 'noPointer', token: '--no-pointer' });
+  if (opts.branch) keys.push({ key: 'branch', token: '--branch' });
+  if (opts.noPush) keys.push({ key: 'noPush', token: '--no-push' });
   if (opts.json) keys.push({ key: 'json', token: '--json' });
   return keys;
 }
@@ -185,9 +193,22 @@ function assertProjectSubcommandFlags(sub, opts = {}) {
 
 export async function runProject(args, opts = {}) {
   const cfg = loadConfig();
-  assertWorkspaceInitialized(cfg.repoPath);
   const [sub = 'list', ...rest] = args;
   assertProjectSubcommandFlags(sub, opts);
+  if (sub === 'detach') {
+    return await runProjectDetach(rest, {
+      readOnly: Boolean(opts.readOnly),
+      noPointer: Boolean(opts.noPointer),
+      branch: opts.branch,
+      dryRun: Boolean(opts.dryRun),
+      noPush: Boolean(opts.noPush),
+      json: Boolean(opts.json),
+      interactive: Boolean(opts.interactive),
+      env: opts.env,
+      checkGhAuth: opts.checkGhAuth,
+    });
+  }
+  assertWorkspaceInitialized(cfg.repoPath);
 
   if (sub === 'list' || sub === 'ls') {
     const repoProjects = discoverRepoProjects(cfg.repoPath);
@@ -348,6 +369,19 @@ export async function runProject(args, opts = {}) {
     const localDir = resolvePathArg(dirArg);
     if (!existsSync(localDir) || !lstatSync(localDir).isDirectory()) {
       throw new Error(`Local project directory does not exist: ${localDir}`);
+    }
+
+    // Forward detached projects (with `projects/<name>/source.json`) straight to `agear join`.
+    const sourcePtr = readProjectSourcePointer(cfg.repoPath, name);
+    if (sourcePtr) {
+      return await runJoin([sourcePtr.repo], {
+        project: localDir,
+        readWrite: sourcePtr.mode === 'read-write',
+        branch: sourcePtr.branch,
+        json: Boolean(opts.json),
+        env: opts.env,
+        checkGhAuth: opts.checkGhAuth,
+      });
     }
 
     const nextSkillTargets = { ...(cfg.projectSkillTargets ?? {}) };

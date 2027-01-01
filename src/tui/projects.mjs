@@ -12,7 +12,7 @@ import {
 } from '../core/config.mjs';
 import { isGitRepo } from '../core/git.mjs';
 import { isValidProjectName } from '../core/safety.mjs';
-import { formatInlineOrBulletList, formatSampleList, icon, style } from '../core/ui.mjs';
+import { displayPath, formatInlineOrBulletList, formatSampleList, icon, plural, style } from '../core/ui.mjs';
 import {
   applyProjects,
   auditBoundProjects,
@@ -76,7 +76,7 @@ export async function selectProjectSkillDirs({
 
   const pick = await multiSelect({
     title: `Skill Subdirectories for "${projectName}"`,
-    subtitle: `Select folder(s) inside ${localDir} to scan and project skills (Space to toggle, Enter to confirm).`,
+    subtitle: `Select folders inside ${displayPath(localDir)} (Space to toggle, Enter to confirm).`,
     items,
     minSelected: 1,
     io,
@@ -87,7 +87,7 @@ export async function selectProjectSkillDirs({
   if (pick.values.includes('__custom__')) {
     const customPrompt = await textPrompt({
       title: `Custom Skill Subdirectories for "${projectName}"`,
-      subtitle: `Enter comma-separated path(s) relative to ${localDir} (must remain inside project root).`,
+      subtitle: `Enter comma-separated paths relative to ${displayPath(localDir)}.`,
       promptLabel: 'Relative folder(s):',
       placeholder: 'docs/ai-skills, .windsurf/skills',
       allowEmpty: rels.length > 0,
@@ -173,7 +173,6 @@ export async function runAddProjectFlow({ io }) {
   let inferred = null;
   const dirPrompt = await textPrompt({
     title: 'Add a Local Project',
-    subtitle: 'Paste a project folder, a skill folder inside it (e.g. .claude/skills), or a single skill folder.',
     promptLabel: 'Path:',
     placeholder: '~/workspace/my-app',
     allowEmpty: false,
@@ -266,15 +265,15 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
 
     const headerLines = [
       `  ${t.heading(`Project "${name}"`)}`,
-      `  ${t.muted('Directory')}   ${t.muted(localDir)}${audit?.missingLocalDir ? `  ${t.err('missing')}` : ''}`,
+      `  ${t.muted('Directory')}   ${t.muted(displayPath(localDir))}${audit?.missingLocalDir ? `  ${t.err('missing')}` : ''}`,
       `  ${t.muted('Skill dirs')}  ${effective.rels.join(', ')}  ${t.muted(`(${effective.mode})`)}`,
-      `  ${t.muted('Tracked')}     ${skillCount} skill(s)${untracked.length ? `  ${t.muted('·')}  ${t.warn(`${untracked.length} untracked`)}` : ''}${invalid.length ? `  ${t.muted('·')}  ${t.warn(`${invalid.length} messy`)}` : ''}`,
+      `  ${t.muted('Tracked')}     ${skillCount} ${plural(skillCount, 'skill')}${untracked.length ? `  ${t.muted('·')}  ${t.warn(`${untracked.length} untracked`)}` : ''}${invalid.length ? `  ${t.muted('·')}  ${t.warn(`${invalid.length} messy`)}` : ''}`,
     ];
 
     const items = [
       ...(untracked.length > 0 ? [{
         value: 'import-untracked',
-        label: `Import ${untracked.length} untracked local skill(s)`,
+        label: `Import ${untracked.length} untracked local ${plural(untracked.length, 'skill')}`,
         badge: `${untracked.length} new`,
         badgeTone: 'warn',
         mode: 'confirm',
@@ -301,8 +300,7 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         value: 'rebind-dir',
         label: 'Change local project directory',
         mode: 'confirm',
-        description: `Update where project "${name}" points on this machine (currently ${localDir}).`,
-        safetyNote: 'Previews changes and asks confirmation before updating config.',
+        description: `Currently ${displayPath(localDir)}.`,
       },
       {
         value: 'browse-skills',
@@ -318,16 +316,17 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
         safetyNote: 'Asks confirmation before unbinding (Enter confirms, Esc cancels).',
       },
       {
-        value: '__back__',
-        label: 'Back to projects',
-        mode: 'read-only',
-        description: 'Return to the projects manager.',
+        value: 'detach',
+        label: '[d] Move to its own repo',
+        mode: 'confirm',
+        description: `Export "${name}" to a standalone Git repo.`,
       },
     ];
 
     const pick = await selectMenu({
       headerLines,
       items,
+      hotkeys: { d: 'detach' },
       footerHint: '↑/↓ Move · Enter Select · Esc Back',
       io,
     });
@@ -351,10 +350,10 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
           : []),
       ].join('\n');
       const ok = await confirmAction({
-        title: `Import ${untracked.length} Skill(s) into Project "${name}"`,
+        title: `Import ${untracked.length} ${plural(untracked.length, 'skill')} into "${name}"`,
         willDo: [
-          `Copy ${untracked.length} valid skill(s) into <repo>/projects/${name}/skills/`,
-          'Mirror copies across configured project skill directories',
+          `Copy ${untracked.length} ${plural(untracked.length, 'skill')} into projects/${name}/skills/`,
+          'Mirror copies across configured project skill folders',
         ],
         willNotTouch: ['Conflicting or messy entries', 'Remote Git repository until you run sync'],
         previewText,
@@ -367,6 +366,35 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
           title: `Imported Project Skills: ${name}`,
           content: res.text,
           tone: res.findings?.length ? 'warn' : 'ok',
+          io,
+        });
+        if (v.action === 'quit') return { quit: true };
+      }
+    } else if (pick.value === 'detach') {
+      const repoPrompt = await textPrompt({
+        title: `Detach "${name}" to Standalone Repo`,
+        promptLabel: 'Repo URL / path:',
+        placeholder: 'https://github.com/team/project-skills.git',
+        allowEmpty: false,
+        io,
+      });
+      if (repoPrompt.cancelled) continue;
+      const { runProjectDetach } = await import('../commands/sources.mjs');
+      try {
+        const res = await runProjectDetach([name, repoPrompt.value], { env: envOpts?.env, checkGhAuth: envOpts?.checkGhAuth });
+        const v = await outputViewer({
+          title: `Detached Project: ${name}`,
+          content: res.text,
+          tone: 'ok',
+          io,
+        });
+        if (v.action === 'quit') return { quit: true };
+        return { quit: false, statusBanner: `${icon.ok()} ${t.ok(`Detached "${name}" to standalone repo`)}` };
+      } catch (err) {
+        const v = await outputViewer({
+          title: `Detach Failed: ${name}`,
+          content: err.message,
+          tone: 'err',
           io,
         });
         if (v.action === 'quit') return { quit: true };
@@ -463,7 +491,6 @@ async function runProjectDetailMenu({ name, io, envOpts }) {
     } else if (pick.value === 'rebind-dir') {
       const dirPrompt = await textPrompt({
         title: `Change Local Directory for "${name}"`,
-        subtitle: 'Enter the new local root directory for this project on this machine.',
         promptLabel: 'Local project root:',
         defaultValue: localDir,
         placeholder: '~/workspace/my-app',
@@ -580,8 +607,8 @@ export async function runProjectsManager({ io, envOpts = {} }) {
         }
 
         const effectiveDesc = bound
-          ? `Path: ${bound} · Skill dirs: ${effectiveProjectSkillTargetRels(bound, cfg.skillTargets, cfg.projectSkillTargets?.[n] ?? null).rels.join(', ')}`
-          : `Repo project projects/${n} (${skillCount} skills, ${proj?.files?.length ?? 0} files) — select to bind locally.`;
+          ? `Path: ${displayPath(bound)} · Skill dirs: ${effectiveProjectSkillTargetRels(bound, cfg.skillTargets, cfg.projectSkillTargets?.[n] ?? null).rels.join(', ')}`
+          : `Repo project projects/${n} (${skillCount} ${plural(skillCount, 'skill')}, ${proj?.files?.length ?? 0} ${plural(proj?.files?.length ?? 0, 'file')}) — select to bind locally.`;
 
         return {
           value: n,
@@ -595,11 +622,24 @@ export async function runProjectsManager({ io, envOpts = {} }) {
           unmarkable: !bound,
         };
       }),
+      ...Object.values(cfg.sources ?? {})
+        .filter(s => s.scope === 'project')
+        .map(s => ({
+          value: `__ext__:${s.id}`,
+          label: s.project || s.name || s.id,
+          badge: s.mode === 'read-write' ? '[ext · rw]' : '[ext · ro]',
+          badgeTone: s.mode === 'read-write' ? 'ok' : 'muted',
+          mode: 'read-only',
+          description: `External project repo: ${s.repo}${s.projectDir ? ` · ${s.projectDir}` : ''}`,
+          searchTerms: [s.id, s.project || '', s.repo],
+          external: true,
+          unmarkable: true,
+        })),
       {
-        value: '__back__',
-        label: 'Back to dashboard',
-        mode: 'read-only',
-        description: 'Return to the main dashboard.',
+        value: '__join__',
+        label: 'Join a team repo',
+        mode: 'wizard',
+        description: 'Join a standalone project or shared team skills repository.',
         pinned: true,
       },
     ];
@@ -607,7 +647,7 @@ export async function runProjectsManager({ io, envOpts = {} }) {
     const pick = await selectMenu({
       headerLines: [
         `  ${t.heading('Manage Projects & Project Skills')}`,
-        `  ${t.muted(hasBound ? 'Select a project to manage, or mark bound project(s) with Space (a for all) and press Enter twice to unbind.' : 'Configure local project folders, customize per-project skill subdirectories, or import untracked skills.')}`,
+        `  ${t.muted(hasBound ? 'Select to manage · Space to mark bound' : 'Configure local project folders and skill directories')}`,
       ],
       items,
       searchable: names.length > 0,
@@ -651,7 +691,7 @@ export async function runProjectsManager({ io, envOpts = {} }) {
         }
         markedProjects = [];
         statusBanner = isBatch
-          ? `${icon.ok()} ${t.ok(`Unbound ${targetNames.length} project(s)`)}`
+          ? `${icon.ok()} ${t.ok(`Unbound ${targetNames.length} ${plural(targetNames.length, 'project')}`)}`
           : `${icon.ok()} ${t.ok(`Unbound project "${targetNames[0]}"`)}`;
       }
       continue;
@@ -660,6 +700,63 @@ export async function runProjectsManager({ io, envOpts = {} }) {
     if (pick.value === '__add__') {
       const added = await runAddProjectFlow({ io });
       if (added.quit) return { quit: true };
+      continue;
+    }
+
+    if (pick.value === '__join__') {
+      const repoPrompt = await textPrompt({
+        title: 'Join External Repo',
+        promptLabel: 'Repo URL / path:',
+        placeholder: 'https://github.com/team/skills.git',
+        allowEmpty: false,
+        io,
+      });
+      if (repoPrompt.cancelled) continue;
+      const dirPrompt = await textPrompt({
+        title: 'Local Project Directory',
+        promptLabel: 'Project dir:',
+        placeholder: process.cwd(),
+        defaultValue: process.cwd(),
+        allowEmpty: false,
+        io,
+      });
+      if (dirPrompt.cancelled) continue;
+      const { runJoin } = await import('../commands/sources.mjs');
+      try {
+        const res = await runJoin([repoPrompt.value], {
+          project: dirPrompt.value,
+          env: envOpts?.env,
+          checkGhAuth: envOpts?.checkGhAuth,
+        });
+        const v = await outputViewer({ title: 'Joined External Source', content: res.text, tone: 'ok', io });
+        if (v.action === 'quit') return { quit: true };
+        statusBanner = `${icon.ok()} ${t.ok(`Joined external source ${res.sourceId}`)}`;
+      } catch (err) {
+        const v = await outputViewer({ title: 'Join Failed', content: err.message, tone: 'err', io });
+        if (v.action === 'quit') return { quit: true };
+      }
+      continue;
+    }
+
+    if (pick.item.external) {
+      const extId = pick.value.replace(/^__ext__:/u, '');
+      const src = cfg.sources?.[extId];
+      if (src) {
+        const v = await outputViewer({
+          title: `External Project: ${src.project || src.id}`,
+          content: [
+            `Source ID: ${src.id}`,
+            `Mode:      ${src.mode}`,
+            `Repo:      ${src.repo}`,
+            `Branch:    ${src.branch}`,
+            `Local dir: ${src.projectDir || '(none)'}`,
+            '',
+            `To leave: agear leave ${src.id}`,
+          ].join('\n'),
+          io,
+        });
+        if (v.action === 'quit') return { quit: true };
+      }
       continue;
     }
 
@@ -674,7 +771,6 @@ export async function runProjectsManager({ io, envOpts = {} }) {
     const projName = pick.value;
     const dirPrompt = await textPrompt({
       title: `Bind Project "${projName}"`,
-      subtitle: 'Enter the local root directory for this project on this machine.',
       promptLabel: 'Local project root:',
       placeholder: `~/${projName}`,
       allowEmpty: false,
