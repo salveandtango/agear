@@ -18,7 +18,7 @@ import { inspectDanglingProfileSkills, loadAllEnvProfiles } from '../core/env.mj
 import { inspectOnboarding } from '../core/onboarding.mjs';
 import { sourceCacheDir } from '../core/sources.mjs';
 import { summarizeSkillsTokenFootprint } from '../core/skill-meta.mjs';
-import { icon, style, SYMBOLS, truncateVisible, visibleLength } from '../core/ui.mjs';
+import { displayPath, icon, style, SYMBOLS, truncateVisible, visibleLength } from '../core/ui.mjs';
 import { getKnownUpstreamUpdates } from '../core/upstream.mjs';
 import { activeHosts, HOST_PROJECTORS } from '../hosts/index.mjs';
 import { inspectMcp } from '../hosts/mcp.mjs';
@@ -671,14 +671,25 @@ export function computeState(state) {
   const c = state?.counts ?? {};
   const isReadOnly = state?.cfg?.syncMode === 'read-only';
   const conflicts = Number(state?.totalConflicts ?? 0);
-  const skillsToSync = Number(c.pendingSkills ?? 0)
+  const totalSkills = Number(c.totalSkills ?? 0);
+  const pendingSkills = Number(c.pendingSkills ?? 0)
     + Number(c.adoptableSkills ?? 0)
-    + Number(c.legacySkills ?? 0)
+    + Number(c.legacySkills ?? 0);
+  const rawSkillsToSync = pendingSkills
     + (isReadOnly ? 0 : (Number(c.adoptNew ?? 0) + Number(c.locallyDeleted ?? 0) + Number(state?.localUnits?.length ?? 0)));
-  const projectsToSync = Number(c.projectPending ?? 0)
+  // Object-level unique cap: a skill that both has a local edit and needs linking counts as 1 skill to sync.
+  const skillsCeiling = totalSkills + (isReadOnly ? 0 : (Number(c.adoptNew ?? 0) + Number(c.locallyDeleted ?? 0)));
+  const skillsToSync = totalSkills > 0 || skillsCeiling > 0
+    ? Math.min(skillsCeiling, rawSkillsToSync)
+    : rawSkillsToSync;
+  const projectsTotal = Number(c.totalProjectSkills ?? 0);
+  const rawProjectsToSync = Number(c.projectPending ?? 0)
     + Number(c.projectAdoptable ?? 0)
     + (isReadOnly ? 0 : Number(c.projectLocalModified ?? 0));
-  const mcpToSync = Number(c.mcpPending ?? 0);
+  const projectsToSync = projectsTotal > 0 ? Math.min(projectsTotal, rawProjectsToSync) : rawProjectsToSync;
+  const mcpTotal = Number(c.mcpServers ?? 0);
+  const rawMcpToSync = Number(c.mcpPending ?? 0);
+  const mcpToSync = mcpTotal > 0 ? Math.min(mcpTotal, rawMcpToSync) : rawMcpToSync;
   const hostsToSync = Number(c.hostPending ?? 0);
   const toSync = skillsToSync + projectsToSync + mcpToSync + hostsToSync;
 
@@ -699,20 +710,20 @@ export function computeState(state) {
     isReadOnly,
     hostsToSync,
     skills: {
-      total: Number(c.totalSkills ?? 0),
+      total: totalSkills,
       toSync: skillsToSync,
       conflicts: Number(c.skillConflicts ?? 0),
     },
     projects: {
       bound: Number(c.boundProjects ?? 0),
-      totalSkills: Number(c.totalProjectSkills ?? 0),
+      totalSkills: projectsTotal,
       toSync: projectsToSync,
       conflicts: Number(c.projectConflicts ?? 0),
       untracked: Number(c.projectUntrackedSkills ?? 0),
       unbound: Number(state?.onboarding?.unboundProjects?.length ?? 0),
     },
     mcp: {
-      total: Number(c.mcpServers ?? 0),
+      total: mcpTotal,
       toSync: mcpToSync,
       missingSecrets: mcpMissingSecrets,
       conflicts: Number(c.mcpConflicts ?? 0),
@@ -761,7 +772,7 @@ export function renderDashboardHeader(state, version, opts = {}) {
 
   const shortRepo = state.remoteUrl
     ? compactRemote(state.remoteUrl)
-    : (state.cfg.repoPath ? compactRemote(state.cfg.repoPath) : 'local');
+    : (state.cfg.repoPath ? displayPath(state.cfg.repoPath) : 'local');
   const unified = computeState(state);
   const isReadOnly = unified.isReadOnly;
   const branchTag = isReadOnly ? `${state.branch} read-only` : state.branch;
@@ -958,9 +969,18 @@ export function buildDashboardMenuItems(state) {
     {
       value: 'doctor',
       label: 'Doctor',
-      ...(unified.conflicts > 0
-        ? badgeIf(unified.conflicts, `${unified.conflicts} ${plural(unified.conflicts, 'conflict')}`, 'err')
-        : { badge: 'health & tokens', badgeTone: 'muted' }),
+      ...(() => {
+        if (unified.conflicts > 0) {
+          return badgeIf(unified.conflicts, `${unified.conflicts} ${plural(unified.conflicts, 'conflict')}`, 'err');
+        }
+        const docAttn = (unified.toSync > 0 ? 1 : 0)
+          + (unified.missingSecrets > 0 ? 1 : 0)
+          + ((unified.mcp.toSync > 0 || unified.mcp.missingSecrets > 0) ? 1 : 0);
+        if (docAttn > 0) {
+          return badgeIf(docAttn, `${docAttn} need attention`, 'warn');
+        }
+        return { badge: 'health & tokens', badgeTone: 'muted' };
+      })(),
       mode: 'read-only',
       description: 'Check workspace health, duplicates, and tokens.',
     },

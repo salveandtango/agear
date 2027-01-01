@@ -872,3 +872,57 @@ export function formatNextSteps(entries = [], { indent = '  ' } = {}) {
     }),
   ];
 }
+
+const INTENTIONAL_ELLIPSIS_WORDS = new Set([
+  'project', 'skill', 'share', 'repo', 'file', 'files', 'more', 'progress',
+  'loading', 'checking', 'scanning', 'probing', 'syncing', 'fetching',
+  'building', 'cloning', 'applying', 'join', 'search', 'add', 'edit',
+  'remove', 'rename', 'move', 'create', 'open', 'settings', 'connect',
+  'import', 'export', 'update', 'updating', 'wait', 'please',
+]);
+
+/**
+ * Lint a rendered plain-text TUI frame for R2 violations:
+ * - `(s)` placeholder plurals
+ * - leaked internal enums (`needs-`, `stdio/`)
+ * - shell env jargon (`$VISUAL`, `$EDITOR`)
+ * - raw OS temp paths (`/private/`, `/tmp/`)
+ * - mid-word truncation clipping (`(local-…`, `GITHUB_PERSO…`, etc.)
+ * - vertical overflow beyond `maxRows`
+ */
+export function lintTuiFrame(text, { maxRows = 24 } = {}) {
+  const plain = stripAnsi(String(text ?? ''));
+  const errors = [];
+  const forbidden = [
+    { re: /\(s\)/u, name: 'placeholder plural "(s)"' },
+    { re: /\bneeds-/u, name: 'internal enum "needs-*"' },
+    { re: /stdio\//u, name: 'internal transport "stdio/"' },
+    { re: /\$VISUAL/u, name: 'env jargon "$VISUAL"' },
+    { re: /\$EDITOR/u, name: 'env jargon "$EDITOR"' },
+    { re: /\/private\//u, name: 'raw path "/private/"' },
+    { re: /\/tmp\//u, name: 'raw path "/tmp/"' },
+  ];
+  for (const rule of forbidden) {
+    if (rule.re.test(plain)) {
+      errors.push(`forbidden ${rule.name}`);
+    }
+  }
+  // Detect mid-word truncation clipping (`local-…`, `GITHUB_PERSO…`, `footpri…`) while allowing intentional action ellipses.
+  const ellipsisMatches = plain.matchAll(/([A-Za-z0-9_-]+)([…])/gu);
+  for (const m of ellipsisMatches) {
+    const token = m[1];
+    const endsWithPunct = token.endsWith('-') || token.endsWith('_');
+    const isAllCaps = /^[A-Z0-9_]{3,}$/u.test(token);
+    const isAllowedWord = INTENTIONAL_ELLIPSIS_WORDS.has(token.toLowerCase());
+    if (endsWithPunct || isAllCaps || !isAllowedWord) {
+      errors.push(`mid-word clip "${token}…"`);
+    }
+  }
+  if (maxRows > 0) {
+    const lines = plain.replace(/\n$/u, '').split('\n');
+    if (lines.length > maxRows) {
+      errors.push(`frame height ${lines.length} exceeds ${maxRows} rows`);
+    }
+  }
+  return errors;
+}

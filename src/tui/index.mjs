@@ -38,6 +38,7 @@ import { runConflictResolver } from './conflict-flow.mjs';
 import {
   buildDashboardMenuItems,
   buildDashboardState,
+  computeState,
   renderDashboardHeader,
 } from './dashboard.mjs';
 import { editFileInExternalEditor, openFileInDefaultAppAndWait } from './external-edit.mjs';
@@ -271,25 +272,53 @@ export async function runInteractiveDoctor({
 
   while (true) {
     const checks = Array.isArray(doc?.checks) ? doc.checks : [];
+    const isLocalOnlyRemote = c => (c.id === 'workspace.remote' || c.title === 'Git remote')
+      && /No ".*" remote URL configured|local-only/iu.test(String(c.detail || ''));
     const passedChecks = checks.filter(c => c.status === 'pass' || c.status === 'ok');
-    const attentionChecks = checks.filter(c => c.status !== 'pass' && c.status !== 'ok');
-    const passCount = doc.summary?.pass ?? passedChecks.length;
-    const warnCount = doc.summary?.warn ?? 0;
-    const failCount = doc.summary?.fail ?? 0;
-    const needAttn = warnCount + failCount;
+    const infoRemoteChecks = checks.filter(c => c.status !== 'pass' && c.status !== 'ok' && isLocalOnlyRemote(c));
+    const attentionChecks = checks.filter(c => c.status !== 'pass' && c.status !== 'ok' && !isLocalOnlyRemote(c));
+    const passCount = passedChecks.length;
+    const needAttn = attentionChecks.length;
     const summaryText = needAttn > 0
       ? `${t.ok(`✓ ${passCount} passed`)} · ${t.warn(`! ${needAttn} need attention`)}`
       : `${t.ok(`✓ ${passCount} passed`)}`;
 
+    let dashState = null;
+    try {
+      dashState = computeState(buildDashboardState({ ...envOpts, checkGhAuth: false }));
+    } catch {
+      dashState = null;
+    }
+
     const items = attentionChecks.map((chk, idx) => {
       const glyph = doctorStatusGlyph(chk.status);
       const subItems = splitDoctorDetailItems(chk.detail);
-      const badgeText = subItems.length > 1
+      let label = `${glyph.text} ${chk.title}`;
+      let badgeText = subItems.length > 1
         ? `${subItems.length} items ›`
-        : truncateVisible(String(chk.detail || ''), 42);
+        : truncateVisible(String(chk.detail || ''), 36);
+      if (chk.id === 'workspace.sync' || chk.id === 'skills.projections') {
+        label = `${glyph.text} Sync`;
+        const n = dashState?.toSync ?? subItems.length;
+        badgeText = `${n} to sync`;
+      } else if (chk.id === 'env.credentials' || chk.title === 'Env credentials') {
+        label = `${glyph.text} Secrets`;
+        const n = dashState?.missingSecrets ?? Math.max(1, subItems.length);
+        badgeText = `${n} missing`;
+      } else if (chk.id === 'mcp.configs' || chk.title === 'MCP configs') {
+        label = `${glyph.text} MCP`;
+        const mcpParts = [];
+        if (dashState) {
+          if (dashState.mcp.toSync > 0) mcpParts.push(`${dashState.mcp.toSync} to sync`);
+          if (dashState.mcp.missingSecrets > 0) mcpParts.push(`${dashState.mcp.missingSecrets} missing`);
+          badgeText = mcpParts.length ? mcpParts.join(' · ') : `${dashState.mcp.total} configured`;
+        } else {
+          badgeText = `${subItems.length} items ›`;
+        }
+      }
       return {
         value: `attn:${idx}`,
-        label: `${glyph.text} ${chk.title}`,
+        label,
         badge: badgeText,
         badgeTone: glyph.tone,
         description: chk.fix ? `Fix  ${chk.fix}` : (chk.detail || chk.title),
@@ -298,11 +327,24 @@ export async function runInteractiveDoctor({
       };
     });
 
+    for (let i = 0; i < infoRemoteChecks.length; i += 1) {
+      const chk = infoRemoteChecks[i];
+      items.push({
+        value: `info:remote:${i}`,
+        label: '• Git remote',
+        badge: 'local only',
+        badgeTone: 'muted',
+        description: 'Local-only workspace (no remote configured).',
+        subItems: ['No Git remote configured — workspace stays local on this machine.'],
+        check: { ...chk, status: 'info', fix: undefined },
+      });
+    }
+
     if (passedChecks.length > 0) {
       items.push({
         value: 'passed',
-        label: `✓ ${passedChecks.length} passed`,
-        badge: `${passedChecks.length} ${plural(passedChecks.length, 'check')} ›`,
+        label: '✓ Passed',
+        badge: `${passedChecks.length} ›`,
         badgeTone: 'ok',
         description: 'Inspect passing health checks.',
         subItems: passedChecks.map(c => `✓ ${c.title} — ${c.detail || 'ok'}`),
@@ -356,8 +398,6 @@ export async function runInteractiveDoctor({
       items.push({
         value: 'check-remote',
         label: 'Check remote too',
-        badge: 'online',
-        badgeTone: 'muted',
         mode: 'read-only',
         description: 'Verify Git remote connectivity and auth.',
       });

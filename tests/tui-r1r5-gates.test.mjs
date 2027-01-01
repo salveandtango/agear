@@ -7,7 +7,7 @@ import { runMcp } from '../src/commands/mcp.mjs';
 import { runApply } from '../src/commands/apply.mjs';
 import { saveApplied, saveConfig } from '../src/core/config.mjs';
 import { runGit } from '../src/core/git.mjs';
-import { displayPath, plural, stripAnsi } from '../src/core/ui.mjs';
+import { displayPath, lintTuiFrame, plural, stripAnsi } from '../src/core/ui.mjs';
 import { runSkillBrowser } from '../src/tui/browser.mjs';
 import {
   buildDashboardMenuItems,
@@ -158,24 +158,23 @@ test('R2: plural/displayPath helpers and 80x24 frame-scan lint across core scree
       ...browseIo.frames.map((f, i) => [`browse-${i}`, stripAnsi(f)]),
     ];
 
-    const forbidden = [
-      /\(s\)/u,
-      /\bneeds-/u,
-      /stdio\//u,
-      /\$VISUAL/u,
-      /\$EDITOR/u,
-      /\/private\//u,
-      /\/tmp\//u,
-    ];
     for (const [name, text] of framesToLint) {
-      for (const re of forbidden) {
-        assert.doesNotMatch(text, re, `frame ${name} leaked forbidden pattern ${re}`);
-      }
-      if (name.startsWith('mcp-') || name.startsWith('doctor-') || name.startsWith('browse-')) {
-        const lineCount = text.split('\n').length;
-        assert.ok(lineCount <= 24, `frame ${name} exceeded 24 rows (${lineCount})`);
-      }
+      const checkHeight = name.startsWith('mcp-') || name.startsWith('doctor-') || name.startsWith('browse-');
+      const errs = lintTuiFrame(text, { maxRows: checkHeight ? 24 : 0 });
+      assert.deepEqual(errs, [], `frame ${name} failed R2 lint: ${errs.join(', ')}`);
     }
+
+    // Explicit negative test: old Doctor frame with mid-word clips MUST fail lintTuiFrame.
+    const oldDoctorFrame = [
+      '  • Doctor (offline)',
+      '  ✓ 10 passed · ! 4 need attention',
+      '  ❯ ! Git remote       No "origin" remote URL configured (local-…',
+      '    ! Workspace sync   3 uncommitted files',
+      '    ! Env credentials  mcp-github [global] missing: GITHUB_PERSO…',
+    ].join('\n');
+    const negErrors = lintTuiFrame(oldDoctorFrame, { maxRows: 24 });
+    assert.ok(negErrors.some(e => e.includes('local-…')), `expected local-… clip error, got ${JSON.stringify(negErrors)}`);
+    assert.ok(negErrors.some(e => e.includes('GITHUB_PERSO…')), `expected GITHUB_PERSO… clip error, got ${JSON.stringify(negErrors)}`);
   } finally {
     restore();
   }
@@ -201,6 +200,9 @@ test('R3: computeState invariants match Status Card and Home menu rows', () => {
       'total toSync must equal sum of module toSync counts',
     );
     assert.equal(summary.missingSecrets, summary.secrets.missing);
+    assert.ok(summary.skills.toSync <= summary.skills.total, `skills.toSync (${summary.skills.toSync}) must be <= total (${summary.skills.total})`);
+    assert.ok(summary.projects.toSync <= summary.projects.totalSkills, `projects.toSync (${summary.projects.toSync}) must be <= totalSkills (${summary.projects.totalSkills})`);
+    assert.ok(summary.mcp.toSync <= summary.mcp.total, `mcp.toSync (${summary.mcp.toSync}) must be <= total (${summary.mcp.total})`);
 
     const items = buildDashboardMenuItems(state);
     const syncRow = items.find(i => i.value === 'sync');

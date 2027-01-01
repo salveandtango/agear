@@ -267,6 +267,7 @@ export async function runMcpScreen({ io, envOpts = {}, onMutated = null }) {
             const stateText = isMiss ? t.warn('! missing') : t.ok('✓ set');
             return `  ${t.muted('Secret  ')}${k}  ${stateText}`;
           }),
+          '',
         ];
 
         const detailItems = [];
@@ -275,7 +276,6 @@ export async function runMcpScreen({ io, envOpts = {}, onMutated = null }) {
             detailItems.push({
               value: `set:${key}`,
               label: `Set ${key}`,
-              mode: 'confirm',
               description: 'Save value on this machine only.',
             });
           }

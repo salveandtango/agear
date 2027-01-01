@@ -911,18 +911,41 @@ export async function runSkillBrowser({
 
         const isSkillLike = detailItem.kind === 'skill' || detailItem.kind === 'project-skill';
         const hasDiff = detailItem.status !== 'synced';
+        const detailTitle = detailItem.kind === 'skill'
+          ? detailItem.id
+          : (detailItem.kind === 'project-skill' ? `${detailItem.project}/${detailItem.id}` : detailItem.label);
+        const toolNames = (() => {
+          try {
+            const cfg = loadConfig();
+            const targets = Array.isArray(cfg.skillTargets) ? cfg.skillTargets : [];
+            const names = [...new Set(targets.map(p => {
+              const norm = String(p).replace(/\\/gu, '/');
+              if (norm.includes('/.claude/')) return 'claude';
+              if (norm.includes('/.codex/')) return 'codex';
+              if (norm.includes('/.opencode/') || norm.includes('/opencode/')) return 'opencode';
+              if (norm.includes('/.cursor/')) return 'cursor';
+              if (norm.includes('/.agents/')) return 'agents';
+              if (norm.includes('/.cline/')) return 'cline';
+              if (norm.includes('/.github/')) return 'copilot';
+              if (norm.includes('/.roo/')) return 'roo';
+              if (norm.includes('/.codebuddy/')) return 'codebuddy';
+              return null;
+            }).filter(Boolean))];
+            return names.join(' · ');
+          } catch {
+            return '';
+          }
+        })();
         const actions = [
           ...(isSkillLike ? [
             {
               value: 'edit',
               label: '[e] Edit',
-              mode: 'confirm',
               description: 'Open SKILL.md in your editor.',
             },
             {
               value: 'open',
               label: '[o] Open folder',
-              mode: 'confirm',
               description: 'Open SKILL.md in your default app.',
             },
             {
@@ -952,17 +975,19 @@ export async function runSkillBrowser({
           }] : []),
           {
             value: 'remove',
-            label: `Remove ${detailItem.label}`,
+            label: 'Remove',
             mode: 'confirm',
             description: 'Preview and remove from repo and tools.',
           },
         ];
 
         const detailHeader = [
-          `  ${t.heading(detailItem.label)}  ${statusBadge(detailItem.status)}`,
+          `  ${t.heading(detailTitle)}  ${statusBadge(detailItem.status)}`,
+          ...(detailItem.description ? [`  ${t.muted(detailItem.description)}`] : []),
           `  ${t.muted('Source')}  ${detailItem.upstream || 'local'}`,
           `  ${t.muted('Path')}    ${t.muted(shortenPathForTui(detailItem.path))}`,
-          ...(detailItem.description ? [`  ${t.muted(detailItem.description)}`] : []),
+          ...(isSkillLike && toolNames ? [`  ${t.muted('Tools')}   ${toolNames}`] : []),
+          '',
         ];
 
         const pick = await selectMenu({

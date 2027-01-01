@@ -580,7 +580,7 @@ test('Sync preview lists new adoptable skills and local staged/modified changes 
   ]);
   await runCli(['tui'], { tuiIO: syncViewIO });
   const syncFrames = syncViewIO.frames.join('\n');
-  assert.match(syncFrames, /5 to sync/);
+  assert.match(syncFrames, /4 to sync/);
   assert.match(syncFrames, /Confirm Sync — Preview/);
   assert.match(syncFrames, /Adopt 1 new skill: brand-new/);
   assert.match(syncFrames.replace(/\s+/gu, ' '), /Commit 2 local repo changes:.*skill\/staged-skill \[staged\]/);
