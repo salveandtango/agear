@@ -367,8 +367,9 @@ test('TUI dashboard recommends "Sync to adopt", cancels from the single sync pre
     'right', 'right', 'right',               // All -> Skills -> Extensions -> Projects
     '/', ...'bill'.split(''), 'enter',       // Search "bill" -> focuses list (project/billing-ui/bill-ui)
     'enter',                                 // Open detail actions for bill-ui
-    'down', 'down', 'down', 'down', 'enter', // Select Remove (index 4: edit, open, move, diff, remove)
-    'escape',                                // Esc cancels -> stays in browser list with "bill"
+    'up', 'enter',                           // Select Remove (last item)
+    'escape',                                // Esc cancels -> stays in detail
+    'escape',                                // Exit detail -> back to browser list with "bill"
     'space',                                 // Mark project/billing-ui/bill-ui
     'enter',                                 // Preview deletion
     'enter',                                 // Confirm deletion -> returns directly to stayed-on browser
